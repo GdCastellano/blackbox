@@ -1,0 +1,134 @@
+//! Tauri commands exposed to the React frontend (Phase 3 consumes them).
+//! All are thin wrappers over the storage / export layer; the collector writes
+//! telemetry on its own thread and emits `blackbox://tick` / `blackbox://anomaly`.
+
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_autostart::ManagerExt;
+
+use crate::error::{AppError, AppResult};
+use crate::export::{self, ExportFormat};
+use crate::models::*;
+use crate::state::AppState;
+use crate::storage::repository;
+
+#[tauri::command]
+pub fn get_runtime_info(state: State<'_, AppState>) -> RuntimeInfo {
+    RuntimeInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        db_path: state.db.path().display().to_string(),
+        session_id: state.session_id,
+        started_at: state.started_at,
+        sensor_unavailable_message: SENSOR_UNAVAILABLE_MESSAGE.to_string(),
+    }
+}
+
+/// Snapshot for the Live Monitor: current session, the latest sample with its
+/// top processes and the last `window_secs` samples (default 120) for the
+/// sparklines. Works even if the window was hidden while ticks were emitted.
+#[tauri::command]
+pub fn get_live_snapshot(
+    state: State<'_, AppState>,
+    window_secs: Option<u32>,
+) -> AppResult<LiveSnapshot> {
+    let window = window_secs.unwrap_or(120).clamp(10, 3_600);
+    let conn = state.db.lock()?;
+    let session = repository::get_session(&conn, state.session_id)?
+        .ok_or_else(|| AppError::NotFound("sesión actual".into()))?;
+    let history = repository::fetch_last_samples(&conn, state.session_id, window)?;
+    let latest = match history.last() {
+        Some(sample) => {
+            let top_processes = repository::fetch_top_processes(&conn, sample.id)?;
+            Some(TickPayload {
+                sample: sample.clone(),
+                top_processes,
+            })
+        }
+        None => None,
+    };
+    Ok(LiveSnapshot {
+        session,
+        latest,
+        history,
+    })
+}
+
+#[tauri::command]
+pub fn list_anomalies(
+    state: State<'_, AppState>,
+    filter: Option<AnomalyFilter>,
+) -> AppResult<Vec<Anomaly>> {
+    let filter = filter.unwrap_or_default();
+    let conn = state.db.lock()?;
+    repository::list_anomalies(&conn, &filter)
+}
+
+#[tauri::command]
+pub fn list_incidents(state: State<'_, AppState>) -> AppResult<Vec<Incident>> {
+    let conn = state.db.lock()?;
+    repository::list_incidents(&conn)
+}
+
+#[tauri::command]
+pub fn get_incident_detail(state: State<'_, AppState>, id: i64) -> AppResult<IncidentDetail> {
+    let conn = state.db.lock()?;
+    repository::get_incident_detail(&conn, id)?
+        .ok_or_else(|| AppError::NotFound(format!("incidente {id}")))
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.settings.get()
+}
+
+#[tauri::command]
+pub fn update_settings(state: State<'_, AppState>, settings: Settings) -> AppResult<Settings> {
+    state.settings.update(settings)
+}
+
+#[tauri::command]
+pub fn get_autostart(app: AppHandle) -> AppResult<bool> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|err| AppError::Internal(format!("autostart: {err}")))
+}
+
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> AppResult<bool> {
+    let manager = app.autolaunch();
+    let result = if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
+    result.map_err(|err| AppError::Internal(format!("autostart: {err}")))?;
+    manager
+        .is_enabled()
+        .map_err(|err| AppError::Internal(format!("autostart: {err}")))
+}
+
+/// Writes a JSON or Markdown post-mortem report to
+/// `Documents\BlackBox\blackbox-incident-<id>-<timestamp>.<ext>` and returns
+/// the absolute path. Falls back to the app data directory if Documents is
+/// unavailable.
+#[tauri::command]
+pub fn export_incident(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    format: String,
+) -> AppResult<String> {
+    let export_format = ExportFormat::parse(&format)?;
+    let detail = {
+        let conn = state.db.lock()?;
+        repository::get_incident_detail(&conn, id)?
+            .ok_or_else(|| AppError::NotFound(format!("incidente {id}")))?
+    };
+    let dir = app
+        .path()
+        .document_dir()
+        .map(|path| path.join("BlackBox"))
+        .or_else(|_| app.path().app_local_data_dir().map(|path| path.join("exports")))
+        .unwrap_or_else(|_| std::env::temp_dir().join("BlackBox"));
+    let path = export::write_incident_export(&detail, &dir, export_format, now_ms())?;
+    Ok(path.display().to_string())
+}
