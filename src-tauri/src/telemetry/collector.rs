@@ -1,0 +1,306 @@
+//! 1 Hz telemetry collector.
+//!
+//! Two threads keep sampling independent from disk latency:
+//!
+//! * **sampler** (`blackbox-sampler`): wakes up every second, gathers sysinfo,
+//!   PDH and sensor values and pushes the tick into a bounded channel. It never
+//!   touches SQLite, so a slow fsync (`synchronous = FULL`) cannot delay or
+//!   skip samples — important on a machine whose SSD is exactly what we watch.
+//! * **writer** (`blackbox-writer`): drains the channel, persists each tick in
+//!   one durable transaction (sample + top processes + heartbeat), evaluates
+//!   the anomaly rules, runs retention every 60 ticks and emits the Tauri
+//!   events while the main window is visible.
+//!
+//! `spawn_collector` returns both join handles: on clean shutdown the sampler
+//! stops first, the channel closes, and the writer persists whatever is still
+//! queued before the session is marked `CLEAN_SHUTDOWN`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TrySendError};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::anomalies::evaluator::AnomalyEvaluator;
+use crate::error::AppResult;
+use crate::models::*;
+use crate::state::SettingsStore;
+use crate::storage::{repository, retention, Db};
+
+use super::pdh::DiskSampler;
+use super::processes::SysinfoSampler;
+use super::sensors::SensorHandle;
+use super::read_commit_memory;
+
+pub const EVENT_TICK: &str = "blackbox://tick";
+pub const EVENT_ANOMALY: &str = "blackbox://anomaly";
+const MAINTENANCE_EVERY_PERSISTS: u32 = 60;
+/// Pending samples the writer may lag behind. 120 s absorbs even a long fsync
+/// stall without skipping a single 1 Hz sample.
+const QUEUE_CAPACITY: usize = 120;
+/// Log a warning with timing when a stage exceeds this threshold.
+const SLOW_TICK_MS: u128 = 700;
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn round1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+struct TickSample {
+    sample: Sample,
+    top_processes: Vec<ProcessUsage>,
+}
+
+/// Gathers one second of telemetry. Lives on the sampler thread because PDH
+/// handles are thread-bound and sysinfo is stateful.
+pub struct Sampler {
+    sysinfo: SysinfoSampler,
+    disk: DiskSampler,
+    sensors: SensorHandle,
+}
+
+impl Sampler {
+    pub fn new(sensors: SensorHandle) -> AppResult<Self> {
+        let sysinfo = SysinfoSampler::new()?;
+        let mut disk = DiskSampler::new();
+        // Prime the PDH rate counters; real values arrive on the next sample.
+        let _ = disk.sample();
+        Ok(Self {
+            sysinfo,
+            disk,
+            sensors,
+        })
+    }
+
+    pub fn sample(&mut self, ts: i64) -> (Sample, Vec<ProcessUsage>) {
+        let sys = self.sysinfo.sample();
+        let disk = self.disk.sample();
+        let sensors = self.sensors.latest();
+        let commit = read_commit_memory();
+
+        let sample = Sample {
+            id: 0,
+            session_id: 0,
+            ts,
+            cpu_pct: round2(sys.cpu_pct),
+            cpu_freq_mhz: sys.cpu_freq_mhz,
+            ram_used_gb: round2(sys.ram_used_gb),
+            ram_pct: round2(sys.ram_pct),
+            commit_used_gb: commit.as_ref().map(|c| round2(c.used_gb)),
+            commit_pct: commit.as_ref().map(|c| round2(c.pct)),
+            disk_latency_ms: disk.disk_latency_ms.map(round2),
+            disk_read_latency_ms: disk.disk_read_latency_ms.map(round2),
+            disk_write_latency_ms: disk.disk_write_latency_ms.map(round2),
+            disk_queue_length: disk.disk_queue_length.map(round2),
+            disk_read_mb_s: disk.disk_read_mb_s.map(round2),
+            disk_write_mb_s: disk.disk_write_mb_s.map(round2),
+            disk_busy_pct: disk.disk_busy_pct.map(round2),
+            cpu_temp_c: sensors.cpu_temp_c.map(round1),
+            ssd_temp_c: sensors.ssd_temp_c.map(round1),
+            fan_rpm: sensors.fan_rpm.map(round1),
+        };
+        (sample, sys.top_processes)
+    }
+}
+
+/// Emits an event only when the main window is visible. While hidden in the
+/// tray nothing is serialized or sent to the WebView; the UI catches up with a
+/// command when it is shown again.
+fn emit_if_visible<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: &S) {
+    let visible = app
+        .get_webview_window(crate::MAIN_WINDOW)
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
+    if !visible {
+        return;
+    }
+    if let Err(err) = app.emit(event, payload.clone()) {
+        log::debug!("no se pudo emitir {event}: {err}");
+    }
+}
+
+/// Persists one tick and evaluates the anomaly rules. The slow fsync happens
+/// inside `insert_sample_tx`; callers run on the writer thread.
+fn persist_tick(
+    db: &Db,
+    evaluator: &mut AnomalyEvaluator,
+    session_id: i64,
+    mut tick: TickSample,
+    settings: &Settings,
+    maintenance_counter: &mut u32,
+) -> AppResult<(TickPayload, Vec<AnomalyChange>)> {
+    let mut conn = db.lock()?;
+    tick.sample.session_id = session_id;
+
+    let sample_id =
+        repository::insert_sample_tx(&mut conn, session_id, &tick.sample, &tick.top_processes)?;
+    tick.sample.id = sample_id;
+    let after_persist = Instant::now();
+
+    let anomaly_changes = evaluator.evaluate(&conn, &tick.sample, &tick.top_processes, settings)?;
+    let eval_ms = after_persist.elapsed().as_millis();
+
+    *maintenance_counter += 1;
+    if *maintenance_counter >= MAINTENANCE_EVERY_PERSISTS {
+        *maintenance_counter = 0;
+        match retention::run(&mut conn, settings, tick.sample.ts) {
+            Ok(report)
+                if report.samples_deleted > 0
+                    || report.anomalies_deleted > 0
+                    || report.incidents_deleted > 0 =>
+            {
+                log::info!(
+                    "retención: {} muestras, {} anomalías, {} incidentes eliminados",
+                    report.samples_deleted,
+                    report.anomalies_deleted,
+                    report.incidents_deleted
+                );
+            }
+            Ok(_) => {}
+            Err(err) => log::warn!("la retención falló: {err}"),
+        }
+    }
+    drop(conn);
+
+    if eval_ms >= 200 {
+        log::debug!("evaluación de anomalías lenta: {eval_ms}ms");
+    }
+
+    Ok((
+        TickPayload {
+            sample: tick.sample,
+            top_processes: tick.top_processes,
+        },
+        anomaly_changes,
+    ))
+}
+
+fn writer_loop(
+    app: AppHandle,
+    db: Db,
+    session_id: i64,
+    settings: SettingsStore,
+    receiver: Receiver<TickSample>,
+) {
+    let mut evaluator = AnomalyEvaluator::new();
+    let mut maintenance_counter: u32 = 0;
+    log::info!("escritor de telemetría iniciado (sesión #{session_id})");
+
+    while let Ok(tick) = receiver.recv() {
+        let current = settings.get();
+        let ts = tick.sample.ts;
+        let started = Instant::now();
+
+        match persist_tick(
+            &db,
+            &mut evaluator,
+            session_id,
+            tick,
+            &current,
+            &mut maintenance_counter,
+        ) {
+            Ok((payload, changes)) => {
+                emit_if_visible(&app, EVENT_TICK, &payload);
+                for change in &changes {
+                    emit_if_visible(&app, EVENT_ANOMALY, change);
+                }
+            }
+            Err(err) => log::error!("no se pudo persistir la muestra ts={ts}: {err}"),
+        }
+
+        let total = started.elapsed().as_millis();
+        if total >= SLOW_TICK_MS {
+            log::warn!(
+                "persistencia lenta: {total}ms para ts={ts} (el muestreo a 1 Hz sigue en su propio hilo)"
+            );
+        }
+    }
+
+    log::info!("escritor de telemetría detenido (cola drenada)");
+}
+
+/// Starts the sampler and writer threads. Returns their join handles in
+/// shutdown order: sampler first, then writer.
+pub fn spawn_collector(
+    app: AppHandle,
+    db: Db,
+    session_id: i64,
+    sensors: SensorHandle,
+    settings: SettingsStore,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<Vec<JoinHandle<()>>> {
+    let (sender, receiver) = mpsc::sync_channel::<TickSample>(QUEUE_CAPACITY);
+
+    let writer_app = app.clone();
+    let writer_settings = settings.clone();
+    let writer = std::thread::Builder::new()
+        .name("blackbox-writer".into())
+        .spawn(move || writer_loop(writer_app, db, session_id, writer_settings, receiver))?;
+
+    let sampler = std::thread::Builder::new()
+        .name("blackbox-sampler".into())
+        .spawn(move || {
+            let mut sampler = match Sampler::new(sensors) {
+                Ok(sampler) => sampler,
+                Err(err) => {
+                    log::error!("no se pudo iniciar el muestreador de telemetría: {err}");
+                    return;
+                }
+            };
+
+            let mut interval =
+                Duration::from_millis(settings.get().collector_interval_ms.max(250));
+            let mut next_tick = Instant::now() + interval;
+            let mut last_ts: i64 = 0;
+
+            log::info!(
+                "muestreador iniciado (sesión #{session_id}, intervalo {} ms)",
+                interval.as_millis()
+            );
+
+            while !stop.load(Ordering::Relaxed) {
+                let now = Instant::now();
+                if now < next_tick {
+                    // Short sleeps so Quit is honored quickly.
+                    let wait = (next_tick - now).min(Duration::from_millis(100));
+                    std::thread::sleep(wait);
+                    continue;
+                }
+
+                let current = settings.get();
+                interval = Duration::from_millis(current.collector_interval_ms.max(250));
+                let ts = now_ms().max(last_ts + 1);
+                last_ts = ts;
+
+                let (sample, top_processes) = sampler.sample(ts);
+                match sender.try_send(TickSample {
+                    sample,
+                    top_processes,
+                }) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => log::warn!(
+                        "la cola de persistencia está llena ({QUEUE_CAPACITY}); muestra ts={ts} descartada"
+                    ),
+                    Err(TrySendError::Disconnected(_)) => break,
+                }
+
+                next_tick += interval;
+                let after = Instant::now();
+                if next_tick <= after {
+                    // The sampler itself fell behind (system stall): resync
+                    // instead of bursting missed samples.
+                    next_tick = after + interval;
+                }
+            }
+
+            log::info!("muestreador detenido");
+            // `sender` drops here: the writer drains the queue and exits.
+        })?;
+
+    Ok(vec![sampler, writer])
+}

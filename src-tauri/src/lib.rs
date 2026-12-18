@@ -1,8 +1,12 @@
-//! BlackBox library crate — Phase 2 slice 1: error model, shared models,
-//! settings store and the durable SQLite persistence layer. The collector,
-//! post-mortem and Tauri wiring are added in the next slices.
+//! BlackBox library crate — Phase 2 slice 2: adds the anomaly evaluator and
+//! the 1 Hz telemetry collector (PDH, sysinfo, WMI sensors).
 
+pub mod anomalies;
 pub mod error;
 pub mod models;
 pub mod state;
 pub mod storage;
+pub mod telemetry;
+
+/// Label of the main application window.
+pub const MAIN_WINDOW: &str = "main";

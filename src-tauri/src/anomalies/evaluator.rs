@@ -1,0 +1,862 @@
+//! Real-time anomaly rules (S7).
+//!
+//! Each rule is evaluated against every 1 Hz sample. Consecutive triggering
+//! seconds are folded into a single `anomalies` row (one episode): the row is
+//! inserted when the episode starts, its peak is updated while the episode
+//! keeps producing worse values, and `ended_at` is written when the condition
+//! clears. The sustained CPU rule only emits an episode once the run has
+//! lasted at least `anomaly.cpu.sustained_seconds` seconds.
+//!
+//! Rules and defaults:
+//!   * SSD latency  : disk_latency_ms > 100 AND read+write < 25 MB/s  (critical >= 500 ms)
+//!   * CPU sustained: CPU > 90 % for >= 10 s continuously            (critical >= 98 %)
+//!   * RAM pressure : RAM > 90 %                                      (critical >= 97 %)
+//!   * Thermal      : max(cpu, ssd) temperature > 90 °C               (critical >= 95 °C)
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use rusqlite::Connection;
+use serde_json::{json, Value as JsonValue};
+
+use crate::error::AppResult;
+use crate::models::*;
+use crate::storage::repository;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RuleKind {
+    SsdLatency,
+    CpuSustained,
+    RamPressure,
+    Thermal,
+}
+
+impl RuleKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            RuleKind::SsdLatency => "ssd_latency",
+            RuleKind::CpuSustained => "cpu_sustained",
+            RuleKind::RamPressure => "ram_pressure",
+            RuleKind::Thermal => "thermal",
+        }
+    }
+}
+
+struct RuleDraft {
+    value: f64,
+    threshold: f64,
+    unit: &'static str,
+    critical: bool,
+    message: String,
+    top: Option<(u32, String)>,
+    context: JsonValue,
+    /// Timestamp of the peak second for this draft (equals `sample.ts` except
+    /// for the sustained CPU rule, whose peak may be earlier in the run).
+    peak_at: i64,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveEpisode {
+    anomaly: Anomaly,
+    /// Last second in which the condition held (used as `ended_at` on close).
+    last_ts: i64,
+}
+
+#[derive(Debug, Clone)]
+struct CpuRun {
+    start_ts: i64,
+    last_above_ts: i64,
+    peak_cpu: f64,
+    peak_ts: i64,
+    episode: Option<Anomaly>,
+}
+
+#[derive(Debug, Default)]
+pub struct AnomalyEvaluator {
+    active: HashMap<RuleKind, ActiveEpisode>,
+    cpu_run: Option<CpuRun>,
+}
+
+fn score(value: f64, threshold: f64) -> f64 {
+    if threshold > 0.0 {
+        ((value / threshold) * 1000.0).round() / 1000.0
+    } else {
+        0.0
+    }
+}
+
+fn severity(critical: bool) -> String {
+    if critical { "critical".to_string() } else { "warning".to_string() }
+}
+
+fn process_json(p: &ProcessUsage) -> JsonValue {
+    json!({
+        "pid": p.pid,
+        "name": p.name,
+        "cpuPct": p.cpu_pct,
+        "ramMb": p.ram_mb,
+        "diskReadMbS": p.disk_read_mb_s,
+        "diskWriteMbS": p.disk_write_mb_s,
+    })
+}
+
+fn top_by_cpu(processes: &[ProcessUsage]) -> Option<&ProcessUsage> {
+    processes.iter().max_by(|a, b| {
+        a.cpu_pct
+            .partial_cmp(&b.cpu_pct)
+            .unwrap_or(Ordering::Equal)
+            .then(b.pid.cmp(&a.pid))
+    })
+}
+
+fn top_by_ram(processes: &[ProcessUsage]) -> Option<&ProcessUsage> {
+    processes.iter().max_by(|a, b| {
+        a.ram_mb
+            .partial_cmp(&b.ram_mb)
+            .unwrap_or(Ordering::Equal)
+            .then(b.pid.cmp(&a.pid))
+    })
+}
+
+fn top_by_io(processes: &[ProcessUsage]) -> Option<&ProcessUsage> {
+    processes
+        .iter()
+        .filter(|p| p.io_mb_s() > 0.0)
+        .max_by(|a, b| {
+            a.io_mb_s()
+                .partial_cmp(&b.io_mb_s())
+                .unwrap_or(Ordering::Equal)
+                .then(b.pid.cmp(&a.pid))
+        })
+}
+
+/// Compact snapshot stored in `anomalies.context_json`: the metrics of the
+/// peak second plus the processes involved (top 3 by CPU and the primary one).
+fn snapshot_context(sample: &Sample, processes: &[ProcessUsage], top: Option<&ProcessUsage>) -> JsonValue {
+    let mut by_cpu: Vec<&ProcessUsage> = processes.iter().collect();
+    by_cpu.sort_by(|a, b| {
+        b.cpu_pct
+            .partial_cmp(&a.cpu_pct)
+            .unwrap_or(Ordering::Equal)
+            .then(a.pid.cmp(&b.pid))
+    });
+    by_cpu.truncate(3);
+
+    json!({
+        "cpuPct": sample.cpu_pct,
+        "cpuFreqMhz": sample.cpu_freq_mhz,
+        "ramPct": sample.ram_pct,
+        "ramUsedGb": sample.ram_used_gb,
+        "commitPct": sample.commit_pct,
+        "diskLatencyMs": sample.disk_latency_ms,
+        "diskReadLatencyMs": sample.disk_read_latency_ms,
+        "diskWriteLatencyMs": sample.disk_write_latency_ms,
+        "diskQueueLength": sample.disk_queue_length,
+        "diskReadMbS": sample.disk_read_mb_s,
+        "diskWriteMbS": sample.disk_write_mb_s,
+        "diskBusyPct": sample.disk_busy_pct,
+        "throughputMbS": sample.throughput_mb_s(),
+        "cpuTempC": sample.cpu_temp_c,
+        "ssdTempC": sample.ssd_temp_c,
+        "topProcess": top.map(process_json),
+        "topProcesses": by_cpu.iter().map(|p| process_json(p)).collect::<Vec<_>>(),
+    })
+}
+
+impl AnomalyEvaluator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Evaluates all rules for one persisted sample and returns the episode
+    /// changes to surface in the UI feed.
+    pub fn evaluate(
+        &mut self,
+        conn: &Connection,
+        sample: &Sample,
+        processes: &[ProcessUsage],
+        settings: &Settings,
+    ) -> AppResult<Vec<AnomalyChange>> {
+        let mut changes = Vec::new();
+        self.eval_ssd(conn, sample, processes, settings, &mut changes)?;
+        self.eval_cpu(conn, sample, processes, settings, &mut changes)?;
+        self.eval_ram(conn, sample, processes, settings, &mut changes)?;
+        self.eval_thermal(conn, sample, processes, settings, &mut changes)?;
+        Ok(changes)
+    }
+
+    // -- SSD latency --------------------------------------------------------
+
+    fn eval_ssd(
+        &mut self,
+        conn: &Connection,
+        sample: &Sample,
+        processes: &[ProcessUsage],
+        settings: &Settings,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        let throughput = sample.throughput_mb_s();
+        let draft = match sample.disk_latency_ms {
+            Some(latency)
+                if latency > settings.ssd_latency_ms
+                    && throughput < settings.ssd_throughput_ceiling_mb_s =>
+            {
+                let top = top_by_io(processes);
+                let suffix = top
+                    .map(|p| format!(" — Proceso top: {}", p.name))
+                    .unwrap_or_default();
+                Some(RuleDraft {
+                    value: latency,
+                    threshold: settings.ssd_latency_ms,
+                    unit: "ms",
+                    critical: latency >= settings.ssd_latency_critical_ms,
+                    message: format!(
+                        "Pico de latencia SSD: {:.0} ms con solo {:.1} MB/s{}",
+                        latency, throughput, suffix
+                    ),
+                    top: top.map(|p| (p.pid, p.name.clone())),
+                    context: snapshot_context(sample, processes, top),
+                    peak_at: sample.ts,
+                })
+            }
+            _ => None,
+        };
+        self.apply_hit_rule(conn, RuleKind::SsdLatency, draft, sample, changes)
+    }
+
+    // -- RAM pressure -------------------------------------------------------
+
+    fn eval_ram(
+        &mut self,
+        conn: &Connection,
+        sample: &Sample,
+        processes: &[ProcessUsage],
+        settings: &Settings,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        let draft = if sample.ram_pct > settings.ram_pressure_pct {
+            let top = top_by_ram(processes);
+            let suffix = top
+                .map(|p| format!(" — Proceso top: {}", p.name))
+                .unwrap_or_default();
+            Some(RuleDraft {
+                value: sample.ram_pct,
+                threshold: settings.ram_pressure_pct,
+                unit: "%",
+                critical: sample.ram_pct >= settings.ram_critical_pct,
+                message: format!(
+                    "Presión de memoria: {:.1}% de RAM en uso{}",
+                    sample.ram_pct, suffix
+                ),
+                top: top.map(|p| (p.pid, p.name.clone())),
+                context: snapshot_context(sample, processes, top),
+                peak_at: sample.ts,
+            })
+        } else {
+            None
+        };
+        self.apply_hit_rule(conn, RuleKind::RamPressure, draft, sample, changes)
+    }
+
+    // -- Thermal ------------------------------------------------------------
+
+    fn eval_thermal(
+        &mut self,
+        conn: &Connection,
+        sample: &Sample,
+        processes: &[ProcessUsage],
+        settings: &Settings,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        let draft = match sample.max_temperature() {
+            Some((temp, sensor)) if temp > settings.thermal_limit_c => Some(RuleDraft {
+                value: temp,
+                threshold: settings.thermal_limit_c,
+                unit: "°C",
+                critical: temp >= settings.thermal_critical_c,
+                message: format!("Temperatura elevada: {:.1} °C ({})", temp, sensor),
+                top: None,
+                context: snapshot_context(sample, processes, None),
+                peak_at: sample.ts,
+            }),
+            _ => None,
+        };
+        self.apply_hit_rule(conn, RuleKind::Thermal, draft, sample, changes)
+    }
+
+    // -- Sustained CPU ------------------------------------------------------
+
+    fn eval_cpu(
+        &mut self,
+        conn: &Connection,
+        sample: &Sample,
+        processes: &[ProcessUsage],
+        settings: &Settings,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        let above = sample.cpu_pct > settings.cpu_sustained_pct;
+
+        if !above {
+            if let Some(run) = self.cpu_run.take() {
+                if let Some(mut anomaly) = run.episode {
+                    repository::close_anomaly(conn, anomaly.id, run.last_above_ts)?;
+                    anomaly.ended_at = Some(run.last_above_ts);
+                    changes.push(AnomalyChange {
+                        action: AnomalyAction::Closed,
+                        anomaly,
+                    });
+                }
+            }
+            return Ok(());
+        }
+
+        let mut new_peak = false;
+        match self.cpu_run.as_mut() {
+            None => {
+                self.cpu_run = Some(CpuRun {
+                    start_ts: sample.ts,
+                    last_above_ts: sample.ts,
+                    peak_cpu: sample.cpu_pct,
+                    peak_ts: sample.ts,
+                    episode: None,
+                });
+                new_peak = true;
+            }
+            Some(run) => {
+                run.last_above_ts = sample.ts;
+                if sample.cpu_pct > run.peak_cpu {
+                    run.peak_cpu = sample.cpu_pct;
+                    run.peak_ts = sample.ts;
+                    new_peak = true;
+                }
+            }
+        }
+
+        let run = self.cpu_run.as_ref().expect("cpu run exists");
+        let elapsed_ms = sample.ts - run.start_ts;
+        let needed_ms = (settings.cpu_sustained_seconds as i64) * 1000;
+        let top = top_by_cpu(processes);
+        let suffix = top
+            .map(|p| format!(" — Proceso top: {}", p.name))
+            .unwrap_or_default();
+
+        let draft = RuleDraft {
+            value: run.peak_cpu,
+            threshold: settings.cpu_sustained_pct,
+            unit: "%",
+            critical: run.peak_cpu >= settings.cpu_critical_pct,
+            message: format!(
+                "CPU sostenida: pico de {:.1}% durante {:.0} s{}",
+                run.peak_cpu,
+                elapsed_ms as f64 / 1000.0,
+                suffix
+            ),
+            top: top.map(|p| (p.pid, p.name.clone())),
+            context: snapshot_context(sample, processes, top),
+            peak_at: run.peak_ts,
+        };
+
+        if run.episode.is_none() {
+            // Emit only once the run exceeds the configured duration.
+            if elapsed_ms >= needed_ms {
+                let started_at = run.start_ts;
+                let anomaly =
+                    self.insert_episode(conn, RuleKind::CpuSustained, started_at, &draft, sample)?;
+                if let Some(capacity) = self.cpu_run.as_mut() {
+                    capacity.episode = Some(anomaly.clone());
+                }
+                changes.push(AnomalyChange {
+                    action: AnomalyAction::Created,
+                    anomaly,
+                });
+            }
+        } else if new_peak {
+            let capacity = self.cpu_run.as_mut().expect("cpu run exists");
+            let anomaly = capacity.episode.as_mut().expect("cpu episode exists");
+            apply_draft_to_peak(anomaly, &draft, sample);
+            repository::update_anomaly_peak(conn, anomaly)?;
+            changes.push(AnomalyChange {
+                action: AnomalyAction::Updated,
+                anomaly: anomaly.clone(),
+            });
+        }
+
+        Ok(())
+    }
+
+    // -- Shared episode lifecycle (SSD, RAM, thermal) -----------------------
+
+    fn apply_hit_rule(
+        &mut self,
+        conn: &Connection,
+        kind: RuleKind,
+        draft: Option<RuleDraft>,
+        sample: &Sample,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        match draft {
+            Some(draft) => {
+                if let Some(active) = self.active.get_mut(&kind) {
+                    active.last_ts = sample.ts;
+                    if draft.value > active.anomaly.value {
+                        apply_draft_to_peak(&mut active.anomaly, &draft, sample);
+                        repository::update_anomaly_peak(conn, &active.anomaly)?;
+                        changes.push(AnomalyChange {
+                            action: AnomalyAction::Updated,
+                            anomaly: active.anomaly.clone(),
+                        });
+                    }
+                } else {
+                    let anomaly = self.insert_episode(conn, kind, sample.ts, &draft, sample)?;
+                    changes.push(AnomalyChange {
+                        action: AnomalyAction::Created,
+                        anomaly: anomaly.clone(),
+                    });
+                    self.active.insert(
+                        kind,
+                        ActiveEpisode {
+                            anomaly,
+                            last_ts: sample.ts,
+                        },
+                    );
+                }
+            }
+            None => {
+                if let Some(active) = self.active.remove(&kind) {
+                    let ended_at = active.last_ts;
+                    repository::close_anomaly(conn, active.anomaly.id, ended_at)?;
+                    let mut anomaly = active.anomaly;
+                    anomaly.ended_at = Some(ended_at);
+                    changes.push(AnomalyChange {
+                        action: AnomalyAction::Closed,
+                        anomaly,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn insert_episode(
+        &self,
+        conn: &Connection,
+        kind: RuleKind,
+        started_at: i64,
+        draft: &RuleDraft,
+        sample: &Sample,
+    ) -> AppResult<Anomaly> {
+        let mut anomaly = Anomaly {
+            id: 0,
+            session_id: sample.session_id,
+            kind: kind.as_str().to_string(),
+            severity: severity(draft.critical),
+            started_at,
+            peak_at: draft.peak_at,
+            ended_at: None,
+            value: draft.value,
+            threshold: draft.threshold,
+            unit: draft.unit.to_string(),
+            score: score(draft.value, draft.threshold),
+            message: draft.message.clone(),
+            top_process_name: draft.top.as_ref().map(|(_, name)| name.clone()),
+            top_process_pid: draft.top.as_ref().map(|(pid, _)| *pid),
+            sample_id: Some(sample.id),
+            context: draft.context.clone(),
+        };
+        anomaly.id = repository::insert_anomaly(conn, &anomaly)?;
+        Ok(anomaly)
+    }
+}
+
+fn apply_draft_to_peak(anomaly: &mut Anomaly, draft: &RuleDraft, sample: &Sample) {
+    anomaly.severity = severity(draft.critical);
+    anomaly.peak_at = draft.peak_at;
+    anomaly.value = draft.value;
+    anomaly.threshold = draft.threshold;
+    anomaly.unit = draft.unit.to_string();
+    anomaly.score = score(draft.value, draft.threshold);
+    anomaly.message = draft.message.clone();
+    anomaly.top_process_name = draft.top.as_ref().map(|(_, name)| name.clone());
+    anomaly.top_process_pid = draft.top.as_ref().map(|(pid, _)| *pid);
+    anomaly.sample_id = Some(sample.id);
+    anomaly.context = draft.context.clone();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::migrations::test_connection;
+    use rusqlite::params;
+
+    struct Fixture {
+        conn: Connection,
+        session_id: i64,
+        ts: i64,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let conn = test_connection();
+            let session_id =
+                repository::create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(100)).unwrap();
+            Self { conn, session_id, ts: 10_000 }
+        }
+
+        /// Persists a sample (satisfying anomaly FKs) and returns it with its id.
+        fn persist(&mut self, mut sample: Sample, procs: &[ProcessUsage]) -> Sample {
+            sample.session_id = self.session_id;
+            let id = repository::insert_sample_tx(&mut self.conn, self.session_id, &sample, procs)
+                .unwrap();
+            sample.id = id;
+            sample
+        }
+
+        fn anomalies(&self) -> Vec<Anomaly> {
+            repository::list_anomalies(&self.conn, &AnomalyFilter::default()).unwrap()
+        }
+    }
+
+    fn proc(pid: u32, name: &str, cpu: f64, ram_mb: f64, io_mb_s: f64) -> ProcessUsage {
+        ProcessUsage {
+            pid,
+            name: name.into(),
+            cpu_pct: cpu,
+            ram_mb,
+            disk_read_mb_s: io_mb_s,
+            disk_write_mb_s: 0.0,
+            rank_cpu: Some(1),
+            rank_io: None,
+        }
+    }
+
+    fn base_sample(ts: i64) -> Sample {
+        Sample {
+            ts,
+            cpu_pct: 10.0,
+            ram_pct: 50.0,
+            ram_used_gb: 8.0,
+            disk_latency_ms: Some(1.0),
+            disk_read_mb_s: Some(1.0),
+            disk_write_mb_s: Some(1.0),
+            ..Sample::default()
+        }
+    }
+
+    #[test]
+    fn ssd_latency_rule_requires_low_throughput_and_folds_episodes() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default();
+        let procs = vec![
+            proc(100, "SearchIndexer.exe", 12.0, 210.0, 1.2),
+            proc(200, "BlackBox.exe", 1.0, 40.0, 0.1),
+        ];
+
+        // Latency 120 ms with 2 MB/s total throughput -> warning, Created.
+        let mut s = base_sample(fx.ts);
+        s.disk_latency_ms = Some(120.0);
+        s.disk_read_mb_s = Some(1.5);
+        s.disk_write_mb_s = Some(0.5);
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Created);
+        let a = &changes[0].anomaly;
+        assert_eq!(a.kind, "ssd_latency");
+        assert_eq!(a.severity, "warning");
+        assert_eq!(a.unit, "ms");
+        assert_eq!(a.value, 120.0);
+        assert_eq!(a.threshold, 100.0);
+        assert_eq!(a.started_at, s.ts);
+        assert_eq!(a.top_process_name.as_deref(), Some("SearchIndexer.exe"));
+        assert_eq!(a.top_process_pid, Some(100));
+        assert_eq!(a.context["topProcess"]["name"], "SearchIndexer.exe");
+        assert!(a.message.contains("120 ms"));
+        assert!(a.message.contains("SearchIndexer.exe"));
+        assert_eq!(a.ended_at, None);
+
+        // Next second: 800 ms with 0.5 MB/s -> same episode updated to critical.
+        fx.ts += 1_000;
+        let mut s2 = base_sample(fx.ts);
+        s2.disk_latency_ms = Some(800.0);
+        s2.disk_read_mb_s = Some(0.4);
+        s2.disk_write_mb_s = Some(0.1);
+        let s2 = fx.persist(s2, &procs);
+        let changes = eval.evaluate(&fx.conn, &s2, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Updated);
+        assert_eq!(changes[0].anomaly.id, a.id);
+        assert_eq!(changes[0].anomaly.severity, "critical");
+        assert_eq!(changes[0].anomaly.value, 800.0);
+        assert_eq!(changes[0].anomaly.started_at, s.ts, "episode start stays");
+        assert_eq!(changes[0].anomaly.peak_at, s2.ts);
+        assert_eq!(fx.anomalies().len(), 1, "still a single row");
+
+        // Same value again -> no duplicate change, no new row.
+        fx.ts += 1_000;
+        let mut s3 = base_sample(fx.ts);
+        s3.disk_latency_ms = Some(800.0);
+        s3.disk_read_mb_s = Some(0.4);
+        s3.disk_write_mb_s = Some(0.1);
+        let s3 = fx.persist(s3, &procs);
+        let changes = eval.evaluate(&fx.conn, &s3, &procs, &settings).unwrap();
+        assert!(changes.is_empty());
+        assert_eq!(fx.anomalies().len(), 1);
+
+        // Condition clears (latency back to 1 ms) -> Closed with ended_at = last triggering ts.
+        fx.ts += 1_000;
+        let s4 = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s4, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Closed);
+        assert_eq!(changes[0].anomaly.ended_at, Some(s3.ts));
+
+        let stored = &fx.anomalies()[0];
+        assert_eq!(stored.id, a.id);
+        assert_eq!(stored.ended_at, Some(s3.ts));
+        assert_eq!(stored.value, 800.0);
+    }
+
+    #[test]
+    fn ssd_rule_ignores_high_latency_with_high_throughput_and_low_latency() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default();
+        let procs: Vec<ProcessUsage> = vec![];
+
+        // High throughput: not an anomaly even with 300 ms latency.
+        let mut s = base_sample(fx.ts);
+        s.disk_latency_ms = Some(300.0);
+        s.disk_read_mb_s = Some(40.0);
+        s.disk_write_mb_s = Some(10.0);
+        let s = fx.persist(s, &procs);
+        assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+
+        // Low latency: not an anomaly.
+        fx.ts += 1_000;
+        let mut s2 = base_sample(fx.ts);
+        s2.disk_latency_ms = Some(50.0);
+        s2.disk_read_mb_s = Some(0.1);
+        s2.disk_write_mb_s = Some(0.1);
+        let s2 = fx.persist(s2, &procs);
+        assert!(eval.evaluate(&fx.conn, &s2, &procs, &settings).unwrap().is_empty());
+
+        // Missing disk latency: no anomaly.
+        fx.ts += 1_000;
+        let mut s3 = base_sample(fx.ts);
+        s3.disk_latency_ms = None;
+        let s3 = fx.persist(s3, &procs);
+        assert!(eval.evaluate(&fx.conn, &s3, &procs, &settings).unwrap().is_empty());
+        assert!(fx.anomalies().is_empty());
+    }
+
+    #[test]
+    fn cpu_rule_needs_more_than_sustained_seconds_and_tracks_peak() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default(); // 90 % for 10 s
+        let procs = vec![proc(7, "node.exe", 95.0, 300.0, 0.0)];
+
+        // 10 samples above 90 % at t0..t0+9s => elapsed 9 s, still nothing.
+        let start = fx.ts;
+        for i in 0..10i64 {
+            fx.ts = start + i * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.cpu_pct = 92.0 + i as f64;
+            let s = fx.persist(s, &procs);
+            let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+            assert!(changes.is_empty(), "must not fire before 10 s (tick {i})");
+        }
+        assert!(fx.anomalies().is_empty());
+
+        // 11th consecutive second: elapsed 10 s -> Created.
+        fx.ts = start + 10_000;
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 93.0;
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Created);
+        let a = &changes[0].anomaly;
+        assert_eq!(a.kind, "cpu_sustained");
+        assert_eq!(a.started_at, start, "episode starts when CPU crossed the threshold");
+        assert_eq!(a.peak_at, start + 9_000, "peak was at the 10th sample");
+        assert_eq!(a.value, 101.0);
+        assert_eq!(a.severity, "critical", "101 % peak >= 98 % critical threshold");
+        assert!(a.message.contains("node.exe"));
+        let id = a.id;
+
+        // New higher peak at 102 % -> Updated on the same row.
+        fx.ts = start + 11_000;
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 102.0;
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Updated);
+        assert_eq!(changes[0].anomaly.id, id);
+        assert_eq!(changes[0].anomaly.value, 102.0);
+        assert_eq!(changes[0].anomaly.peak_at, fx.ts);
+        assert_eq!(fx.anomalies().len(), 1);
+
+        // CPU drops -> Closed at last above-threshold second.
+        fx.ts = start + 12_000;
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Closed);
+        assert_eq!(changes[0].anomaly.ended_at, Some(start + 11_000));
+
+        // A second run of only 5 s must not create a new episode.
+        let start2 = fx.ts + 5_000;
+        for i in 0..5i64 {
+            fx.ts = start2 + i * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.cpu_pct = 95.0;
+            let s = fx.persist(s, &procs);
+            assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+        }
+        fx.ts += 1_000;
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+        assert_eq!(fx.anomalies().len(), 1);
+    }
+
+    #[test]
+    fn short_cpu_spike_below_duration_or_below_threshold_never_fires() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default();
+        let procs = vec![proc(1, "burst.exe", 99.0, 10.0, 0.0)];
+
+        // 9 seconds at 99 % (below the 10 s requirement).
+        for i in 0..9i64 {
+            let mut s = base_sample(fx.ts + i * 1_000);
+            s.cpu_pct = 99.0;
+            let s = fx.persist(s, &procs);
+            assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+        }
+        // 10th tick drops below threshold.
+        fx.ts += 9_000;
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+        assert!(fx.anomalies().is_empty());
+    }
+
+    #[test]
+    fn ram_pressure_episode_uses_top_memory_process_and_critical_threshold() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default();
+        let procs = vec![
+            proc(1, "chrome.exe", 10.0, 2200.0, 0.0),
+            proc(2, "node.exe", 20.0, 900.0, 0.0),
+        ];
+
+        let mut s = base_sample(fx.ts);
+        s.ram_pct = 92.0;
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        let a = &changes[0].anomaly;
+        assert_eq!(a.kind, "ram_pressure");
+        assert_eq!(a.severity, "warning");
+        assert_eq!(a.top_process_name.as_deref(), Some("chrome.exe"));
+        assert!(a.message.contains("92.0%"));
+        assert_eq!(a.unit, "%");
+
+        fx.ts += 1_000;
+        let mut s2 = base_sample(fx.ts);
+        s2.ram_pct = 97.5;
+        let s2 = fx.persist(s2, &procs);
+        let changes = eval.evaluate(&fx.conn, &s2, &procs, &settings).unwrap();
+        assert_eq!(changes[0].action, AnomalyAction::Updated);
+        assert_eq!(changes[0].anomaly.severity, "critical");
+        assert_eq!(changes[0].anomaly.value, 97.5);
+
+        fx.ts += 1_000;
+        let s3 = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s3, &procs, &settings).unwrap();
+        assert_eq!(changes[0].action, AnomalyAction::Closed);
+        assert_eq!(fx.anomalies().len(), 1);
+    }
+
+    #[test]
+    fn thermal_rule_only_fires_when_a_sensor_is_available() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default();
+        let procs: Vec<ProcessUsage> = vec![];
+
+        // No sensors -> thermal never fires.
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+
+        // CPU sensor at 91 C -> warning.
+        fx.ts += 1_000;
+        let mut s = base_sample(fx.ts);
+        s.cpu_temp_c = Some(91.0);
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Created);
+        assert_eq!(changes[0].anomaly.kind, "thermal");
+        assert_eq!(changes[0].anomaly.unit, "°C");
+        assert_eq!(changes[0].anomaly.severity, "warning");
+        assert!(changes[0].anomaly.message.contains("CPU"));
+
+        // SSD hotter than CPU: 96.5 C -> Updated to critical with SSD label.
+        fx.ts += 1_000;
+        let mut s = base_sample(fx.ts);
+        s.cpu_temp_c = Some(91.0);
+        s.ssd_temp_c = Some(96.5);
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes[0].action, AnomalyAction::Updated);
+        assert_eq!(changes[0].anomaly.severity, "critical");
+        assert_eq!(changes[0].anomaly.value, 96.5);
+        assert!(changes[0].anomaly.message.contains("SSD"));
+
+        // Sensor disappears -> episode closes.
+        fx.ts += 1_000;
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes[0].action, AnomalyAction::Closed);
+        assert_eq!(fx.anomalies().len(), 1);
+    }
+
+    #[test]
+    fn rules_are_independent_within_the_same_tick() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default();
+        let procs = vec![proc(5, "hot.exe", 99.0, 4000.0, 0.0)];
+
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 95.0;
+        s.ram_pct = 93.0;
+        s.cpu_temp_c = Some(92.0);
+        s.disk_latency_ms = Some(400.0);
+        s.disk_read_mb_s = Some(0.2);
+        s.disk_write_mb_s = Some(0.2);
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        let created: Vec<&str> = changes
+            .iter()
+            .filter(|c| c.action == AnomalyAction::Created)
+            .map(|c| c.anomaly.kind.as_str())
+            .collect();
+        assert_eq!(created.len(), 3, "ssd + ram + thermal fire on first tick; cpu waits 10 s: {created:?}");
+        assert!(created.contains(&"ssd_latency"));
+        assert!(created.contains(&"ram_pressure"));
+        assert!(created.contains(&"thermal"));
+        assert!(!created.contains(&"cpu_sustained"));
+
+        // Cleanup: ensure there are exactly 3 rows.
+        let count: i64 = fx
+            .conn
+            .query_row("SELECT COUNT(*) FROM anomalies", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+    }
+}
