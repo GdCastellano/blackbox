@@ -9,7 +9,7 @@ BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `sy
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Project structure, `Cargo.toml`, Tauri config, SQLite schema v1 | **Done** |
-| 2 | Rust backend: storage, 1 Hz collector (PDH/sysinfo/WMI), anomaly rules, post-mortem + Event Log, tray/autostart | Pending |
+| 2 | Rust backend: storage, 1 Hz collector (PDH/sysinfo/WMI), anomaly rules, post-mortem + Event Log, tray/autostart | **Done** (live GUI tray check in Phase 3) |
 | 3 | React UI: Live Monitor, Post-Mortem scrubber, Anomalies, Settings | Pending |
 | 4 | Read-only MCP server, Hermes config snippet, `SKILL.md` | Pending |
 
