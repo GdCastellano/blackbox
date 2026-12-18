@@ -62,7 +62,7 @@ Branch: `feat/blackbox-flight-recorder` · Delivery strategy: `single-pr` (phase
 
 ## Tasks
 
-- T1 [S1, S5, S11] (inline) — Phase 1: project tree, `package.json`/Vite/TS config, `src-tauri/Cargo.toml`, `tauri.conf.json`, capabilities, SQLite schema v1 (`migrations/001_init.sql`), app icons, feature doc — status: done — evidence: schema simulation 14/14 PASS with `node:sqlite` (9 tables, 19 seeded settings, WAL, incident freeze 300 samples, cascades, CHECK constraint); Cargo.toml parsed with Python `tomllib`; all JSON/JSONC parsed; icons loaded/verified — commit: recorded in `## Log` (L3).
+- T1 [S1, S5, S11] (inline) — Phase 1: project tree, `package.json`/Vite/TS config, `src-tauri/Cargo.toml`, `tauri.conf.json`, capabilities, SQLite schema v1 (`migrations/001_init.sql`), app icons, feature doc — status: done — evidence: schema simulation 14/14 PASS with `node:sqlite` (9 tables, 19 seeded settings, WAL, incident freeze 300 samples, cascades, CHECK constraint); Cargo.toml parsed with Python `tomllib`; all JSON/JSONC parsed; icons loaded/verified — commit: `6e51a7f`.
 - T2 [S5, S6] (inline) — Storage layer: DB open/pragmas/migrations, repositories, session lifecycle, retention job, read-only MCP connection — status: pending — checks: `cargo test` storage tests, hard-kill durability test.
 - T3 [S2, S3, S4] (inline) — 1 Hz telemetry collector: PDH disk counters, sysinfo CPU/RAM/processes, commit memory, optional WMI sensors with fallback — status: pending — checks: unit tests + live comparison against Performance Monitor.
 - T4 [S7] (inline) — Anomaly evaluator: episode state machine, thresholds from settings, persistence into `anomalies` — status: pending — checks: per-rule deterministic tests.
@@ -167,3 +167,5 @@ Branch: `feat/blackbox-flight-recorder` · Delivery strategy: `single-pr` (phase
   - Environment facts: Node 24.13.0 / npm 11.6.2 / git 2.53 present; Rust (`cargo`, `rustup`) and MSVC Build Tools are NOT installed yet — prerequisite for Phase 2 (`winget` available).
   - Mapping for Phase 2 PDH: `PdhOpenQueryW` + `PdhAddEnglishCounterW` (English paths, locale-independent) + `PdhCollectQueryData` + `PdhGetFormattedCounterValue` (`PDH_FMT_DOUBLE | PDH_FMT_NOCAP100`) on `Win32_System_Performance`; Event Log via `EvtQuery`/`EvtNext`/`EvtRender` (`EvtRenderEventXml`) on `Win32_System_EventLog`.
   - Next step: user confirmation → Phase 2 (storage layer + collector + anomalies + post-mortem), after installing the Rust toolchain.
+
+- L3 (2026-12-18) — T1 committed as `6e51a7f` on `feat/blackbox-flight-recorder` (17 files, 692 insertions): root config, Tauri config/capabilities, icons, schema, feature doc. Follow-up bookkeeping commit updates this log only.
