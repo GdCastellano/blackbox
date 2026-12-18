@@ -58,6 +58,11 @@ tokio = { version = "1.54.2", features = ["rt", "net", "sync", "time"] }
 # Event Log XML parsing.
 roxmltree = "0.21.3"
 
+# axum and tokio are pinned now for the read-only MCP server delivered in
+# Phase 4; the dependency is intentionally present before its module exists.
+[lints.cargo]
+unused_dependencies = "allow"
+
 [profile.release]
 codegen-units = 1
 lto = true

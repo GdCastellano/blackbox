@@ -1,0 +1,785 @@
+//! Typed SQL layer. Every function takes a plain `rusqlite::Connection` so the
+//! same code runs against the writer connection and against in-memory test
+//! databases.
+
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use serde_json::Value as JsonValue;
+
+use crate::error::AppResult;
+use crate::models::*;
+
+const SAMPLE_COLUMNS: &str = "id, session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm";
+
+const SAMPLE_FIELDS: &str = "session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm";
+
+const SAMPLE_PLACEHOLDERS: &str =
+    "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18";
+
+const ANOMALY_COLUMNS: &str = "id, session_id, kind, severity, started_at, peak_at, ended_at, value, threshold, unit, score, message, top_process_name, top_process_pid, sample_id, context_json";
+
+const ANOMALY_INSERT_COLUMNS: &str = "session_id, kind, severity, started_at, peak_at, ended_at, value, threshold, unit, score, message, top_process_name, top_process_pid, sample_id, context_json";
+
+const ANOMALY_INSERT_PLACEHOLDERS: &str =
+    "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15";
+
+const INCIDENT_COLUMNS: &str = "id, session_id, detected_at, last_heartbeat_at, window_start_at, kind, headline, summary_json, created_at";
+
+const SESSION_COLUMNS: &str = "id, started_at, ended_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb, os_boot_time";
+
+// ---------------------------------------------------------------------------
+// Row mappers
+// ---------------------------------------------------------------------------
+
+fn sample_from_row(row: &Row<'_>) -> rusqlite::Result<Sample> {
+    Ok(Sample {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        ts: row.get(2)?,
+        cpu_pct: row.get(3)?,
+        cpu_freq_mhz: row.get(4)?,
+        ram_used_gb: row.get(5)?,
+        ram_pct: row.get(6)?,
+        commit_used_gb: row.get(7)?,
+        commit_pct: row.get(8)?,
+        disk_latency_ms: row.get(9)?,
+        disk_read_latency_ms: row.get(10)?,
+        disk_write_latency_ms: row.get(11)?,
+        disk_queue_length: row.get(12)?,
+        disk_read_mb_s: row.get(13)?,
+        disk_write_mb_s: row.get(14)?,
+        disk_busy_pct: row.get(15)?,
+        cpu_temp_c: row.get(16)?,
+        ssd_temp_c: row.get(17)?,
+        fan_rpm: row.get(18)?,
+    })
+}
+
+fn process_usage_from_row(row: &Row<'_>) -> rusqlite::Result<ProcessUsage> {
+    Ok(ProcessUsage {
+        pid: row.get(0)?,
+        name: row.get(1)?,
+        cpu_pct: row.get(2)?,
+        ram_mb: row.get(3)?,
+        disk_read_mb_s: row.get(4)?,
+        disk_write_mb_s: row.get(5)?,
+        rank_cpu: row.get(6)?,
+        rank_io: row.get(7)?,
+    })
+}
+
+fn session_from_row(row: &Row<'_>) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: row.get(0)?,
+        started_at: row.get(1)?,
+        ended_at: row.get(2)?,
+        last_heartbeat_at: row.get(3)?,
+        status: row.get(4)?,
+        app_version: row.get(5)?,
+        cpu_cores: row.get(6)?,
+        ram_total_gb: row.get(7)?,
+        os_boot_time: row.get(8)?,
+    })
+}
+
+fn parse_json_column(raw: String) -> JsonValue {
+    serde_json::from_str(&raw).unwrap_or(JsonValue::Null)
+}
+
+fn anomaly_from_row(row: &Row<'_>) -> rusqlite::Result<Anomaly> {
+    Ok(Anomaly {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        kind: row.get(2)?,
+        severity: row.get(3)?,
+        started_at: row.get(4)?,
+        peak_at: row.get(5)?,
+        ended_at: row.get(6)?,
+        value: row.get(7)?,
+        threshold: row.get(8)?,
+        unit: row.get(9)?,
+        score: row.get(10)?,
+        message: row.get(11)?,
+        top_process_name: row.get(12)?,
+        top_process_pid: row.get(13)?,
+        sample_id: row.get(14)?,
+        context: parse_json_column(row.get::<_, String>(15)?),
+    })
+}
+
+fn incident_from_row(row: &Row<'_>) -> rusqlite::Result<Incident> {
+    Ok(Incident {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        detected_at: row.get(2)?,
+        last_heartbeat_at: row.get(3)?,
+        window_start_at: row.get(4)?,
+        kind: row.get(5)?,
+        headline: row.get(6)?,
+        summary: parse_json_column(row.get::<_, String>(7)?),
+        created_at: row.get(8)?,
+    })
+}
+
+fn incident_event_from_row(row: &Row<'_>) -> rusqlite::Result<IncidentEvent> {
+    Ok(IncidentEvent {
+        id: row.get(0)?,
+        incident_id: row.get(1)?,
+        ts: row.get(2)?,
+        log_name: row.get(3)?,
+        provider: row.get(4)?,
+        event_id: row.get(5)?,
+        level: row.get(6)?,
+        record_id: row.get(7)?,
+        scope: row.get(8)?,
+        message: row.get(9)?,
+    })
+}
+
+fn incident_process_from_row(row: &Row<'_>) -> rusqlite::Result<IncidentProcess> {
+    Ok(IncidentProcess {
+        ts: row.get(0)?,
+        pid: row.get(1)?,
+        name: row.get(2)?,
+        cpu_pct: row.get(3)?,
+        ram_mb: row.get(4)?,
+        disk_read_mb_s: row.get(5)?,
+        disk_write_mb_s: row.get(6)?,
+        rank_cpu: row.get(7)?,
+        rank_io: row.get(8)?,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+pub fn load_settings(conn: &Connection) -> AppResult<Settings> {
+    let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Settings::from_pairs(&rows))
+}
+
+pub fn save_settings(conn: &mut Connection, settings: &Settings) -> AppResult<()> {
+    let now = now_ms();
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )?;
+        for (key, value) in settings.to_pairs() {
+            stmt.execute(params![key, value, now])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+
+pub fn latest_session(conn: &Connection) -> AppResult<Option<Session>> {
+    let sql = format!("SELECT {SESSION_COLUMNS} FROM sessions ORDER BY id DESC LIMIT 1");
+    Ok(conn.query_row(&sql, [], session_from_row).optional()?)
+}
+
+pub fn get_session(conn: &Connection, session_id: i64) -> AppResult<Option<Session>> {
+    let sql = format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1");
+    Ok(conn
+        .query_row(&sql, params![session_id], session_from_row)
+        .optional()?)
+}
+
+/// Most recent session that was never closed cleanly. Called at startup
+/// before a new session exists.
+pub fn find_unclean_session(conn: &Connection) -> AppResult<Option<Session>> {
+    let sql = format!(
+        "SELECT {SESSION_COLUMNS} FROM sessions WHERE status = 'ACTIVE' ORDER BY id DESC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, [], session_from_row).optional()?)
+}
+
+pub fn create_session(
+    conn: &Connection,
+    started_at: i64,
+    app_version: &str,
+    cpu_cores: u32,
+    ram_total_gb: f64,
+    os_boot_time: Option<i64>,
+) -> AppResult<i64> {
+    conn.execute(
+        "INSERT INTO sessions (started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb, os_boot_time)
+         VALUES (?1, ?1, 'ACTIVE', ?2, ?3, ?4, ?5)",
+        params![started_at, app_version, cpu_cores, ram_total_gb, os_boot_time],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn mark_session_clean(conn: &Connection, session_id: i64, ended_at: i64) -> AppResult<usize> {
+    let changed = conn.execute(
+        "UPDATE sessions SET status = 'CLEAN_SHUTDOWN', ended_at = ?2 WHERE id = ?1 AND status = 'ACTIVE'",
+        params![session_id, ended_at],
+    )?;
+    Ok(changed)
+}
+
+pub fn mark_session_postmortem(
+    conn: &Connection,
+    session_id: i64,
+    last_heartbeat_at: i64,
+) -> AppResult<usize> {
+    let changed = conn.execute(
+        "UPDATE sessions SET status = 'POSTMORTEM', ended_at = ?2 WHERE id = ?1 AND status = 'ACTIVE'",
+        params![session_id, last_heartbeat_at],
+    )?;
+    Ok(changed)
+}
+
+// ---------------------------------------------------------------------------
+// Samples + top processes
+// ---------------------------------------------------------------------------
+
+/// One 1 Hz tick in a single transaction: sample row + top processes +
+/// `sessions.last_heartbeat_at`. With WAL + `synchronous = FULL` this is the
+/// fsync boundary that makes the last captured second durable.
+pub fn insert_sample_tx(
+    conn: &mut Connection,
+    session_id: i64,
+    sample: &Sample,
+    processes: &[ProcessUsage],
+) -> AppResult<i64> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        &format!("INSERT INTO samples ({SAMPLE_FIELDS}) VALUES ({SAMPLE_PLACEHOLDERS})"),
+        params![
+            session_id,
+            sample.ts,
+            sample.cpu_pct,
+            sample.cpu_freq_mhz,
+            sample.ram_used_gb,
+            sample.ram_pct,
+            sample.commit_used_gb,
+            sample.commit_pct,
+            sample.disk_latency_ms,
+            sample.disk_read_latency_ms,
+            sample.disk_write_latency_ms,
+            sample.disk_queue_length,
+            sample.disk_read_mb_s,
+            sample.disk_write_mb_s,
+            sample.disk_busy_pct,
+            sample.cpu_temp_c,
+            sample.ssd_temp_c,
+            sample.fan_rpm,
+        ],
+    )?;
+    let sample_id = tx.last_insert_rowid();
+
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO top_processes (sample_id, ts, pid, name, cpu_pct, ram_mb, disk_read_mb_s, disk_write_mb_s, rank_cpu, rank_io)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )?;
+        for p in processes {
+            stmt.execute(params![
+                sample_id,
+                sample.ts,
+                p.pid,
+                p.name,
+                p.cpu_pct,
+                p.ram_mb,
+                p.disk_read_mb_s,
+                p.disk_write_mb_s,
+                p.rank_cpu,
+                p.rank_io,
+            ])?;
+        }
+    }
+
+    tx.execute(
+        "UPDATE sessions SET last_heartbeat_at = ?2 WHERE id = ?1",
+        params![session_id, sample.ts],
+    )?;
+    tx.commit()?;
+    Ok(sample_id)
+}
+
+pub fn fetch_samples_range(
+    conn: &Connection,
+    session_id: i64,
+    from_ts: i64,
+    to_ts: i64,
+) -> AppResult<Vec<Sample>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SAMPLE_COLUMNS} FROM samples WHERE session_id = ?1 AND ts >= ?2 AND ts <= ?3 ORDER BY ts ASC, id ASC"
+    ))?;
+    let rows = stmt
+        .query_map(params![session_id, from_ts, to_ts], sample_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn fetch_last_samples(
+    conn: &Connection,
+    session_id: i64,
+    limit: u32,
+) -> AppResult<Vec<Sample>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SAMPLE_COLUMNS} FROM samples WHERE session_id = ?1 ORDER BY ts DESC, id DESC LIMIT ?2"
+    ))?;
+    let mut rows = stmt
+        .query_map(params![session_id, limit as i64], sample_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.reverse();
+    Ok(rows)
+}
+
+pub fn fetch_latest_sample(conn: &Connection) -> AppResult<Option<Sample>> {
+    let sql = format!(
+        "SELECT {SAMPLE_COLUMNS} FROM samples ORDER BY ts DESC, id DESC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, [], sample_from_row).optional()?)
+}
+
+pub fn fetch_top_processes(conn: &Connection, sample_id: i64) -> AppResult<Vec<ProcessUsage>> {
+    let mut stmt = conn.prepare(
+        "SELECT pid, name, cpu_pct, ram_mb, disk_read_mb_s, disk_write_mb_s, rank_cpu, rank_io
+         FROM top_processes WHERE sample_id = ?1
+         ORDER BY CASE WHEN rank_cpu IS NULL THEN 1 ELSE 0 END, rank_cpu ASC,
+                  CASE WHEN rank_io IS NULL THEN 1 ELSE 0 END, rank_io ASC, pid ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![sample_id], process_usage_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// Anomalies
+// ---------------------------------------------------------------------------
+
+pub fn insert_anomaly(conn: &Connection, anomaly: &Anomaly) -> AppResult<i64> {
+    let context_json = serde_json::to_string(&anomaly.context)?;
+    conn.execute(
+        &format!(
+            "INSERT INTO anomalies ({ANOMALY_INSERT_COLUMNS}) VALUES ({ANOMALY_INSERT_PLACEHOLDERS})"
+        ),
+        params![
+            anomaly.session_id,
+            anomaly.kind,
+            anomaly.severity,
+            anomaly.started_at,
+            anomaly.peak_at,
+            anomaly.ended_at,
+            anomaly.value,
+            anomaly.threshold,
+            anomaly.unit,
+            anomaly.score,
+            anomaly.message,
+            anomaly.top_process_name,
+            anomaly.top_process_pid,
+            anomaly.sample_id,
+            context_json,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Updates the peak snapshot of an open episode (worse second seen so far).
+pub fn update_anomaly_peak(conn: &Connection, anomaly: &Anomaly) -> AppResult<()> {
+    let context_json = serde_json::to_string(&anomaly.context)?;
+    conn.execute(
+        "UPDATE anomalies SET severity = ?2, peak_at = ?3, value = ?4, threshold = ?5, unit = ?6, score = ?7,
+                message = ?8, top_process_name = ?9, top_process_pid = ?10, sample_id = ?11, context_json = ?12
+         WHERE id = ?1",
+        params![
+            anomaly.id,
+            anomaly.severity,
+            anomaly.peak_at,
+            anomaly.value,
+            anomaly.threshold,
+            anomaly.unit,
+            anomaly.score,
+            anomaly.message,
+            anomaly.top_process_name,
+            anomaly.top_process_pid,
+            anomaly.sample_id,
+            context_json,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn close_anomaly(conn: &Connection, anomaly_id: i64, ended_at: i64) -> AppResult<()> {
+    conn.execute(
+        "UPDATE anomalies SET ended_at = ?2 WHERE id = ?1",
+        params![anomaly_id, ended_at],
+    )?;
+    Ok(())
+}
+
+pub fn close_open_anomalies(
+    conn: &Connection,
+    session_id: i64,
+    ended_at: i64,
+) -> AppResult<usize> {
+    let changed = conn.execute(
+        "UPDATE anomalies SET ended_at = ?2 WHERE session_id = ?1 AND ended_at IS NULL",
+        params![session_id, ended_at],
+    )?;
+    Ok(changed)
+}
+
+pub fn list_anomalies(conn: &Connection, filter: &AnomalyFilter) -> AppResult<Vec<Anomaly>> {
+    let mut sql = format!("SELECT {ANOMALY_COLUMNS} FROM anomalies WHERE 1 = 1");
+    let mut args: Vec<SqlValue> = Vec::new();
+
+    if let Some(kind) = filter.kind.as_deref().filter(|k| !k.is_empty()) {
+        sql.push_str(" AND kind = ?");
+        args.push(SqlValue::Text(kind.to_string()));
+    }
+    if let Some(severity) = filter.severity.as_deref().filter(|s| !s.is_empty()) {
+        sql.push_str(" AND severity = ?");
+        args.push(SqlValue::Text(severity.to_string()));
+    }
+    if let Some(since) = filter.since_ms {
+        sql.push_str(" AND started_at >= ?");
+        args.push(SqlValue::Integer(since));
+    }
+    if let Some(until) = filter.until_ms {
+        sql.push_str(" AND started_at <= ?");
+        args.push(SqlValue::Integer(until));
+    }
+    sql.push_str(" ORDER BY started_at DESC, id DESC LIMIT ?");
+    let limit = filter.limit.unwrap_or(200).clamp(1, 5_000);
+    args.push(SqlValue::Integer(limit as i64));
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params_from_iter(args), anomaly_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// Incidents (frozen post-mortem copies)
+// ---------------------------------------------------------------------------
+
+pub fn insert_incident(conn: &Connection, incident: &Incident) -> AppResult<i64> {
+    let summary_json = serde_json::to_string(&incident.summary)?;
+    conn.execute(
+        "INSERT INTO incidents (session_id, detected_at, last_heartbeat_at, window_start_at, kind, headline, summary_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            incident.session_id,
+            incident.detected_at,
+            incident.last_heartbeat_at,
+            incident.window_start_at,
+            incident.kind,
+            incident.headline,
+            summary_json,
+            incident.created_at,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Copies the given telemetry window into the immutable `incident_*` tables.
+/// Returns `(samples_copied, processes_copied)`.
+pub fn freeze_incident_window(
+    conn: &Connection,
+    incident_id: i64,
+    session_id: i64,
+    from_ts: i64,
+    to_ts: i64,
+) -> AppResult<(usize, usize)> {
+    let samples = conn.execute(
+        "INSERT INTO incident_samples (incident_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct,
+            disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s,
+            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm)
+         SELECT ?1, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct,
+            disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s,
+            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm
+         FROM samples
+         WHERE session_id = ?2 AND ts >= ?3 AND ts <= ?4
+         ORDER BY ts ASC",
+        params![incident_id, session_id, from_ts, to_ts],
+    )?;
+    let processes = conn.execute(
+        "INSERT INTO incident_top_processes (incident_id, ts, pid, name, cpu_pct, ram_mb, disk_read_mb_s, disk_write_mb_s, rank_cpu, rank_io)
+         SELECT ?1, tp.ts, tp.pid, tp.name, tp.cpu_pct, tp.ram_mb, tp.disk_read_mb_s, tp.disk_write_mb_s, tp.rank_cpu, tp.rank_io
+         FROM top_processes tp
+         JOIN samples s ON s.id = tp.sample_id
+         WHERE s.session_id = ?2 AND s.ts >= ?3 AND s.ts <= ?4
+         ORDER BY tp.ts ASC, tp.pid ASC",
+        params![incident_id, session_id, from_ts, to_ts],
+    )?;
+    Ok((samples, processes))
+}
+
+pub fn list_incidents(conn: &Connection) -> AppResult<Vec<Incident>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {INCIDENT_COLUMNS} FROM incidents ORDER BY detected_at DESC, id DESC"
+    ))?;
+    let rows = stmt
+        .query_map([], incident_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn get_incident(conn: &Connection, incident_id: i64) -> AppResult<Option<Incident>> {
+    let sql = format!("SELECT {INCIDENT_COLUMNS} FROM incidents WHERE id = ?1");
+    Ok(conn
+        .query_row(&sql, params![incident_id], incident_from_row)
+        .optional()?)
+}
+
+pub fn latest_incident(conn: &Connection) -> AppResult<Option<Incident>> {
+    let sql = format!(
+        "SELECT {INCIDENT_COLUMNS} FROM incidents ORDER BY detected_at DESC, id DESC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, [], incident_from_row).optional()?)
+}
+
+/// Frozen samples of an incident. The returned samples carry `session_id = 0`
+/// because they belong to the incident copy, not to the live stream.
+pub fn get_incident_samples(conn: &Connection, incident_id: i64) -> AppResult<Vec<Sample>> {
+    let sql = format!(
+        "SELECT id, 0 AS session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm
+         FROM incident_samples WHERE incident_id = ?1 ORDER BY ts ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params![incident_id], sample_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn get_incident_top_processes(
+    conn: &Connection,
+    incident_id: i64,
+) -> AppResult<Vec<IncidentProcess>> {
+    let mut stmt = conn.prepare(
+        "SELECT ts, pid, name, cpu_pct, ram_mb, disk_read_mb_s, disk_write_mb_s, rank_cpu, rank_io
+         FROM incident_top_processes WHERE incident_id = ?1
+         ORDER BY ts ASC, CASE WHEN rank_cpu IS NULL THEN 1 ELSE 0 END, rank_cpu ASC, pid ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![incident_id], incident_process_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn insert_incident_events(
+    conn: &mut Connection,
+    incident_id: i64,
+    events: &[EventLogEntry],
+) -> AppResult<usize> {
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO incident_events (incident_id, ts, log_name, provider, event_id, level, record_id, scope, message)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?;
+        for event in events {
+            stmt.execute(params![
+                incident_id,
+                event.ts,
+                event.log_name,
+                event.provider,
+                event.event_id,
+                event.level,
+                event.record_id,
+                event.scope,
+                event.message,
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(events.len())
+}
+
+pub fn get_incident_events(conn: &Connection, incident_id: i64) -> AppResult<Vec<IncidentEvent>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, incident_id, ts, log_name, provider, event_id, level, record_id, scope, message
+         FROM incident_events WHERE incident_id = ?1 ORDER BY ts ASC, id ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![incident_id], incident_event_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn get_incident_detail(conn: &Connection, incident_id: i64) -> AppResult<Option<IncidentDetail>> {
+    let Some(incident) = get_incident(conn, incident_id)? else {
+        return Ok(None);
+    };
+    let samples = get_incident_samples(conn, incident_id)?;
+    let top_processes = get_incident_top_processes(conn, incident_id)?;
+    let events = get_incident_events(conn, incident_id)?;
+    Ok(Some(IncidentDetail {
+        incident,
+        samples,
+        top_processes,
+        events,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::migrations::test_connection;
+
+    fn sample(ts: i64, cpu: f64) -> Sample {
+        Sample {
+            ts,
+            cpu_pct: cpu,
+            ram_used_gb: 8.0,
+            ram_pct: 50.0,
+            disk_latency_ms: Some(1.5),
+            disk_read_mb_s: Some(4.0),
+            disk_write_mb_s: Some(2.0),
+            ..Sample::default()
+        }
+    }
+
+    #[test]
+    fn insert_sample_tx_persists_sample_processes_and_heartbeat() {
+        let mut conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let procs = vec![ProcessUsage {
+            pid: 42,
+            name: "worker.exe".into(),
+            cpu_pct: 12.5,
+            ram_mb: 100.0,
+            disk_read_mb_s: 1.0,
+            disk_write_mb_s: 0.5,
+            rank_cpu: Some(1),
+            rank_io: Some(1),
+        }];
+        let id = insert_sample_tx(&mut conn, session_id, &sample(2_000, 10.0), &procs).unwrap();
+        assert!(id > 0);
+
+        let sess = get_session(&conn, session_id).unwrap().unwrap();
+        assert_eq!(sess.last_heartbeat_at, 2_000);
+        assert_eq!(sess.status, "ACTIVE");
+
+        let top = fetch_top_processes(&conn, id).unwrap();
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].name, "worker.exe");
+
+        let latest = fetch_latest_sample(&conn).unwrap().unwrap();
+        assert_eq!(latest.ts, 2_000);
+        assert_eq!(latest.cpu_pct, 10.0);
+    }
+
+    #[test]
+    fn duplicate_pid_in_one_sample_is_rejected() {
+        let mut conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let p = ProcessUsage { pid: 7, name: "a.exe".into(), ..ProcessUsage::default() };
+        let result = insert_sample_tx(&mut conn, session_id, &sample(2_000, 1.0), &[p.clone(), p]);
+        assert!(result.is_err());
+        // The transaction rolled back: no sample and no heartbeat update.
+        let sess = get_session(&conn, session_id).unwrap().unwrap();
+        assert_eq!(sess.last_heartbeat_at, 1_000);
+        assert!(fetch_latest_sample(&conn).unwrap().is_none());
+    }
+
+    #[test]
+    fn settings_roundtrip_persists_to_db() {
+        let mut conn = test_connection();
+        let loaded = load_settings(&conn).unwrap();
+        assert_eq!(loaded, Settings::default());
+        let mut changed = loaded.clone();
+        changed.cpu_sustained_seconds = 20;
+        changed.mcp_enabled = false;
+        save_settings(&mut conn, &changed).unwrap();
+        assert_eq!(load_settings(&conn).unwrap(), changed);
+    }
+
+    #[test]
+    fn anomaly_episode_insert_update_and_list() {
+        let conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let mut a = Anomaly {
+            session_id,
+            kind: "ram_pressure".into(),
+            severity: "warning".into(),
+            started_at: 5_000,
+            peak_at: 5_000,
+            ended_at: None,
+            value: 91.0,
+            threshold: 90.0,
+            unit: "%".into(),
+            score: 91.0 / 90.0,
+            message: "presión de memoria".into(),
+            context: serde_json::json!({"ramPct": 91.0}),
+            ..Anomaly::default()
+        };
+        a.id = insert_anomaly(&conn, &a).unwrap();
+        a.value = 94.0;
+        a.score = 94.0 / 90.0;
+        a.context = serde_json::json!({"ramPct": 94.0});
+        update_anomaly_peak(&conn, &a).unwrap();
+        close_anomaly(&conn, a.id, 6_000).unwrap();
+
+        let all = list_anomalies(&conn, &AnomalyFilter::default()).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].value, 94.0);
+        assert_eq!(all[0].ended_at, Some(6_000));
+        assert_eq!(all[0].context["ramPct"], 94.0);
+
+        let filtered = list_anomalies(
+            &conn,
+            &AnomalyFilter { kind: Some("ssd_latency".into()), ..AnomalyFilter::default() },
+        )
+        .unwrap();
+        assert!(filtered.is_empty());
+    }
+
+    #[test]
+    fn incident_freeze_copies_window_and_survives_sample_deletion() {
+        let mut conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        for i in 0..10i64 {
+            let ts = 10_000 + i * 1_000;
+            let procs = vec![ProcessUsage {
+                pid: 100 + i as u32,
+                name: "app.exe".into(),
+                cpu_pct: 5.0,
+                ..ProcessUsage::default()
+            }];
+            insert_sample_tx(&mut conn, session_id, &sample(ts, 10.0 + i as f64), &procs).unwrap();
+        }
+        let incident = Incident {
+            session_id,
+            detected_at: 30_000,
+            last_heartbeat_at: 19_000,
+            window_start_at: 14_000,
+            kind: "sudden_shutdown".into(),
+            headline: "Congelamiento o apagado súbito detectado".into(),
+            summary: serde_json::json!({"sampleCount": 6}),
+            created_at: 30_000,
+            ..Incident::default()
+        };
+        let incident_id = insert_incident(&conn, &incident).unwrap();
+        let (samples, processes) =
+            freeze_incident_window(&conn, incident_id, session_id, 14_000, 19_000).unwrap();
+        assert_eq!(samples, 6);
+        assert_eq!(processes, 6);
+
+        // Rolling retention deletes live samples; the frozen copy must remain.
+        conn.execute("DELETE FROM samples WHERE session_id = ?1", params![session_id])
+            .unwrap();
+        let detail = get_incident_detail(&conn, incident_id).unwrap().unwrap();
+        assert_eq!(detail.samples.len(), 6);
+        assert_eq!(detail.samples.first().unwrap().ts, 14_000);
+        assert_eq!(detail.samples.last().unwrap().ts, 19_000);
+        assert_eq!(detail.top_processes.len(), 6);
+        assert_eq!(detail.samples[0].session_id, 0);
+    }
+}

@@ -1,0 +1,618 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+
+/// Exact fallback copy required by the product spec (S4).
+pub const SENSOR_UNAVAILABLE_MESSAGE: &str = "Sensor no disponible (requiere proveedor WMI)";
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+// ---------------------------------------------------------------------------
+// Telemetry
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Sample {
+    pub id: i64,
+    pub session_id: i64,
+    pub ts: i64,
+    pub cpu_pct: f64,
+    pub cpu_freq_mhz: Option<f64>,
+    pub ram_used_gb: f64,
+    pub ram_pct: f64,
+    pub commit_used_gb: Option<f64>,
+    pub commit_pct: Option<f64>,
+    pub disk_latency_ms: Option<f64>,
+    pub disk_read_latency_ms: Option<f64>,
+    pub disk_write_latency_ms: Option<f64>,
+    pub disk_queue_length: Option<f64>,
+    pub disk_read_mb_s: Option<f64>,
+    pub disk_write_mb_s: Option<f64>,
+    pub disk_busy_pct: Option<f64>,
+    pub cpu_temp_c: Option<f64>,
+    pub ssd_temp_c: Option<f64>,
+    pub fan_rpm: Option<f64>,
+}
+
+impl Sample {
+    /// Total disk throughput (read + write) in MiB/s; missing counters count as 0.
+    pub fn throughput_mb_s(&self) -> f64 {
+        self.disk_read_mb_s.unwrap_or(0.0) + self.disk_write_mb_s.unwrap_or(0.0)
+    }
+
+    /// Highest available temperature and the sensor label that produced it.
+    pub fn max_temperature(&self) -> Option<(f64, &'static str)> {
+        match (self.cpu_temp_c, self.ssd_temp_c) {
+            (Some(cpu), Some(ssd)) => Some(if cpu >= ssd { (cpu, "CPU") } else { (ssd, "SSD") }),
+            (Some(cpu), None) => Some((cpu, "CPU")),
+            (None, Some(ssd)) => Some((ssd, "SSD")),
+            (None, None) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessUsage {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_pct: f64,
+    pub ram_mb: f64,
+    pub disk_read_mb_s: f64,
+    pub disk_write_mb_s: f64,
+    pub rank_cpu: Option<u32>,
+    pub rank_io: Option<u32>,
+}
+
+impl ProcessUsage {
+    pub fn io_mb_s(&self) -> f64 {
+        self.disk_read_mb_s + self.disk_write_mb_s
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TickPayload {
+    pub sample: Sample,
+    pub top_processes: Vec<ProcessUsage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorReading {
+    pub cpu_temp_c: Option<f64>,
+    pub ssd_temp_c: Option<f64>,
+    pub fan_rpm: Option<f64>,
+}
+
+impl SensorReading {
+    pub fn is_available(&self) -> bool {
+        self.cpu_temp_c.is_some() || self.ssd_temp_c.is_some() || self.fan_rpm.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitMemory {
+    pub used_gb: f64,
+    pub pct: f64,
+}
+
+// ---------------------------------------------------------------------------
+// Sessions, anomalies, incidents
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub id: i64,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub last_heartbeat_at: i64,
+    pub status: String,
+    pub app_version: String,
+    pub cpu_cores: u32,
+    pub ram_total_gb: f64,
+    pub os_boot_time: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Anomaly {
+    pub id: i64,
+    pub session_id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub started_at: i64,
+    pub peak_at: i64,
+    pub ended_at: Option<i64>,
+    pub value: f64,
+    pub threshold: f64,
+    pub unit: String,
+    pub score: f64,
+    pub message: String,
+    pub top_process_name: Option<String>,
+    pub top_process_pid: Option<u32>,
+    pub sample_id: Option<i64>,
+    pub context: JsonValue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnomalyAction {
+    Created,
+    Updated,
+    Closed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnomalyChange {
+    pub action: AnomalyAction,
+    pub anomaly: Anomaly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AnomalyFilter {
+    pub kind: Option<String>,
+    pub severity: Option<String>,
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    pub limit: Option<u32>,
+}
+
+impl Default for AnomalyFilter {
+    fn default() -> Self {
+        Self {
+            kind: None,
+            severity: None,
+            since_ms: None,
+            until_ms: None,
+            limit: Some(200),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Incident {
+    pub id: i64,
+    pub session_id: i64,
+    pub detected_at: i64,
+    pub last_heartbeat_at: i64,
+    pub window_start_at: i64,
+    pub kind: String,
+    pub headline: String,
+    pub summary: JsonValue,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IncidentEvent {
+    pub id: i64,
+    pub incident_id: i64,
+    pub ts: i64,
+    pub log_name: String,
+    pub provider: String,
+    pub event_id: i64,
+    pub level: i64,
+    pub record_id: Option<i64>,
+    pub scope: String,
+    pub message: String,
+}
+
+/// An event as extracted from the Windows Event Log, before it is stored.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EventLogEntry {
+    pub ts: i64,
+    pub log_name: String,
+    pub provider: String,
+    pub event_id: i64,
+    pub level: i64,
+    pub record_id: Option<i64>,
+    pub scope: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IncidentProcess {
+    pub ts: i64,
+    pub pid: u32,
+    pub name: String,
+    pub cpu_pct: f64,
+    pub ram_mb: f64,
+    pub disk_read_mb_s: f64,
+    pub disk_write_mb_s: f64,
+    pub rank_cpu: Option<u32>,
+    pub rank_io: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct IncidentDetail {
+    pub incident: Incident,
+    pub samples: Vec<Sample>,
+    pub top_processes: Vec<IncidentProcess>,
+    pub events: Vec<IncidentEvent>,
+}
+
+// ---------------------------------------------------------------------------
+// Command payloads
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSnapshot {
+    pub session: Session,
+    pub latest: Option<TickPayload>,
+    pub history: Vec<Sample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInfo {
+    pub app_version: String,
+    pub db_path: String,
+    pub session_id: i64,
+    pub started_at: i64,
+    pub sensor_unavailable_message: String,
+}
+
+// ---------------------------------------------------------------------------
+// Settings (DB keys <-> typed struct)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub collector_interval_ms: u64,
+    pub ssd_latency_ms: f64,
+    pub ssd_throughput_ceiling_mb_s: f64,
+    pub ssd_latency_critical_ms: f64,
+    pub cpu_sustained_pct: f64,
+    pub cpu_sustained_seconds: u64,
+    pub cpu_critical_pct: f64,
+    pub ram_pressure_pct: f64,
+    pub ram_critical_pct: f64,
+    pub thermal_limit_c: f64,
+    pub thermal_critical_c: f64,
+    pub retention_telemetry_hours: u64,
+    pub retention_anomalies_days: u64,
+    pub retention_incidents_days: u64,
+    pub postmortem_window_seconds: u64,
+    pub postmortem_event_window_seconds: u64,
+    pub mcp_enabled: bool,
+    pub mcp_port: u16,
+    pub autostart_start_minimized: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            collector_interval_ms: 1000,
+            ssd_latency_ms: 100.0,
+            ssd_throughput_ceiling_mb_s: 25.0,
+            ssd_latency_critical_ms: 500.0,
+            cpu_sustained_pct: 90.0,
+            cpu_sustained_seconds: 10,
+            cpu_critical_pct: 98.0,
+            ram_pressure_pct: 90.0,
+            ram_critical_pct: 97.0,
+            thermal_limit_c: 90.0,
+            thermal_critical_c: 95.0,
+            retention_telemetry_hours: 24,
+            retention_anomalies_days: 30,
+            retention_incidents_days: 0,
+            postmortem_window_seconds: 300,
+            postmortem_event_window_seconds: 120,
+            mcp_enabled: true,
+            mcp_port: 47821,
+            autostart_start_minimized: true,
+        }
+    }
+}
+
+fn parse_f64(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .or_else(|| serde_json::from_str::<f64>(trimmed).ok())
+        .filter(|v| v.is_finite())
+}
+
+fn parse_u64(raw: &str) -> Option<u64> {
+    parse_f64(raw).and_then(|v| if v >= 0.0 { Some(v.round() as u64) } else { None })
+}
+
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+impl Settings {
+    /// Builds settings from `(key, raw_value)` rows, keeping defaults for
+    /// missing or malformed entries.
+    pub fn from_pairs(pairs: &[(String, String)]) -> Self {
+        let mut settings = Self::default();
+        for (key, raw) in pairs {
+            match key.as_str() {
+                "collector.interval_ms" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.collector_interval_ms = v;
+                    }
+                }
+                "anomaly.ssd.latency_ms" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.ssd_latency_ms = v;
+                    }
+                }
+                "anomaly.ssd.throughput_ceiling_mb_s" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.ssd_throughput_ceiling_mb_s = v;
+                    }
+                }
+                "anomaly.ssd.latency_critical_ms" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.ssd_latency_critical_ms = v;
+                    }
+                }
+                "anomaly.cpu.sustained_pct" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.cpu_sustained_pct = v;
+                    }
+                }
+                "anomaly.cpu.sustained_seconds" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.cpu_sustained_seconds = v;
+                    }
+                }
+                "anomaly.cpu.critical_pct" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.cpu_critical_pct = v;
+                    }
+                }
+                "anomaly.ram.pressure_pct" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.ram_pressure_pct = v;
+                    }
+                }
+                "anomaly.ram.critical_pct" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.ram_critical_pct = v;
+                    }
+                }
+                "anomaly.thermal.limit_c" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.thermal_limit_c = v;
+                    }
+                }
+                "anomaly.thermal.critical_c" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.thermal_critical_c = v;
+                    }
+                }
+                "retention.telemetry_hours" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.retention_telemetry_hours = v;
+                    }
+                }
+                "retention.anomalies_days" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.retention_anomalies_days = v;
+                    }
+                }
+                "retention.incidents_days" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.retention_incidents_days = v;
+                    }
+                }
+                "postmortem.window_seconds" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.postmortem_window_seconds = v;
+                    }
+                }
+                "postmortem.event_window_seconds" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.postmortem_event_window_seconds = v;
+                    }
+                }
+                "mcp.enabled" => {
+                    if let Some(v) = parse_bool(raw) {
+                        settings.mcp_enabled = v;
+                    }
+                }
+                "mcp.port" => {
+                    if let Some(v) = parse_u64(raw) {
+                        if v <= u16::MAX as u64 {
+                            settings.mcp_port = v as u16;
+                        }
+                    }
+                }
+                "autostart.start_minimized" => {
+                    if let Some(v) = parse_bool(raw) {
+                        settings.autostart_start_minimized = v;
+                    }
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    /// Every seeded setting as `(db_key, json_value_text)`.
+    pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("collector.interval_ms", self.collector_interval_ms.to_string()),
+            ("anomaly.ssd.latency_ms", self.ssd_latency_ms.to_string()),
+            (
+                "anomaly.ssd.throughput_ceiling_mb_s",
+                self.ssd_throughput_ceiling_mb_s.to_string(),
+            ),
+            (
+                "anomaly.ssd.latency_critical_ms",
+                self.ssd_latency_critical_ms.to_string(),
+            ),
+            ("anomaly.cpu.sustained_pct", self.cpu_sustained_pct.to_string()),
+            (
+                "anomaly.cpu.sustained_seconds",
+                self.cpu_sustained_seconds.to_string(),
+            ),
+            ("anomaly.cpu.critical_pct", self.cpu_critical_pct.to_string()),
+            ("anomaly.ram.pressure_pct", self.ram_pressure_pct.to_string()),
+            ("anomaly.ram.critical_pct", self.ram_critical_pct.to_string()),
+            ("anomaly.thermal.limit_c", self.thermal_limit_c.to_string()),
+            ("anomaly.thermal.critical_c", self.thermal_critical_c.to_string()),
+            (
+                "retention.telemetry_hours",
+                self.retention_telemetry_hours.to_string(),
+            ),
+            (
+                "retention.anomalies_days",
+                self.retention_anomalies_days.to_string(),
+            ),
+            (
+                "retention.incidents_days",
+                self.retention_incidents_days.to_string(),
+            ),
+            (
+                "postmortem.window_seconds",
+                self.postmortem_window_seconds.to_string(),
+            ),
+            (
+                "postmortem.event_window_seconds",
+                self.postmortem_event_window_seconds.to_string(),
+            ),
+            ("mcp.enabled", self.mcp_enabled.to_string()),
+            ("mcp.port", self.mcp_port.to_string()),
+            (
+                "autostart.start_minimized",
+                self.autostart_start_minimized.to_string(),
+            ),
+        ]
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(250..=5000).contains(&self.collector_interval_ms) {
+            return Err("El intervalo del colector debe estar entre 250 y 5000 ms.".into());
+        }
+        if !(self.ssd_latency_ms > 0.0 && self.ssd_latency_ms <= 60_000.0) {
+            return Err("El umbral de latencia SSD debe ser mayor que 0 ms.".into());
+        }
+        if self.ssd_throughput_ceiling_mb_s < 0.0 {
+            return Err("El techo de transferencia SSD no puede ser negativo.".into());
+        }
+        if self.ssd_latency_critical_ms < self.ssd_latency_ms {
+            return Err("El umbral crítico de latencia SSD debe ser mayor o igual al umbral de advertencia.".into());
+        }
+        if !(self.cpu_sustained_pct > 0.0 && self.cpu_sustained_pct <= 100.0) {
+            return Err("El umbral de CPU sostenida debe estar entre 0 y 100 %.".into());
+        }
+        if !(1..=600).contains(&self.cpu_sustained_seconds) {
+            return Err("La duración sostenida de CPU debe estar entre 1 y 600 segundos.".into());
+        }
+        if self.cpu_critical_pct < self.cpu_sustained_pct || self.cpu_critical_pct > 100.0 {
+            return Err("El umbral crítico de CPU debe ser mayor o igual al sostenido y no superar 100 %.".into());
+        }
+        if !(self.ram_pressure_pct > 0.0 && self.ram_pressure_pct <= 100.0) {
+            return Err("El umbral de presión de RAM debe estar entre 0 y 100 %.".into());
+        }
+        if self.ram_critical_pct < self.ram_pressure_pct || self.ram_critical_pct > 100.0 {
+            return Err("El umbral crítico de RAM debe ser mayor o igual al de presión y no superar 100 %.".into());
+        }
+        if !(20.0..=150.0).contains(&self.thermal_limit_c) {
+            return Err("El límite térmico debe estar entre 20 y 150 °C.".into());
+        }
+        if self.thermal_critical_c < self.thermal_limit_c || self.thermal_critical_c > 150.0 {
+            return Err("El umbral térmico crítico debe ser mayor o igual al límite y no superar 150 °C.".into());
+        }
+        if !(1..=720).contains(&self.retention_telemetry_hours) {
+            return Err("La retención de telemetría debe estar entre 1 y 720 horas.".into());
+        }
+        if self.retention_anomalies_days > 3650 || self.retention_incidents_days > 3650 {
+            return Err("La retención de anomalías e incidentes no puede superar 3650 días.".into());
+        }
+        if !(30..=3600).contains(&self.postmortem_window_seconds) {
+            return Err("La ventana post-mortem debe estar entre 30 y 3600 segundos.".into());
+        }
+        if !(10..=600).contains(&self.postmortem_event_window_seconds) {
+            return Err("La ventana de Event Log debe estar entre 10 y 600 segundos.".into());
+        }
+        if self.mcp_port < 1024 {
+            return Err("El puerto MCP debe ser mayor o igual a 1024.".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_defaults_match_seed_values() {
+        let s = Settings::default();
+        assert!(s.validate().is_ok());
+        assert_eq!(s.collector_interval_ms, 1000);
+        assert_eq!(s.ssd_latency_ms, 100.0);
+        assert_eq!(s.postmortem_window_seconds, 300);
+        assert_eq!(s.mcp_port, 47821);
+    }
+
+    #[test]
+    fn settings_roundtrip_through_pairs() {
+        let mut s = Settings::default();
+        s.cpu_sustained_seconds = 15;
+        s.mcp_enabled = false;
+        s.ram_pressure_pct = 85.5;
+        let pairs: Vec<(String, String)> = s
+            .to_pairs()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(Settings::from_pairs(&pairs), s);
+    }
+
+    #[test]
+    fn settings_from_pairs_ignores_garbage_and_unknown_keys() {
+        let pairs = vec![
+            ("collector.interval_ms".to_string(), "not-a-number".to_string()),
+            ("anomaly.ssd.latency_ms".to_string(), "150".to_string()),
+            ("unknown.key".to_string(), "1".to_string()),
+        ];
+        let s = Settings::from_pairs(&pairs);
+        assert_eq!(s.collector_interval_ms, 1000);
+        assert_eq!(s.ssd_latency_ms, 150.0);
+    }
+
+    #[test]
+    fn settings_validate_rejects_inconsistent_thresholds() {
+        let mut s = Settings::default();
+        s.ssd_latency_critical_ms = 50.0;
+        assert!(s.validate().is_err());
+        s.ssd_latency_critical_ms = 500.0;
+        s.ram_pressure_pct = 101.0;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn max_temperature_picks_hottest_sensor() {
+        let mut sample = Sample::default();
+        sample.cpu_temp_c = Some(72.0);
+        sample.ssd_temp_c = Some(81.5);
+        assert_eq!(sample.max_temperature(), Some((81.5, "SSD")));
+        sample.ssd_temp_c = None;
+        assert_eq!(sample.max_temperature(), Some((72.0, "CPU")));
+        sample.cpu_temp_c = None;
+        assert_eq!(sample.max_temperature(), None);
+    }
+}
