@@ -1,0 +1,499 @@
+import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import { FileJson, FileText, LoaderCircle, RotateCcw, Save } from "lucide-react";
+
+import { ViewHeader } from "../components/layout/ViewHeader";
+import { FieldRow, NumberField } from "../components/ui/NumberField";
+import { Toast, useToast } from "../components/ui/Toast";
+import { Toggle } from "../components/ui/Toggle";
+import { dateTime, incidentKindLabel, smartTime } from "../lib/format";
+import { api, errorMessage } from "../lib/ipc";
+import type { Incident, RuntimeInfo, Settings } from "../lib/types";
+
+function SettingsSection({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="panel px-5 py-4">
+      <div>
+        <h2 className="text-[13.5px] font-semibold tracking-tight text-ink">{title}</h2>
+        {description ? (
+          <p className="mt-0.5 text-[11.5px] leading-snug text-faint">{description}</p>
+        ) : null}
+      </div>
+      <div className="mt-3.5">{children}</div>
+    </section>
+  );
+}
+
+export function SettingsView({
+  settings,
+  runtime,
+  onSaved,
+}: {
+  settings: Settings;
+  runtime: RuntimeInfo;
+  onSaved: (settings: Settings) => void;
+}) {
+  const [draft, setDraft] = useState<Settings>(settings);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [incidentId, setIncidentId] = useState<number | null>(null);
+  const [exporting, setExporting] = useState<"json" | "markdown" | null>(null);
+  const { toast, showToast, dismiss } = useToast();
+
+  useEffect(() => {
+    setDraft(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAutostart()
+      .then((value) => {
+        if (!cancelled) setAutostart(value);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          showToast(`No se pudo consultar el inicio con Windows: ${errorMessage(err)}`, "error");
+        }
+      });
+    api
+      .listIncidents()
+      .then((list) => {
+        if (cancelled) return;
+        setIncidents(list);
+        setIncidentId((current) => current ?? (list.length > 0 ? list[0].id : null));
+      })
+      .catch(() => {
+        /* the export section simply offers no incidents */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(settings), [draft, settings]);
+
+  const update = (patch: Partial<Settings>) => {
+    setDraft((previous) => ({ ...previous, ...patch }));
+    setSaveError(null);
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const saved = await api.updateSettings(draft);
+      setDraft(saved);
+      onSaved(saved);
+      showToast("Ajustes guardados", "success");
+    } catch (err) {
+      const message = errorMessage(err);
+      setSaveError(message);
+      showToast(`No se pudieron guardar los ajustes: ${message}`, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAutostart = async (next: boolean) => {
+    setAutostartBusy(true);
+    try {
+      const value = await api.setAutostart(next);
+      setAutostart(value);
+      showToast(value ? "Inicio con Windows activado" : "Inicio con Windows desactivado", "success");
+    } catch (err) {
+      showToast(`No se pudo cambiar el inicio con Windows: ${errorMessage(err)}`, "error");
+    } finally {
+      setAutostartBusy(false);
+    }
+  };
+
+  const handleExport = async (format: "json" | "markdown") => {
+    if (incidentId == null) return;
+    setExporting(format);
+    try {
+      const path = await api.exportIncident(incidentId, format);
+      showToast(`Reporte exportado: ${path}`, "success");
+    } catch (err) {
+      showToast(`No se pudo exportar el reporte: ${errorMessage(err)}`, "error");
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  return (
+    <div>
+      <ViewHeader
+        title="Ajustes"
+        subtitle="Umbrales, retención, integración con Windows y diagnóstico"
+      />
+
+      <div className="flex flex-col gap-4">
+        <SettingsSection
+          title="Umbrales de anomalías"
+          description="Las reglas se evalúan sobre cada muestra de 1 Hz. El umbral crítico define cuándo un episodio se marca como crítico."
+        >
+          <div className="grid grid-cols-4 gap-x-6 gap-y-4">
+            <div>
+              <div className="label mb-2">SSD</div>
+              <div className="flex flex-col gap-2.5">
+                <NumberField
+                  label="Latencia de aviso"
+                  unit="ms"
+                  value={draft.ssdLatencyMs}
+                  step={10}
+                  min={1}
+                  onChange={(value) => update({ ssdLatencyMs: value })}
+                  hint="Latencia promedio por transferencia (> umbral) con transferencia baja."
+                />
+                <NumberField
+                  label="Latencia crítica"
+                  unit="ms"
+                  value={draft.ssdLatencyCriticalMs}
+                  step={50}
+                  min={1}
+                  onChange={(value) => update({ ssdLatencyCriticalMs: value })}
+                />
+                <NumberField
+                  label="Techo de transferencia"
+                  unit="MB/s"
+                  value={draft.ssdThroughputCeilingMbS}
+                  step={1}
+                  min={0}
+                  onChange={(value) => update({ ssdThroughputCeilingMbS: value })}
+                  hint="La regla SSD solo se dispara si lectura + escritura está por debajo de este valor."
+                />
+              </div>
+            </div>
+            <div>
+              <div className="label mb-2">CPU</div>
+              <div className="flex flex-col gap-2.5">
+                <NumberField
+                  label="CPU sostenida"
+                  unit="%"
+                  value={draft.cpuSustainedPct}
+                  step={1}
+                  min={1}
+                  max={100}
+                  onChange={(value) => update({ cpuSustainedPct: value })}
+                />
+                <NumberField
+                  label="Duración mínima"
+                  unit="s"
+                  value={draft.cpuSustainedSeconds}
+                  step={1}
+                  min={1}
+                  max={600}
+                  onChange={(value) => update({ cpuSustainedSeconds: Math.round(value) })}
+                  hint="Segundos consecutivos por encima del umbral antes de registrar la anomalía."
+                />
+                <NumberField
+                  label="CPU crítica"
+                  unit="%"
+                  value={draft.cpuCriticalPct}
+                  step={1}
+                  min={1}
+                  max={100}
+                  onChange={(value) => update({ cpuCriticalPct: value })}
+                />
+              </div>
+            </div>
+            <div>
+              <div className="label mb-2">RAM</div>
+              <div className="flex flex-col gap-2.5">
+                <NumberField
+                  label="Presión de RAM"
+                  unit="%"
+                  value={draft.ramPressurePct}
+                  step={1}
+                  min={1}
+                  max={100}
+                  onChange={(value) => update({ ramPressurePct: value })}
+                />
+                <NumberField
+                  label="RAM crítica"
+                  unit="%"
+                  value={draft.ramCriticalPct}
+                  step={1}
+                  min={1}
+                  max={100}
+                  onChange={(value) => update({ ramCriticalPct: value })}
+                />
+              </div>
+            </div>
+            <div>
+              <div className="label mb-2">Térmica</div>
+              <div className="flex flex-col gap-2.5">
+                <NumberField
+                  label="Límite"
+                  unit="°C"
+                  value={draft.thermalLimitC}
+                  step={1}
+                  min={20}
+                  max={150}
+                  onChange={(value) => update({ thermalLimitC: value })}
+                  hint="Solo aplica cuando hay un sensor de temperatura disponible."
+                />
+                <NumberField
+                  label="Crítico"
+                  unit="°C"
+                  value={draft.thermalCriticalC}
+                  step={1}
+                  min={20}
+                  max={150}
+                  onChange={(value) => update({ thermalCriticalC: value })}
+                />
+              </div>
+            </div>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          title="Retención y post-mortem"
+          description="La telemetría cruda es un buffer rodante de 24 h por defecto; los incidentes congelados no se borran con esa retención."
+        >
+          <div className="grid grid-cols-5 gap-x-5 gap-y-3">
+            <NumberField
+              label="Telemetría"
+              unit="horas"
+              value={draft.retentionTelemetryHours}
+              step={1}
+              min={1}
+              max={720}
+              onChange={(value) => update({ retentionTelemetryHours: Math.round(value) })}
+            />
+            <NumberField
+              label="Anomalías"
+              unit="días"
+              value={draft.retentionAnomaliesDays}
+              step={1}
+              min={0}
+              onChange={(value) => update({ retentionAnomaliesDays: Math.round(value) })}
+              hint="0 = conservar siempre."
+            />
+            <NumberField
+              label="Incidentes"
+              unit="días"
+              value={draft.retentionIncidentsDays}
+              step={1}
+              min={0}
+              onChange={(value) => update({ retentionIncidentsDays: Math.round(value) })}
+              hint="0 = conservar siempre (recomendado)."
+            />
+            <NumberField
+              label="Ventana post-mortem"
+              unit="s"
+              value={draft.postmortemWindowSeconds}
+              step={10}
+              min={30}
+              max={3600}
+              onChange={(value) => update({ postmortemWindowSeconds: Math.round(value) })}
+              hint="Segundos previos al último latido que se congelan en cada incidente."
+            />
+            <NumberField
+              label="Ventana Event Log"
+              unit="s"
+              value={draft.postmortemEventWindowSeconds}
+              step={10}
+              min={10}
+              max={600}
+              onChange={(value) => update({ postmortemEventWindowSeconds: Math.round(value) })}
+              hint="Ventana alrededor del último latido para correlacionar eventos críticos."
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          title="Sistema e inicio con Windows"
+          description="BlackBox vive en la bandeja del sistema: cerrar la ventana con la X no detiene la grabación."
+        >
+          <div className="divide-y divide-line-soft">
+            <FieldRow
+              label="Iniciar con Windows"
+              description="Registra la app para que arranque automáticamente al iniciar sesión."
+            >
+              <Toggle
+                checked={autostart ?? false}
+                onChange={(value) => void handleAutostart(value)}
+                disabled={autostart == null || autostartBusy}
+                label="Iniciar con Windows"
+              />
+            </FieldRow>
+            <FieldRow
+              label="Arrancar minimizada en la bandeja"
+              description="Si la inicia Windows, la ventana no se muestra y el colector graba directo en segundo plano."
+            >
+              <Toggle
+                checked={draft.autostartStartMinimized}
+                onChange={(value) => update({ autostartStartMinimized: value })}
+                label="Arrancar minimizada en la bandeja"
+              />
+            </FieldRow>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          title="Servidor MCP local"
+          description="Endpoint HTTP de solo lectura para Hermes Agent, escuchando únicamente en loopback."
+        >
+          <div className="grid grid-cols-[minmax(0,1fr)_190px] items-start gap-6">
+            <FieldRow
+              label="Activar servidor MCP"
+              description="Las herramientas get_today_anomalies, get_latest_postmortem, get_current_health y get_top_offenders leen SQLite en modo read-only."
+            >
+              <Toggle
+                checked={draft.mcpEnabled}
+                onChange={(value) => update({ mcpEnabled: value })}
+                label="Activar servidor MCP"
+              />
+            </FieldRow>
+            <NumberField
+              label="Puerto loopback"
+              unit="TCP"
+              value={draft.mcpPort}
+              step={1}
+              min={1024}
+              max={65535}
+              onChange={(value) => update({ mcpPort: Math.round(value) })}
+            />
+          </div>
+          <div className="mt-3 flex items-start gap-2 rounded-md border border-line-soft bg-white/[0.015] px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+            <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full bg-faint" />
+            <span>
+              Estado: <span className="text-zinc-300">servidor no iniciado</span>. El servidor MCP
+              y el fragmento de configuración de Hermes se incorporan en la Fase 4; la
+              configuración elegida acá se guarda desde ahora.
+            </span>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          title="Exportar reporte de incidente"
+          description="Genera un reporte post-mortem en JSON o Markdown dentro de Documentos\BlackBox."
+        >
+          {incidents.length === 0 ? (
+            <div className="text-[12px] text-faint">
+              Todavía no hay incidentes post-mortem para exportar.
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                aria-label="Incidente a exportar"
+                value={incidentId ?? ""}
+                onChange={(event) => setIncidentId(Number(event.target.value))}
+                className="num h-8 min-w-[280px] flex-1 rounded-md border border-line bg-bg/60 px-2.5 text-[12px] text-zinc-200 outline-none focus:border-healthy/50"
+              >
+                {incidents.map((incident) => (
+                  <option key={incident.id} value={incident.id}>
+                    #{incident.id} · {incidentKindLabel(incident.kind)} ·{" "}
+                    {smartTime(incident.detectedAt)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={incidentId == null || exporting != null}
+                onClick={() => void handleExport("json")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:bg-white/[0.05] disabled:opacity-40"
+              >
+                {exporting === "json" ? (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileJson className="h-3.5 w-3.5 text-faint" />
+                )}
+                Exportar JSON
+              </button>
+              <button
+                type="button"
+                disabled={incidentId == null || exporting != null}
+                onClick={() => void handleExport("markdown")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:bg-white/[0.05] disabled:opacity-40"
+              >
+                {exporting === "markdown" ? (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5 text-faint" />
+                )}
+                Exportar Markdown
+              </button>
+            </div>
+          )}
+        </SettingsSection>
+
+        <SettingsSection title="Datos y diagnóstico">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 text-[11.5px]">
+            <div>
+              <dt className="label">Versión</dt>
+              <dd className="num mt-0.5 text-zinc-200">{runtime.appVersion}</dd>
+            </div>
+            <div>
+              <dt className="label">Sesión actual</dt>
+              <dd className="num mt-0.5 text-zinc-200">
+                #{runtime.sessionId} · iniciada {dateTime(runtime.startedAt)}
+              </dd>
+            </div>
+            <div className="col-span-2">
+              <dt className="label">Base de datos SQLite (WAL + synchronous=FULL)</dt>
+              <dd className="num mt-0.5 text-[11px] break-all text-zinc-300 select-all">
+                {runtime.dbPath}
+              </dd>
+            </div>
+          </dl>
+        </SettingsSection>
+
+        <div className="sticky bottom-0 z-10 flex items-center justify-between gap-3 rounded-lg border border-line bg-[#0d0d10]/95 px-3.5 py-2.5 shadow-[0_-8px_24px_rgba(0,0,0,0.35)] backdrop-blur">
+          <div className="min-w-0 truncate text-[11.5px]">
+            {saveError ? (
+              <span className="text-critical">{saveError}</span>
+            ) : dirty ? (
+              <span className="text-warning">Cambios sin guardar</span>
+            ) : (
+              <span className="text-faint">Sin cambios pendientes</span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={!dirty || saving}
+              onClick={() => {
+                setDraft(settings);
+                setSaveError(null);
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:bg-white/[0.05] disabled:opacity-40"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-faint" />
+              Descartar
+            </button>
+            <button
+              type="button"
+              disabled={!dirty || saving}
+              onClick={() => void handleSave()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-healthy/40 bg-healthy/15 px-3 text-[11.5px] font-medium text-healthy transition-colors hover:bg-healthy/20 disabled:opacity-40"
+            >
+              {saving ? (
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              Guardar cambios
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <Toast toast={toast} onDismiss={dismiss} />
+    </div>
+  );
+}

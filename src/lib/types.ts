@@ -1,0 +1,216 @@
+// Mirrors the Rust DTOs (all serialized as camelCase by serde).
+
+export interface Sample {
+  id: number;
+  sessionId: number;
+  ts: number;
+  cpuPct: number;
+  cpuFreqMhz: number | null;
+  ramUsedGb: number;
+  ramPct: number;
+  commitUsedGb: number | null;
+  commitPct: number | null;
+  diskLatencyMs: number | null;
+  diskReadLatencyMs: number | null;
+  diskWriteLatencyMs: number | null;
+  diskQueueLength: number | null;
+  diskReadMbS: number | null;
+  diskWriteMbS: number | null;
+  diskBusyPct: number | null;
+  cpuTempC: number | null;
+  ssdTempC: number | null;
+  fanRpm: number | null;
+}
+
+export interface ProcessUsage {
+  pid: number;
+  name: string;
+  cpuPct: number;
+  ramMb: number;
+  diskReadMbS: number;
+  diskWriteMbS: number;
+  rankCpu: number | null;
+  rankIo: number | null;
+}
+
+export interface TickPayload {
+  sample: Sample;
+  topProcesses: ProcessUsage[];
+}
+
+export type SessionStatus = "ACTIVE" | "CLEAN_SHUTDOWN" | "POSTMORTEM" | string;
+
+export interface Session {
+  id: number;
+  startedAt: number;
+  endedAt: number | null;
+  lastHeartbeatAt: number;
+  status: SessionStatus;
+  appVersion: string;
+  cpuCores: number;
+  ramTotalGb: number;
+  osBootTime: number | null;
+}
+
+export interface ContextProcess {
+  pid: number;
+  name: string;
+  cpuPct: number;
+  ramMb: number;
+  diskReadMbS: number;
+  diskWriteMbS: number;
+}
+
+export interface AnomalyContext {
+  cpuPct?: number;
+  cpuFreqMhz?: number | null;
+  ramPct?: number;
+  ramUsedGb?: number;
+  commitPct?: number | null;
+  diskLatencyMs?: number | null;
+  diskReadLatencyMs?: number | null;
+  diskWriteLatencyMs?: number | null;
+  diskQueueLength?: number | null;
+  diskReadMbS?: number | null;
+  diskWriteMbS?: number | null;
+  diskBusyPct?: number | null;
+  throughputMbS?: number;
+  cpuTempC?: number | null;
+  ssdTempC?: number | null;
+  topProcess?: ContextProcess | null;
+  topProcesses?: ContextProcess[];
+}
+
+export type AnomalyKind = "ssd_latency" | "cpu_sustained" | "ram_pressure" | "thermal";
+export type AnomalySeverity = "warning" | "critical";
+
+export interface Anomaly {
+  id: number;
+  sessionId: number;
+  kind: AnomalyKind | string;
+  severity: AnomalySeverity | string;
+  startedAt: number;
+  peakAt: number;
+  endedAt: number | null;
+  value: number;
+  threshold: number;
+  unit: string;
+  score: number;
+  message: string;
+  topProcessName: string | null;
+  topProcessPid: number | null;
+  sampleId: number | null;
+  context: AnomalyContext | null;
+}
+
+export type AnomalyChangeAction = "created" | "updated" | "closed";
+
+export interface AnomalyChange {
+  action: AnomalyChangeAction;
+  anomaly: Anomaly;
+}
+
+export interface AnomalyFilter {
+  kind?: string | null;
+  severity?: string | null;
+  sinceMs?: number | null;
+  untilMs?: number | null;
+  limit?: number | null;
+}
+
+export interface IncidentPeaks {
+  cpuPct?: number | null;
+  ramPct?: number | null;
+  diskLatencyMs?: number | null;
+  diskQueueLength?: number | null;
+  temperatureC?: number | null;
+}
+
+export interface IncidentSummary {
+  sampleCount?: number;
+  windowSeconds?: number;
+  downtimeMs?: number;
+  lastSample?: Sample | null;
+  topProcessesAtHeartbeat?: ContextProcess[];
+  peaks?: IncidentPeaks;
+}
+
+export interface Incident {
+  id: number;
+  sessionId: number;
+  detectedAt: number;
+  lastHeartbeatAt: number;
+  windowStartAt: number;
+  kind: string;
+  headline: string;
+  summary: IncidentSummary | null;
+  createdAt: number;
+}
+
+export interface IncidentEvent {
+  id: number;
+  incidentId: number;
+  ts: number;
+  logName: string;
+  provider: string;
+  eventId: number;
+  level: number;
+  recordId: number | null;
+  scope: string;
+  message: string;
+}
+
+export interface IncidentProcess {
+  ts: number;
+  pid: number;
+  name: string;
+  cpuPct: number;
+  ramMb: number;
+  diskReadMbS: number;
+  diskWriteMbS: number;
+  rankCpu: number | null;
+  rankIo: number | null;
+}
+
+export interface IncidentDetail {
+  incident: Incident;
+  samples: Sample[];
+  topProcesses: IncidentProcess[];
+  events: IncidentEvent[];
+}
+
+export interface LiveSnapshot {
+  session: Session;
+  latest: TickPayload | null;
+  history: Sample[];
+}
+
+export interface RuntimeInfo {
+  appVersion: string;
+  dbPath: string;
+  sessionId: number;
+  startedAt: number;
+  sensorUnavailableMessage: string;
+}
+
+export interface Settings {
+  collectorIntervalMs: number;
+  ssdLatencyMs: number;
+  ssdThroughputCeilingMbS: number;
+  ssdLatencyCriticalMs: number;
+  cpuSustainedPct: number;
+  cpuSustainedSeconds: number;
+  cpuCriticalPct: number;
+  ramPressurePct: number;
+  ramCriticalPct: number;
+  thermalLimitC: number;
+  thermalCriticalC: number;
+  retentionTelemetryHours: number;
+  retentionAnomaliesDays: number;
+  retentionIncidentsDays: number;
+  postmortemWindowSeconds: number;
+  postmortemEventWindowSeconds: number;
+  mcpEnabled: boolean;
+  mcpPort: number;
+  autostartStartMinimized: boolean;
+}
