@@ -34,6 +34,34 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+/// Clamps the main window (design size 1240x800 logical) to the current
+/// monitor's work area. Without this, a 1536x864 display at 125 % scaling
+/// would open the window partly off-screen.
+fn fit_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let work = monitor.work_area();
+    let avail_width = work.size.width as f64 / scale;
+    let avail_height = work.size.height as f64 / scale;
+    let target_width = 1240.0_f64.min((avail_width - 24.0).max(320.0));
+    let target_height = 800.0_f64.min((avail_height - 56.0).max(300.0));
+    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+        target_width,
+        target_height,
+    )));
+    let _ = window.center();
+}
+
 /// Tray icon: left click opens the window, right click shows Open / Quit.
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open", "Abrir BlackBox", true, None::<&str>)?;
@@ -121,10 +149,12 @@ pub fn run() {
             let db = Db::open(&db_path)?;
             log::info!("base de datos: {}", db_path.display());
 
+            let autostart_start_minimized: bool;
             // 2. Settings + post-mortem detection BEFORE creating the new session.
             let (settings, incident_created) = {
                 let mut conn = db.lock()?;
                 let settings = repository::load_settings(&conn)?;
+                autostart_start_minimized = settings.autostart_start_minimized;
 
                 let incident = postmortem::detect_on_startup(
                     &mut conn,
@@ -203,8 +233,12 @@ pub fn run() {
 
             // 5. Tray icon and initial window visibility.
             build_tray(app)?;
+            fit_main_window(&handle);
 
-            let start_minimized = std::env::args().any(|arg| arg == FLAG_MINIMIZED);
+            // `--minimized` is only honored when the user keeps the
+            // "arrancar minimizada en la bandeja" setting enabled.
+            let start_minimized =
+                std::env::args().any(|arg| arg == FLAG_MINIMIZED) && autostart_start_minimized;
             if !start_minimized {
                 show_main_window(&handle);
             }

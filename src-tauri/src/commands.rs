@@ -87,9 +87,12 @@ pub fn update_settings(state: State<'_, AppState>, settings: Settings) -> AppRes
 
 #[tauri::command]
 pub fn get_autostart(app: AppHandle) -> AppResult<bool> {
-    app.autolaunch()
+    let result = app
+        .autolaunch()
         .is_enabled()
-        .map_err(|err| AppError::Internal(format!("autostart: {err}")))
+        .map_err(|err| AppError::Internal(format!("autostart: {err}")));
+    log::info!("get_autostart -> {result:?}");
+    result
 }
 
 #[tauri::command]
@@ -100,6 +103,7 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> AppResult<bool> {
     } else {
         manager.disable()
     };
+    log::info!("set_autostart({enabled}) -> {result:?}");
     result.map_err(|err| AppError::Internal(format!("autostart: {err}")))?;
     manager
         .is_enabled()
