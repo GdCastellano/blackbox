@@ -11,7 +11,7 @@ BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `sy
 | 1 | Project structure, `Cargo.toml`, Tauri config, SQLite schema v1 | **Done** |
 | 2 | Rust backend: storage, 1 Hz collector (PDH/sysinfo/WMI), anomaly rules, post-mortem + Event Log, tray/autostart | **Done** (live GUI tray check in Phase 3) |
 | 3 | React UI: Live Monitor, Post-Mortem scrubber, Anomalies, Settings | **Done** |
-| 4 | Read-only MCP server, Hermes config snippet, `SKILL.md` | Pending |
+| 4 | Read-only MCP server, Hermes config snippet, `SKILL.md` | **Done** |
 
 Feature specification and task log: [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md).
 
@@ -37,4 +37,19 @@ The Rust backend lives in `src-tauri/`; the React frontend lives in `src/`.
 
 - SQLite database: `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (WAL mode, written with `synchronous = FULL`)
 - Logs: Tauri log directory for `com.blackbox.desktop`
-- Local MCP endpoint (read-only): `http://127.0.0.1:47821/mcp` (loopback only)
+- Local MCP endpoint (read-only): `http://127.0.0.1:47821/mcp` (loopback only; toggle + port under Settings → Servidor MCP local)
+
+## Hermes Agent integration (MCP)
+
+- Publish `hermes/config.yaml.fragment` inside the existing `mcp_servers:` block of `~/.hermes/config.yaml`:
+
+  ```yaml
+    blackbox:
+      url: http://127.0.0.1:47821/mcp
+      timeout: 30
+      connect_timeout: 5
+  ```
+
+- Install the skill at `~/.hermes/skills/blackbox-diagnostics/SKILL.md` (source: `hermes/skills/blackbox-diagnostics/SKILL.md`).
+- Tools exposed (Hermes prefixes them with `mcp_blackbox_`): `get_current_health`, `get_today_anomalies`, `get_top_offenders`, `get_latest_postmortem`. All read-only, `readOnlyHint: true`, compact JSON output.
+- From WSL2, `127.0.0.1` only reaches Windows with mirrored networking (`networkingMode=mirrored`); the server itself never binds beyond loopback.
