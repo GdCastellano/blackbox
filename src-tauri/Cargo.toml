@@ -1,0 +1,66 @@
+[package]
+name = "blackbox"
+version = "0.1.0"
+description = "BlackBox — real-time telemetry monitor and flight recorder for Windows"
+authors = ["Anabella"]
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[lib]
+# The `_lib` suffix keeps the library name unique so it does not conflict with
+# the binary name on Windows (rust-lang/cargo#8519).
+name = "blackbox_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+# Desktop shell, system tray icon and runtime image decoding.
+tauri = { version = "2.13.1", features = ["tray-icon", "image-png"] }
+# Launch with Windows (optionally with `--minimized`).
+tauri-plugin-autostart = "2.7.0"
+# Rotating file logs (Rust `log` macros).
+tauri-plugin-log = "2.10.2"
+# Prevents a second collector instance / second MCP port bind.
+tauri-plugin-single-instance = "2.5.5"
+
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+chrono = "0.4.46"
+log = "0.4.35"
+
+# Durable local persistence (SQLite compiled from source, no system dependency).
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+
+# CPU / RAM / per-process counters. Only the `system` feature: no GPU, disk,
+# network, component or user modules are compiled in.
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+
+# Native Win32 APIs: PDH performance counters, GlobalMemoryStatusEx and the
+# Windows Event Log (wevtapi). Features are kept to the minimum required.
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_EventLog",
+    "Win32_System_Performance",
+    "Win32_System_SystemInformation",
+] }
+
+# Optional thermal/fan sensors through WMI (LibreHardwareMonitor provider).
+wmi = { version = "0.18.4", default-features = false }
+
+# Local read-only MCP server over HTTP on 127.0.0.1:47821.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1.54.2", features = ["rt", "net", "sync", "time"] }
+
+# Event Log XML parsing.
+roxmltree = "0.21.3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
