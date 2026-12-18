@@ -254,6 +254,17 @@ pub struct LiveSnapshot {
     pub history: Vec<Sample>,
 }
 
+/// Status of the read-only local MCP server (Settings view + diagnostics).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub address: Option<String>,
+    pub port: u16,
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeInfo {

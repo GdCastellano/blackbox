@@ -1,0 +1,1177 @@
+//! Read-only MCP tools.
+//!
+//! Every tool opens its own SQLite connection through `Db::open_read_only`
+//! (SQLITE_OPEN_READ_ONLY + `PRAGMA query_only = ON`) and only runs SELECTs.
+//! Nothing in this module can write to the database. Results are plain
+//! `serde_json::Value` objects; the server serializes them compactly (one
+//! line, no whitespace) to save tokens.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use chrono::{Local, TimeZone};
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Map, Value};
+
+use crate::error::AppResult;
+use crate::models::now_ms;
+use crate::storage::{repository, Db};
+
+use super::protocol::{TOOL_HEALTH, TOOL_OFFENDERS, TOOL_POSTMORTEM, TOOL_TODAY};
+
+const VALUES_MS_DIGITS: i32 = 0;
+
+fn round(value: f64, digits: i32) -> f64 {
+    let factor = 10_f64.powi(digits);
+    (value * factor).round() / factor
+}
+
+fn local_clock(ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|dt| dt.format("%H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+fn local_datetime(ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+/// Local calendar day start (epoch ms) and `YYYY-MM-DD` label for `now_ms`.
+fn local_day_start(now_ms: i64) -> (i64, String) {
+    let Some(now) = Local.timestamp_millis_opt(now_ms).single() else {
+        return (now_ms - 86_400_000, String::new());
+    };
+    let date = now.date_naive();
+    let start = date
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| Local.from_local_datetime(&naive).earliest())
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(now_ms - 86_400_000);
+    (start, date.format("%Y-%m-%d").to_string())
+}
+
+fn put_opt(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        map.insert(key.to_string(), value);
+    }
+}
+
+fn put_rounded(map: &mut Map<String, Value>, key: &str, value: Option<f64>, digits: i32) {
+    if let Some(value) = value.filter(|v| v.is_finite()) {
+        map.insert(key.to_string(), json!(round(value, digits)));
+    }
+}
+
+fn incident_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "sudden_shutdown" => "Apagado súbito / congelamiento",
+        "app_terminated" => "Cierre anormal de la app (Windows siguió encendido)",
+        _ => "Cierre inesperado",
+    }
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    let mut out: String = value.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Names of the processes stored in an anomaly `context_json` (top process
+/// first), deduplicated and capped to 4.
+fn push_process_name(names: &mut Vec<String>, name: &str) {
+    let trimmed = name.trim();
+    if !trimmed.is_empty()
+        && names.len() < 4
+        && !names.iter().any(|existing| existing == trimmed)
+    {
+        names.push(trimmed.to_string());
+    }
+}
+
+fn context_process_names(context_json: &str) -> Vec<String> {
+    let Ok(context) = serde_json::from_str::<Value>(context_json) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    if let Some(list) = context.get("topProcesses").and_then(Value::as_array) {
+        for item in list {
+            if let Some(name) = item.get("name").and_then(Value::as_str) {
+                push_process_name(&mut names, name);
+            }
+        }
+    }
+    if names.is_empty() {
+        if let Some(name) = context
+            .get("topProcess")
+            .and_then(|top| top.get("name"))
+            .and_then(Value::as_str)
+        {
+            push_process_name(&mut names, name);
+        }
+    }
+    names
+}
+
+#[derive(Default)]
+struct OffenderAccum {
+    count: i64,
+    critical: i64,
+    by_kind: BTreeMap<String, i64>,
+    worst_score: f64,
+    last_ts: i64,
+}
+
+#[derive(Clone)]
+struct TimelinePointSample {
+    ts: i64,
+    cpu: f64,
+    ram: f64,
+    disk_latency_ms: Option<f64>,
+    queue: Option<f64>,
+    read_mb_s: Option<f64>,
+    write_mb_s: Option<f64>,
+}
+
+/// Dispatches a `tools/call` by raw tool name. Unknown names are rejected by
+/// the server before reaching here; this function is the read-only gateway to
+/// SQLite.
+pub fn call(db: &Db, name: &str, arguments: Option<&Map<String, Value>>) -> AppResult<Value> {
+    let empty = Map::new();
+    let args = arguments.unwrap_or(&empty);
+    match name {
+        TOOL_TODAY => get_today_anomalies(db, args),
+        TOOL_POSTMORTEM => get_latest_postmortem(db),
+        TOOL_HEALTH => get_current_health(db),
+        TOOL_OFFENDERS => get_top_offenders(db, args),
+        other => Err(crate::error::AppError::InvalidInput(format!(
+            "herramienta desconocida: {other}"
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// get_today_anomalies
+// ---------------------------------------------------------------------------
+
+fn get_today_anomalies(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .clamp(1, 100) as i64;
+    let conn = Db::open_read_only(db.path())?;
+    let now = now_ms();
+    let (day_start, day) = local_day_start(now);
+
+    let mut by_kind = Map::new();
+    for kind in ["ssd_latency", "cpu_sustained", "ram_pressure", "thermal"] {
+        by_kind.insert(kind.to_string(), json!(0));
+    }
+    let mut total: i64 = 0;
+    {
+        let mut stmt = conn.prepare(
+            "SELECT kind, COUNT(*) FROM anomalies WHERE started_at >= ?1 GROUP BY kind",
+        )?;
+        let rows = stmt.query_map(params![day_start], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (kind, count) = row?;
+            by_kind.insert(kind, json!(count));
+            total += count;
+        }
+    }
+
+    let mut by_severity = Map::new();
+    for severity in ["warning", "critical"] {
+        by_severity.insert(severity.to_string(), json!(0));
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT severity, COUNT(*) FROM anomalies WHERE started_at >= ?1 GROUP BY severity",
+        )?;
+        let rows = stmt.query_map(params![day_start], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (severity, count) = row?;
+            by_severity.insert(severity, json!(count));
+        }
+    }
+
+    // Most severe anomaly of the day: critical first, then ratio value/threshold.
+    let most_severe = conn
+        .query_row(
+            "SELECT kind, severity, peak_at, value, threshold, unit, score, message, top_process_name, context_json
+             FROM anomalies WHERE started_at >= ?1
+             ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, score DESC, peak_at DESC
+             LIMIT 1",
+            params![day_start],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, String>(9)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let mut out = Map::new();
+    out.insert("date".into(), json!(day));
+    out.insert("total".into(), json!(total));
+    out.insert("byKind".into(), Value::Object(by_kind));
+    out.insert("bySeverity".into(), Value::Object(by_severity));
+
+    if let Some((kind, severity, peak_at, value, threshold, unit, score, message, top_name, context_json)) =
+        most_severe
+    {
+        let digits = if unit == "ms" { VALUES_MS_DIGITS } else { 1 };
+        let mut map = Map::new();
+        map.insert("kind".into(), json!(kind));
+        map.insert("severity".into(), json!(severity));
+        map.insert("ts".into(), json!(peak_at));
+        map.insert("time".into(), json!(local_clock(peak_at)));
+        map.insert("value".into(), json!(round(value, digits)));
+        map.insert("threshold".into(), json!(round(threshold, digits)));
+        map.insert("unit".into(), json!(unit));
+        map.insert("score".into(), json!(round(score, 2)));
+        map.insert("message".into(), json!(message));
+        put_opt(&mut map, "topProcess", top_name.map(Value::String));
+        let mut processes = context_process_names(&context_json);
+        if processes.is_empty() {
+            if let Some(top) = map.get("topProcess").and_then(Value::as_str) {
+                processes.push(top.to_string());
+            }
+        }
+        if !processes.is_empty() {
+            map.insert("processes".into(), json!(processes));
+        }
+        out.insert("mostSevere".into(), Value::Object(map));
+    }
+
+    let mut involved: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT top_process_name, COUNT(*) c FROM anomalies
+             WHERE started_at >= ?1 AND top_process_name IS NOT NULL AND top_process_name <> ''
+             GROUP BY top_process_name ORDER BY c DESC, top_process_name ASC LIMIT 8",
+        )?;
+        let rows = stmt.query_map(params![day_start], |row| {
+            Ok(json!({
+                "name": row.get::<_, String>(0)?,
+                "count": row.get::<_, i64>(1)?
+            }))
+        })?;
+        for row in rows {
+            involved.push(row?);
+        }
+    }
+    out.insert("involvedProcesses".into(), json!(involved));
+
+    let mut anomalies: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, severity, started_at, ended_at, value, threshold, unit, score, message, top_process_name
+             FROM anomalies WHERE started_at >= ?1
+             ORDER BY started_at DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![day_start, limit], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, f64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, f64>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, Option<String>>(10)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, kind, severity, started_at, ended_at, value, threshold, unit, score, message, top_name) = row?;
+            let digits = if unit == "ms" { VALUES_MS_DIGITS } else { 1 };
+            let mut map = Map::new();
+            map.insert("id".into(), json!(id));
+            map.insert("ts".into(), json!(started_at));
+            map.insert("time".into(), json!(local_clock(started_at)));
+            map.insert("kind".into(), json!(kind));
+            map.insert("severity".into(), json!(severity));
+            map.insert("value".into(), json!(round(value, digits)));
+            map.insert("threshold".into(), json!(round(threshold, digits)));
+            map.insert("unit".into(), json!(unit));
+            map.insert("score".into(), json!(round(score, 2)));
+            map.insert("message".into(), json!(message));
+            put_opt(&mut map, "topProcess", top_name.map(Value::String));
+            map.insert("ongoing".into(), json!(ended_at.is_none()));
+            anomalies.push(Value::Object(map));
+        }
+    }
+    out.insert("anomalies".into(), json!(anomalies));
+
+    Ok(Value::Object(out))
+}
+
+// ---------------------------------------------------------------------------
+// get_current_health
+// ---------------------------------------------------------------------------
+
+fn get_current_health(db: &Db) -> AppResult<Value> {
+    let conn = Db::open_read_only(db.path())?;
+    let now = now_ms();
+
+    let Some(sample) = repository::fetch_latest_sample(&conn)? else {
+        return Ok(json!({
+            "available": false,
+            "message": "Todavía no hay muestras de telemetría."
+        }));
+    };
+
+    let session = repository::get_session(&conn, sample.session_id)?;
+    let processes = repository::fetch_top_processes(&conn, sample.id)?;
+    let settings = repository::load_settings(&conn)?;
+
+    let age_ms = (now - sample.ts).max(0);
+    let stale = age_ms > 5_000;
+
+    let mut out = Map::new();
+    out.insert("available".into(), json!(true));
+    out.insert("ts".into(), json!(sample.ts));
+    out.insert("time".into(), json!(local_clock(sample.ts)));
+    out.insert("ageSeconds".into(), json!(round(age_ms as f64 / 1000.0, 1)));
+    out.insert("stale".into(), json!(stale));
+    if stale {
+        out.insert(
+            "staleNote".into(),
+            json!("El colector no está escribiendo muestras nuevas (BlackBox puede estar cerrado o bloqueado)."),
+        );
+    }
+
+    out.insert("cpuPct".into(), json!(round(sample.cpu_pct, 1)));
+    put_rounded(&mut out, "cpuFreqMhz", sample.cpu_freq_mhz, 0);
+    out.insert("ramPct".into(), json!(round(sample.ram_pct, 1)));
+    out.insert("ramUsedGb".into(), json!(round(sample.ram_used_gb, 2)));
+    if let Some(session) = &session {
+        out.insert("ramTotalGb".into(), json!(round(session.ram_total_gb, 1)));
+        out.insert("sessionStatus".into(), json!(session.status));
+    }
+    put_rounded(&mut out, "commitPct", sample.commit_pct, 1);
+    put_rounded(&mut out, "commitUsedGb", sample.commit_used_gb, 2);
+    put_rounded(&mut out, "diskLatencyMs", sample.disk_latency_ms, 2);
+    put_rounded(&mut out, "diskReadLatencyMs", sample.disk_read_latency_ms, 2);
+    put_rounded(&mut out, "diskWriteLatencyMs", sample.disk_write_latency_ms, 2);
+    put_rounded(&mut out, "diskQueueLength", sample.disk_queue_length, 2);
+    put_rounded(&mut out, "diskReadMbS", sample.disk_read_mb_s, 2);
+    put_rounded(&mut out, "diskWriteMbS", sample.disk_write_mb_s, 2);
+    put_rounded(&mut out, "diskBusyPct", sample.disk_busy_pct, 1);
+
+    let has_sensors = sample.cpu_temp_c.is_some() || sample.ssd_temp_c.is_some() || sample.fan_rpm.is_some();
+    if has_sensors {
+        let mut sensors = Map::new();
+        put_rounded(&mut sensors, "cpuTempC", sample.cpu_temp_c, 1);
+        put_rounded(&mut sensors, "ssdTempC", sample.ssd_temp_c, 1);
+        put_rounded(&mut sensors, "fanRpm", sample.fan_rpm, 0);
+        out.insert("sensors".into(), Value::Object(sensors));
+    } else {
+        out.insert("sensorsUnavailable".into(), json!(true));
+    }
+
+    let top: Vec<Value> = processes
+        .iter()
+        .take(3)
+        .map(|process| {
+            let mut map = Map::new();
+            map.insert("name".into(), json!(process.name));
+            map.insert("pid".into(), json!(process.pid));
+            map.insert("cpuPct".into(), json!(round(process.cpu_pct, 1)));
+            map.insert("ramMb".into(), json!(round(process.ram_mb, 1)));
+            map.insert("readMbS".into(), json!(round(process.disk_read_mb_s, 2)));
+            map.insert("writeMbS".into(), json!(round(process.disk_write_mb_s, 2)));
+            if let Some(rank) = process.rank_cpu {
+                map.insert("cpuRank".into(), json!(rank));
+            }
+            if let Some(rank) = process.rank_io {
+                map.insert("ioRank".into(), json!(rank));
+            }
+            Value::Object(map)
+        })
+        .collect();
+    out.insert("topProcesses".into(), json!(top));
+
+    out.insert(
+        "thresholds".into(),
+        json!({
+            "cpuSustainedPct": settings.cpu_sustained_pct,
+            "cpuSustainedSeconds": settings.cpu_sustained_seconds,
+            "cpuCriticalPct": settings.cpu_critical_pct,
+            "ramPressurePct": settings.ram_pressure_pct,
+            "ramCriticalPct": settings.ram_critical_pct,
+            "ssdLatencyMs": settings.ssd_latency_ms,
+            "ssdThroughputCeilingMbS": settings.ssd_throughput_ceiling_mb_s,
+            "ssdLatencyCriticalMs": settings.ssd_latency_critical_ms,
+            "thermalLimitC": settings.thermal_limit_c,
+            "thermalCriticalC": settings.thermal_critical_c
+        }),
+    );
+
+    Ok(Value::Object(out))
+}
+
+// ---------------------------------------------------------------------------
+// get_top_offenders
+// ---------------------------------------------------------------------------
+
+fn get_top_offenders(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
+    let hours = args
+        .get("hours")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+        .unwrap_or(24.0)
+        .clamp(1.0, 720.0);
+    let now = now_ms();
+    let window_ms = (hours * 3_600_000.0).round() as i64;
+    let since = now - window_ms;
+
+    let conn = Db::open_read_only(db.path())?;
+    let total_anomalies: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM anomalies WHERE started_at >= ?1",
+        params![since],
+        |row| row.get(0),
+    )?;
+
+    let mut by_process: BTreeMap<String, OffenderAccum> = BTreeMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT top_process_name, kind, COUNT(*) n,
+                    SUM(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) crit,
+                    MAX(score) mx, MAX(started_at) last_ts
+             FROM anomalies
+             WHERE started_at >= ?1 AND top_process_name IS NOT NULL AND top_process_name <> ''
+             GROUP BY top_process_name, kind",
+        )?;
+        let rows = stmt.query_map(params![since], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, f64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (name, kind, count, critical, max_score, last_ts) = row?;
+            let entry = by_process.entry(name).or_default();
+            entry.count += count;
+            entry.critical += critical;
+            *entry.by_kind.entry(kind).or_insert(0) += count;
+            if max_score.is_finite() && max_score > entry.worst_score {
+                entry.worst_score = max_score;
+            }
+            if last_ts > entry.last_ts {
+                entry.last_ts = last_ts;
+            }
+        }
+    }
+
+    let attributed: i64 = by_process.values().map(|entry| entry.count).sum();
+    let mut ranked: Vec<(&String, &OffenderAccum)> = by_process.iter().collect();
+    ranked.sort_by(|a, b| {
+        b.1.count
+            .cmp(&a.1.count)
+            .then(b.1.critical.cmp(&a.1.critical))
+            .then(
+                b.1.worst_score
+                    .partial_cmp(&a.1.worst_score)
+                    .unwrap_or(Ordering::Equal),
+            )
+            .then(a.0.cmp(b.0))
+    });
+
+    let offenders: Vec<Value> = ranked
+        .into_iter()
+        .take(10)
+        .map(|(name, acc)| {
+            let mut map = Map::new();
+            map.insert("name".into(), json!(name));
+            map.insert("count".into(), json!(acc.count));
+            if acc.critical > 0 {
+                map.insert("critical".into(), json!(acc.critical));
+            }
+            let kinds: Map<String, Value> = acc
+                .by_kind
+                .iter()
+                .map(|(kind, count)| (kind.clone(), json!(count)))
+                .collect();
+            map.insert("byKind".into(), Value::Object(kinds));
+            map.insert("worstScore".into(), json!(round(acc.worst_score, 2)));
+            map.insert("lastTs".into(), json!(acc.last_ts));
+            map.insert("lastSeen".into(), json!(local_clock(acc.last_ts)));
+            Value::Object(map)
+        })
+        .collect();
+
+    let mut out = Map::new();
+    out.insert("windowHours".into(), json!(round(hours, 1)));
+    out.insert("sinceTs".into(), json!(since));
+    out.insert("sinceLocal".into(), json!(local_datetime(since)));
+    out.insert("totalAnomalies".into(), json!(total_anomalies));
+    out.insert("attributedAnomalies".into(), json!(attributed));
+    out.insert("offenders".into(), json!(offenders));
+    Ok(Value::Object(out))
+}
+
+// ---------------------------------------------------------------------------
+// get_latest_postmortem
+// ---------------------------------------------------------------------------
+
+fn get_latest_postmortem(db: &Db) -> AppResult<Value> {
+    let conn = Db::open_read_only(db.path())?;
+    let now = now_ms();
+
+    let incident = conn
+        .query_row(
+            "SELECT id, session_id, detected_at, last_heartbeat_at, window_start_at, kind, headline, summary_json
+             FROM incidents ORDER BY detected_at DESC, id DESC LIMIT 1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let Some((incident_id, session_id, detected_at, last_heartbeat_at, window_start_at, kind, headline, summary_json)) =
+        incident
+    else {
+        return Ok(json!({
+            "hasIncident": false,
+            "message": "No hay incidentes post-mortem registrados."
+        }));
+    };
+
+    let summary: Value = serde_json::from_str(&summary_json).unwrap_or(Value::Null);
+    let frozen_samples: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM incident_samples WHERE incident_id = ?1",
+        params![incident_id],
+        |row| row.get(0),
+    )?;
+    let age_hours = round(((now - detected_at).max(0) as f64) / 3_600_000.0, 1);
+
+    let mut incident_map = Map::new();
+    incident_map.insert("id".into(), json!(incident_id));
+    incident_map.insert("sessionId".into(), json!(session_id));
+    incident_map.insert("kind".into(), json!(kind));
+    incident_map.insert("kindLabel".into(), json!(incident_kind_label(&kind)));
+    incident_map.insert("headline".into(), json!(headline));
+    incident_map.insert("detectedAt".into(), json!(detected_at));
+    incident_map.insert("detectedLocal".into(), json!(local_datetime(detected_at)));
+    incident_map.insert("lastHeartbeatAt".into(), json!(last_heartbeat_at));
+    incident_map.insert("lastHeartbeatLocal".into(), json!(local_datetime(last_heartbeat_at)));
+    incident_map.insert("windowStartAt".into(), json!(window_start_at));
+    incident_map.insert("windowSeconds".into(), json!((last_heartbeat_at - window_start_at) / 1000));
+    incident_map.insert("frozenSamples".into(), json!(frozen_samples));
+    incident_map.insert("downtimeSec".into(), json!((detected_at - last_heartbeat_at).max(0) / 1000));
+    incident_map.insert("ageHours".into(), json!(age_hours));
+
+    // Peaks of the frozen window (from the stored summary).
+    let mut peaks = Map::new();
+    if let Some(peak_obj) = summary.get("peaks") {
+        for key in [
+            "cpuPct",
+            "ramPct",
+            "diskLatencyMs",
+            "diskQueueLength",
+            "temperatureC",
+        ] {
+            if let Some(value) = peak_obj.get(key).and_then(Value::as_f64) {
+                if value.is_finite() {
+                    peaks.insert(key.to_string(), json!(round(value, 2)));
+                }
+            }
+        }
+    }
+
+    // Top processes at the heartbeat (summary first, SQL fallback).
+    let mut top_processes: Vec<Value> = Vec::new();
+    if let Some(list) = summary.get("topProcessesAtHeartbeat").and_then(Value::as_array) {
+        for process in list.iter().take(3) {
+            let mut map = Map::new();
+            if let Some(name) = process.get("name").and_then(Value::as_str) {
+                map.insert("name".into(), json!(name));
+            }
+            if let Some(pid) = process.get("pid").and_then(Value::as_u64) {
+                map.insert("pid".into(), json!(pid));
+            }
+            if let Some(value) = process.get("cpuPct").and_then(Value::as_f64) {
+                map.insert("cpuPct".into(), json!(round(value, 1)));
+            }
+            if let Some(value) = process.get("ramMb").and_then(Value::as_f64) {
+                map.insert("ramMb".into(), json!(round(value, 1)));
+            }
+            if !map.is_empty() {
+                top_processes.push(Value::Object(map));
+            }
+        }
+    }
+    if top_processes.is_empty() {
+        let fallback = conn
+            .query_row(
+                "SELECT name, pid, cpu_pct, ram_mb, disk_read_mb_s, disk_write_mb_s
+                 FROM incident_top_processes
+                 WHERE incident_id = ?1 AND ts = ?2
+                 ORDER BY CASE WHEN rank_cpu IS NULL THEN 1 ELSE 0 END, rank_cpu ASC,
+                          CASE WHEN rank_io IS NULL THEN 1 ELSE 0 END, rank_io ASC
+                 LIMIT 1",
+                params![incident_id, last_heartbeat_at],
+                |row| {
+                    Ok(json!({
+                        "name": row.get::<_, String>(0)?,
+                        "pid": row.get::<_, u32>(1)?,
+                        "cpuPct": round(row.get::<_, f64>(2)?, 1),
+                        "ramMb": round(row.get::<_, f64>(3)?, 1),
+                        "readMbS": round(row.get::<_, f64>(4)?, 2),
+                        "writeMbS": round(row.get::<_, f64>(5)?, 2)
+                    }))
+                },
+            )
+            .optional()?;
+        if let Some(process) = fallback {
+            top_processes.push(process);
+        }
+    }
+
+    // Timeline: summarized 60 seconds before the heartbeat.
+    let timeline_from = last_heartbeat_at - 60_000;
+    let mut raw: Vec<TimelinePointSample> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT ts, cpu_pct, ram_pct, disk_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s
+             FROM incident_samples
+             WHERE incident_id = ?1 AND ts >= ?2 AND ts <= ?3
+             ORDER BY ts ASC",
+        )?;
+        let rows = stmt.query_map(params![incident_id, timeline_from, last_heartbeat_at], |row| {
+            Ok(TimelinePointSample {
+                ts: row.get(0)?,
+                cpu: row.get(1)?,
+                ram: row.get(2)?,
+                disk_latency_ms: row.get(3)?,
+                queue: row.get(4)?,
+                read_mb_s: row.get(5)?,
+                write_mb_s: row.get(6)?,
+            })
+        })?;
+        for row in rows {
+            raw.push(row?);
+        }
+    }
+
+    let mut procs_by_ts: BTreeMap<i64, (Option<String>, Option<String>)> = BTreeMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT ts, name, rank_cpu, rank_io FROM incident_top_processes
+             WHERE incident_id = ?1 AND ts >= ?2 AND ts <= ?3",
+        )?;
+        let rows = stmt.query_map(params![incident_id, timeline_from, last_heartbeat_at], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<u32>>(2)?,
+                row.get::<_, Option<u32>>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (ts, name, rank_cpu, rank_io) = row?;
+            let entry = procs_by_ts.entry(ts).or_default();
+            if rank_cpu == Some(1) {
+                entry.0 = Some(name.clone());
+            }
+            if rank_io == Some(1) {
+                entry.1 = Some(name);
+            }
+        }
+    }
+
+    // Summarize: one point every 5 s, plus the first/last, the worst disk
+    // latency second and the peak CPU second inside the 60 s window.
+    let mut selected: BTreeMap<i64, usize> = BTreeMap::new();
+    if !raw.is_empty() {
+        for step in 0..=12i64 {
+            let target = last_heartbeat_at - step * 5_000;
+            if let Some((index, sample)) = raw
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, sample)| (sample.ts - target).abs())
+            {
+                selected.insert(sample.ts, index);
+            }
+        }
+        if let Some((index, sample)) = raw
+            .iter()
+            .enumerate()
+            .filter(|(_, sample)| sample.disk_latency_ms.is_some())
+            .max_by(|a, b| {
+                a.1.disk_latency_ms
+                    .unwrap_or(0.0)
+                    .partial_cmp(&b.1.disk_latency_ms.unwrap_or(0.0))
+                    .unwrap_or(Ordering::Equal)
+            })
+        {
+            selected.insert(sample.ts, index);
+        }
+        if let Some((index, sample)) = raw.iter().enumerate().max_by(|a, b| {
+            a.1.cpu
+                .partial_cmp(&b.1.cpu)
+                .unwrap_or(Ordering::Equal)
+        }) {
+            selected.insert(sample.ts, index);
+        }
+        selected.insert(raw[0].ts, 0);
+        selected.insert(raw[raw.len() - 1].ts, raw.len() - 1);
+    }
+
+    let mut timeline: Vec<Value> = Vec::new();
+    for (ts, index) in &selected {
+        let sample = &raw[*index];
+        let mut map = Map::new();
+        map.insert("t".into(), json!(local_clock(*ts)));
+        map.insert("sec".into(), json!((*ts - last_heartbeat_at) / 1000));
+        map.insert("cpu".into(), json!(round(sample.cpu, 1)));
+        map.insert("ram".into(), json!(round(sample.ram, 1)));
+        put_rounded(&mut map, "dlatMs", sample.disk_latency_ms, 1);
+        put_rounded(&mut map, "q", sample.queue, 2);
+        put_rounded(&mut map, "rMbs", sample.read_mb_s, 2);
+        put_rounded(&mut map, "wMbs", sample.write_mb_s, 2);
+        if let Some((top_cpu, top_io)) = procs_by_ts.get(ts) {
+            put_opt(&mut map, "topCpu", top_cpu.clone().map(Value::String));
+            put_opt(&mut map, "topIo", top_io.clone().map(Value::String));
+        }
+        timeline.push(Value::Object(map));
+    }
+
+    // Correlated Windows Event Log records.
+    let mut events: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT ts, scope, provider, event_id, level, message FROM incident_events
+             WHERE incident_id = ?1 ORDER BY ts ASC, id ASC LIMIT 20",
+        )?;
+        let rows = stmt.query_map(params![incident_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (ts, scope, provider, event_id, level, message) = row?;
+            let mut map = Map::new();
+            map.insert("ts".into(), json!(ts));
+            map.insert("time".into(), json!(local_clock(ts)));
+            map.insert("scope".into(), json!(scope));
+            map.insert("provider".into(), json!(provider));
+            map.insert("eventId".into(), json!(event_id));
+            map.insert("level".into(), json!(level));
+            map.insert("message".into(), json!(truncate_chars(&message, 240)));
+            events.push(Value::Object(map));
+        }
+    }
+
+    let mut out = Map::new();
+    out.insert("hasIncident".into(), json!(true));
+    out.insert("recent".into(), json!(age_hours <= 24.0));
+    out.insert("incident".into(), Value::Object(incident_map));
+    out.insert("peaks".into(), Value::Object(peaks));
+    if let Some(top) = top_processes.first() {
+        out.insert("topProcessAtHeartbeat".into(), top.clone());
+    }
+    out.insert("topProcessesAtHeartbeat".into(), json!(top_processes));
+    out.insert("timelineWindowSeconds".into(), json!(60));
+    out.insert("timeline".into(), json!(timeline));
+    out.insert("eventLogErrors".into(), json!(events));
+    if events.is_empty() {
+        out.insert(
+            "eventLogNote".into(),
+            json!("Sin eventos críticos correlacionados en la ventana del incidente."),
+        );
+    }
+    Ok(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Anomaly, EventLogEntry, Incident, Sample};
+    use crate::storage::repository as repo;
+    use serde_json::json as j;
+
+    fn round2(v: f64) -> f64 {
+        (v * 100.0).round() / 100.0
+    }
+
+    static TEST_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn temp_db() -> (Db, std::path::PathBuf) {
+        let sequence = TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "blackbox-mcp-test-{}-{}-{}",
+            std::process::id(),
+            now_ms(),
+            sequence
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let db = Db::open(&dir.join("blackbox.db")).expect("open db");
+        (db, dir)
+    }
+
+    fn sample_at(ts: i64, cpu: f64, ram: f64, latency: Option<f64>, queue: Option<f64>) -> Sample {
+        Sample {
+            ts,
+            cpu_pct: cpu,
+            cpu_freq_mhz: Some(2400.0),
+            ram_used_gb: 10.0,
+            ram_pct: ram,
+            commit_used_gb: Some(12.0),
+            commit_pct: Some(70.0),
+            disk_latency_ms: latency,
+            disk_read_latency_ms: Some(1.0),
+            disk_write_latency_ms: Some(2.0),
+            disk_queue_length: queue,
+            disk_read_mb_s: Some(0.5),
+            disk_write_mb_s: Some(0.25),
+            disk_busy_pct: Some(12.0),
+            cpu_temp_c: None,
+            ssd_temp_c: None,
+            fan_rpm: None,
+            ..Sample::default()
+        }
+    }
+
+    fn args(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    fn seed_db(db: &Db) -> i64 {
+        let now = now_ms();
+        let mut conn = db.lock().expect("lock");
+        let session_id = repo::create_session(&conn, now - 240_000, "0.1.0", 8, 16.0, Some(1)).expect("session");
+
+        // Last three minutes of 1 Hz samples (180 samples) written in a single
+        // transaction, so seeding stays fast even on a slow-fsync disk. The
+        // newest sample sits one second before "now"; there is a latency spike
+        // 30 s ago.
+        let spike_ts = now - 30_000;
+        {
+            let tx = conn.transaction().expect("seed tx");
+            for i in (1..=180i64).rev() {
+                let ts = now - i * 1_000;
+                let bad = ts == spike_ts;
+                let sample = if bad {
+                    let mut s = sample_at(ts, 35.0, 71.0, Some(773.0), Some(14.0));
+                    s.disk_read_mb_s = Some(1.2);
+                    s.disk_write_mb_s = Some(0.8);
+                    s
+                } else {
+                    sample_at(ts, 10.0 + (ts % 7) as f64, 70.0, Some(1.5), Some(0.1))
+                };
+                tx.execute(
+                    "INSERT INTO samples (session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                    params![session_id, sample.ts, sample.cpu_pct, sample.cpu_freq_mhz, sample.ram_used_gb, sample.ram_pct, sample.commit_used_gb, sample.commit_pct, sample.disk_latency_ms, sample.disk_read_latency_ms, sample.disk_write_latency_ms, sample.disk_queue_length, sample.disk_read_mb_s, sample.disk_write_mb_s, sample.disk_busy_pct, sample.cpu_temp_c, sample.ssd_temp_c, sample.fan_rpm],
+                )
+                .expect("seed sample");
+                let sample_id = tx.last_insert_rowid();
+                let processes: [(u32, &str, f64, f64, f64, f64, Option<u32>, Option<u32>); 4] = [
+                    (100, "SearchIndexer.exe", if bad { 22.0 } else { 1.5 }, 210.0, if bad { 1.2 } else { 0.1 }, if bad { 0.8 } else { 0.05 }, Some(1), Some(1)),
+                    (200, "BlackBox.exe", 1.0, 40.0, 0.0, 0.02, Some(2), None),
+                    (300, "chrome.exe", if bad { 4.0 } else { 0.8 }, 80.0, 0.02, 0.01, Some(3), None),
+                    (400, "dwm.exe", 0.4, 50.0, 0.0, 0.0, None, None),
+                ];
+                for (pid, name, cpu, ram, read_mb_s, write_mb_s, rank_cpu, rank_io) in processes {
+                    tx.execute(
+                        "INSERT INTO top_processes (sample_id, ts, pid, name, cpu_pct, ram_mb, disk_read_mb_s, disk_write_mb_s, rank_cpu, rank_io) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                        params![sample_id, ts, pid, name, cpu, ram, read_mb_s, write_mb_s, rank_cpu, rank_io],
+                    )
+                    .expect("seed process");
+                }
+            }
+            tx.execute(
+                "UPDATE sessions SET last_heartbeat_at = ?1 WHERE id = ?2",
+                params![now - 1_000, session_id],
+            )
+            .expect("seed heartbeat");
+            tx.commit().expect("commit seed");
+        }
+
+        // Anomalies: one SSD (critical), one RAM (warning), one CPU (today).
+        let make = |kind: &str, severity: &str, value: f64, threshold: f64, unit: &str, started: i64, top: &str, ctx: Value| {
+            Anomaly {
+                id: 0,
+                session_id,
+                kind: kind.into(),
+                severity: severity.into(),
+                started_at: started,
+                peak_at: started,
+                ended_at: Some(started),
+                value,
+                threshold,
+                unit: unit.into(),
+                score: round2(value / threshold),
+                message: format!("{kind} en {top}"),
+                top_process_name: Some(top.into()),
+                top_process_pid: Some(100),
+                sample_id: None,
+                context: ctx,
+            }
+        };
+        let now_anomalies = vec![
+            make(
+                "ssd_latency", "critical", 773.0, 100.0, "ms", spike_ts, "SearchIndexer.exe",
+                j!({"topProcess": {"name": "SearchIndexer.exe", "pid": 100}, "topProcesses": [{"name": "SearchIndexer.exe"}, {"name": "BlackBox.exe"}]}),
+            ),
+            make("ram_pressure", "warning", 92.0, 90.0, "%", now - 20_000, "chrome.exe", j!({"topProcess": {"name": "chrome.exe"}})),
+            make("cpu_sustained", "warning", 94.0, 90.0, "%", now - 10_000, "SearchIndexer.exe", j!({"topProcess": {"name": "SearchIndexer.exe"}})),
+        ];
+        for anomaly in &now_anomalies {
+            repo::insert_anomaly(&conn, anomaly).expect("anomaly");
+        }
+        // An old anomaly from 3 days ago (outside 24 h, outside today).
+        let old = make("thermal", "warning", 91.0, 90.0, "°C", now - 3 * 86_400_000, "old.exe", j!({}));
+        repo::insert_anomaly(&conn, &old).expect("old anomaly");
+        session_id
+    }
+
+    #[test]
+    fn today_anomalies_summary_and_peak() {
+        let (db, dir) = temp_db();
+        let _ = seed_db(&db);
+        let result = call(&db, TOOL_TODAY, Some(&args(j!({"limit": 2})))).expect("today tool");
+        assert_eq!(result["total"], 3, "only today's anomalies (local day)");
+        assert_eq!(result["byKind"]["ssd_latency"], 1);
+        assert_eq!(result["byKind"]["ram_pressure"], 1);
+        assert_eq!(result["byKind"]["cpu_sustained"], 1);
+        assert_eq!(result["byKind"]["thermal"], 0);
+        assert_eq!(result["bySeverity"]["critical"], 1);
+        assert_eq!(result["bySeverity"]["warning"], 2);
+        let most = &result["mostSevere"];
+        assert_eq!(most["kind"], "ssd_latency");
+        assert_eq!(most["value"], 773.0);
+        assert_eq!(most["topProcess"], "SearchIndexer.exe");
+        let processes = most["processes"].as_array().expect("processes");
+        assert_eq!(processes[0], "SearchIndexer.exe");
+        assert!(processes.len() <= 4);
+        let involved = result["involvedProcesses"].as_array().expect("involved");
+        assert_eq!(involved[0]["name"], "SearchIndexer.exe");
+        assert_eq!(involved[0]["count"], 2);
+        let recent = result["anomalies"].as_array().expect("list");
+        assert_eq!(recent.len(), 2, "limit honoured");
+        assert_eq!(recent[0]["kind"], "cpu_sustained");
+        assert_eq!(recent[0]["ongoing"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn today_anomalies_without_anomalies_is_empty() {
+        let (db, dir) = temp_db();
+        let result = call(&db, TOOL_TODAY, None).expect("today tool");
+        assert_eq!(result["total"], 0);
+        assert!(result.get("mostSevere").is_none());
+        assert_eq!(result["anomalies"].as_array().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_health_returns_latest_sample_top3_and_thresholds() {
+        let (db, dir) = temp_db();
+        let _ = seed_db(&db);
+        let result = call(&db, TOOL_HEALTH, None).expect("health tool");
+        assert_eq!(result["available"], true);
+        assert_eq!(result["stale"], false);
+        assert!(result["ageSeconds"].as_f64().unwrap() < 5.0);
+        assert_eq!(result["ramPct"], 70.0);
+        assert!(result["diskLatencyMs"].is_number());
+        assert_eq!(result["sensorsUnavailable"], true);
+        let top = result["topProcesses"].as_array().expect("top");
+        assert_eq!(top.len(), 3, "top 3 processes (the fourth is left out)");
+        assert_eq!(top[0]["name"], "SearchIndexer.exe");
+        assert_eq!(top[0]["cpuRank"], 1);
+        assert_eq!(top[2]["name"], "chrome.exe");
+        assert_eq!(result["thresholds"]["cpuSustainedPct"], 90.0);
+        assert_eq!(result["thresholds"]["ssdLatencyMs"], 100.0);
+        assert_eq!(result["ramTotalGb"], 16.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_health_without_samples_says_unavailable() {
+        let (db, dir) = temp_db();
+        let result = call(&db, TOOL_HEALTH, None).expect("health tool");
+        assert_eq!(result["available"], false);
+        assert!(result["message"].is_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn top_offenders_ranks_by_occurrences_within_window() {
+        let (db, dir) = temp_db();
+        let _ = seed_db(&db);
+        let result = call(&db, TOOL_OFFENDERS, None).expect("offenders tool");
+        assert_eq!(result["windowHours"], 24.0);
+        assert_eq!(result["totalAnomalies"], 3, "old anomaly excluded by the 24 h window");
+        let offenders = result["offenders"].as_array().expect("offenders");
+        assert_eq!(offenders.len(), 2);
+        assert_eq!(offenders[0]["name"], "SearchIndexer.exe");
+        assert_eq!(offenders[0]["count"], 2);
+        assert_eq!(offenders[0]["critical"], 1);
+        assert_eq!(offenders[0]["byKind"]["ssd_latency"], 1);
+        assert_eq!(offenders[0]["byKind"]["cpu_sustained"], 1);
+        assert!(offenders[0]["worstScore"].as_f64().unwrap() > 7.7);
+        assert_eq!(offenders[1]["name"], "chrome.exe");
+
+        // A 100 h window includes the old thermal anomaly too.
+        let wide = call(&db, TOOL_OFFENDERS, Some(&args(j!({"hours": 100})))).expect("offenders wide");
+        assert_eq!(wide["totalAnomalies"], 4);
+        let names: Vec<&str> = wide["offenders"].as_array().unwrap().iter().filter_map(|o| o["name"].as_str()).collect();
+        assert!(names.contains(&"old.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn latest_postmortem_returns_timeline_processes_and_events() {
+        let (db, dir) = temp_db();
+        let _ = seed_db(&db);
+
+        // Hand-build a post-mortem incident from the last 2 minutes of the session.
+        let now = now_ms();
+        let last_hb = now - 1_000;
+        let window_start = last_hb - 120_000;
+        {
+            let mut conn = db.lock().expect("lock");
+            let session = repo::latest_session(&conn).expect("session").expect("some session");
+            let incident = Incident {
+                session_id: session.id,
+                detected_at: now,
+                last_heartbeat_at: last_hb,
+                window_start_at: window_start,
+                kind: "sudden_shutdown".into(),
+                headline: "Congelamiento o apagado súbito detectado".into(),
+                summary: j!({
+                    "sampleCount": 121,
+                    "peaks": {"cpuPct": 35.0, "ramPct": 71.0, "diskLatencyMs": 773.0, "diskQueueLength": 14.0, "temperatureC": null},
+                    "topProcessesAtHeartbeat": [
+                        {"pid": 100, "name": "SearchIndexer.exe", "cpuPct": 22.0, "ramMb": 210.0},
+                        {"pid": 200, "name": "BlackBox.exe", "cpuPct": 1.0, "ramMb": 40.0}
+                    ]
+                }),
+                created_at: now,
+                ..Incident::default()
+            };
+            let incident_id = repo::insert_incident(&conn, &incident).expect("incident");
+            let (samples, processes) = repo::freeze_incident_window(&conn, incident_id, session.id, window_start, last_hb).expect("freeze");
+            assert!(samples > 100 && processes > 100);
+            let events = vec![
+                EventLogEntry {
+                    ts: last_hb + 500,
+                    log_name: "System".into(),
+                    provider: "Microsoft-Windows-Kernel-Power".into(),
+                    event_id: 41,
+                    level: 1,
+                    record_id: Some(9001),
+                    scope: "boot".into(),
+                    message: "The system has rebooted without cleanly shutting down first.".into(),
+                },
+                EventLogEntry {
+                    ts: last_hb - 1_500,
+                    log_name: "System".into(),
+                    provider: "stornvme".into(),
+                    event_id: 129,
+                    level: 2,
+                    record_id: Some(9000),
+                    scope: "around_heartbeat".into(),
+                    message: "Reset to device, \\Device\\RaidPort0, was issued.".into(),
+                },
+            ];
+            repo::insert_incident_events(&mut conn, incident_id, &events).expect("events");
+        }
+
+        let result = call(&db, TOOL_POSTMORTEM, None).expect("postmortem tool");
+        assert_eq!(result["hasIncident"], true);
+        assert_eq!(result["recent"], true);
+        assert_eq!(result["incident"]["kind"], "sudden_shutdown");
+        assert_eq!(result["incident"]["lastHeartbeatAt"], last_hb);
+        assert_eq!(result["peaks"]["diskLatencyMs"], 773.0);
+        assert_eq!(result["topProcessAtHeartbeat"]["name"], "SearchIndexer.exe");
+        assert_eq!(result["topProcessesAtHeartbeat"].as_array().unwrap().len(), 2);
+
+        let timeline = result["timeline"].as_array().expect("timeline");
+        assert!(timeline.len() >= 5 && timeline.len() <= 20, "summarized timeline, got {}", timeline.len());
+        let first = &timeline[0];
+        let last = timeline.last().unwrap();
+        assert!(first["sec"].as_i64().unwrap() >= -60);
+        assert_eq!(last["sec"], 0, "last point is the heartbeat second");
+        assert_eq!(last["topCpu"], "SearchIndexer.exe");
+        let spike = timeline
+            .iter()
+            .find(|point| point["dlatMs"].as_f64() == Some(773.0))
+            .expect("latency spike included in the summary");
+        assert_eq!(spike["topIo"], "SearchIndexer.exe");
+        // The timeline is ordered by second.
+        let secs: Vec<i64> = timeline.iter().map(|p| p["sec"].as_i64().unwrap()).collect();
+        let mut sorted = secs.clone();
+        sorted.sort();
+        assert_eq!(secs, sorted);
+
+        let events = result["eventLogErrors"].as_array().expect("events");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["provider"], "stornvme");
+        assert_eq!(events[1]["eventId"], 41);
+        assert_eq!(events[1]["scope"], "boot");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn latest_postmortem_without_incidents() {
+        let (db, dir) = temp_db();
+        let result = call(&db, TOOL_POSTMORTEM, None).expect("postmortem tool");
+        assert_eq!(result["hasIncident"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_tool_is_rejected() {
+        let (db, dir) = temp_db();
+        assert!(call(&db, "drop_tables", None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

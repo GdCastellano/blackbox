@@ -80,9 +80,27 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
     state.settings.get()
 }
 
+/// Validates and persists the settings, then restarts the MCP server with the
+/// new `mcp.enabled` / `mcp.port` values.
 #[tauri::command]
-pub fn update_settings(state: State<'_, AppState>, settings: Settings) -> AppResult<Settings> {
-    state.settings.update(settings)
+pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> AppResult<Settings> {
+    let saved = state.settings.update(settings)?;
+    let db = state.db.clone();
+    let mcp = state.mcp.clone();
+    let status = mcp.apply(db, saved.mcp_enabled, saved.mcp_port).await;
+    log::info!(
+        "servidor MCP tras guardar ajustes: running={} address={:?} last_error={:?}",
+        status.running,
+        status.address,
+        status.last_error
+    );
+    Ok(saved)
+}
+
+/// Current status of the local read-only MCP server (used by the Settings view).
+#[tauri::command]
+pub fn get_mcp_status(state: State<'_, AppState>) -> McpStatus {
+    state.mcp.status()
 }
 
 #[tauri::command]

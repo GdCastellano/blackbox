@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 
 use crate::error::{AppError, AppResult};
+use crate::mcp::McpManager;
 use crate::models::Settings;
 use crate::storage::{repository, Db};
 
@@ -53,6 +54,8 @@ pub struct AppState {
     pub collector_stop: Arc<AtomicBool>,
     /// Join handles in shutdown order: sampler first, then writer.
     pub collector_handle: Mutex<Vec<JoinHandle<()>>>,
+    /// Local read-only MCP server lifecycle (Phase 4).
+    pub mcp: Arc<McpManager>,
 }
 
 impl AppState {

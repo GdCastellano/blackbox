@@ -53,7 +53,7 @@ wmi = { version = "0.18.4", default-features = false }
 
 # Local read-only MCP server over HTTP on 127.0.0.1:47821.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1.54.2", features = ["rt", "net", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt", "net", "sync", "time", "macros"] }
 
 # Event Log XML parsing.
 roxmltree = "0.21.3"

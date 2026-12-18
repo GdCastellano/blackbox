@@ -3,6 +3,7 @@ pub mod commands;
 pub mod error;
 pub mod eventlog;
 pub mod export;
+pub mod mcp;
 pub mod models;
 pub mod postmortem;
 pub mod state;
@@ -103,6 +104,7 @@ fn finalize_shutdown(app_handle: &tauri::AppHandle) {
         return;
     };
     state.stop_collector();
+    state.mcp.signal_shutdown();
 
     let now = now_ms();
     match state.db.lock() {
@@ -209,7 +211,9 @@ pub fn run() {
                 ram_total_gb
             );
 
-            // 4. Settings store, sensor worker and collector thread.
+            // 4. Settings store, sensor worker, collector threads and MCP manager.
+            let mcp_enabled = settings.mcp_enabled;
+            let mcp_port = settings.mcp_port;
             let settings_store = SettingsStore::new(db.clone(), settings);
             let sensors = SensorHandle::spawn(std::time::Duration::from_secs(5));
             let stop = Arc::new(AtomicBool::new(false));
@@ -221,6 +225,8 @@ pub fn run() {
                 settings_store.clone(),
                 Arc::clone(&stop),
             )?;
+            let mcp = Arc::new(mcp::McpManager::new());
+            let mcp_db = db.clone();
 
             app.manage(AppState {
                 db,
@@ -229,9 +235,17 @@ pub fn run() {
                 started_at,
                 collector_stop: stop,
                 collector_handle: Mutex::new(collector_handle),
+                mcp: mcp.clone(),
             });
 
-            // 5. Tray icon and initial window visibility.
+            // 5. Local read-only MCP server on 127.0.0.1:<port> (async, binds
+            //    after setup; bind errors are surfaced through get_mcp_status).
+            let mcp_start = mcp;
+            tauri::async_runtime::spawn(async move {
+                mcp_start.apply(mcp_db, mcp_enabled, mcp_port).await;
+            });
+
+            // 6. Tray icon and initial window visibility.
             build_tray(app)?;
             fit_main_window(&handle);
 
@@ -255,6 +269,7 @@ pub fn run() {
             commands::get_autostart,
             commands::set_autostart,
             commands::export_incident,
+            commands::get_mcp_status,
         ]);
 
     let app = builder
