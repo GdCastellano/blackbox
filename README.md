@@ -28,10 +28,21 @@ Feature specification and task log: [`odd/tasks/blackbox-flight-recorder.md`](od
 ```powershell
 npm install          # frontend dependencies
 npm run tauri dev    # run the desktop app in development
-npm run tauri build  # build the NSIS installer
+npm run tauri build  # release exe + NSIS installer (target/release, target/release/bundle/nsis)
 ```
 
 The Rust backend lives in `src-tauri/`; the React frontend lives in `src/`.
+
+## Background footprint (release, minimized to tray)
+
+Measured on Windows 11 x64 (8 logical cores) with the release build running in the tray:
+
+- **CPU**: avg 0.34 % of total capacity over a 10-minute run (0.28–0.42 % per 15 s interval), 1 Hz sampling with 0 skipped seconds.
+- **Memory**: 8.66 MB average / 10.33 MB peak working set (≤ 10.68 MB private), **0 WebView2 processes**.
+- The main window is created on demand and destroyed when closed (`X`), so WebView2 only runs while the UI is open; the process working set is trimmed when it returns to the tray. With the window open, WebView2's own processes are alive (the measured app process is ≈ 37–42 MB WS, plus the WebView2 process tree) — reported separately from the tray footprint.
+- Closing the window with `X` keeps the app recording in the tray; tray **Salir** marks the session `CLEAN_SHUTDOWN`. Windows shutdown/logoff notifications (`WM_QUERYENDSESSION`/`WM_ENDSESSION`) also mark the session clean (and restore it if another app cancels the shutdown).
+
+The 10-minute CSV log is not committed; the numbers above and the baseline comparison (static hidden window kept WebView2 alive: ≈ 344 MB across 6 processes plus a 42 MB app working set) are recorded in the feature log (`odd/tasks/blackbox-flight-recorder.md`, L7).
 
 ## Runtime data
 
