@@ -227,6 +227,16 @@ pub fn mark_session_clean(conn: &Connection, session_id: i64, ended_at: i64) -> 
     Ok(changed)
 }
 
+/// Reverts the `CLEAN_SHUTDOWN` marker written while Windows was preparing a
+/// shutdown that was later canceled (another app or the user aborted it).
+pub fn restore_session_active(conn: &Connection, session_id: i64) -> AppResult<usize> {
+    let changed = conn.execute(
+        "UPDATE sessions SET status = 'ACTIVE', ended_at = NULL WHERE id = ?1 AND status = 'CLEAN_SHUTDOWN'",
+        params![session_id],
+    )?;
+    Ok(changed)
+}
+
 pub fn mark_session_postmortem(
     conn: &Connection,
     session_id: i64,
@@ -429,6 +439,23 @@ pub fn close_open_anomalies(
     let changed = conn.execute(
         "UPDATE anomalies SET ended_at = ?2 WHERE session_id = ?1 AND ended_at IS NULL",
         params![session_id, ended_at],
+    )?;
+    Ok(changed)
+}
+
+/// Closes anomalies left open by previous sessions (for example when Windows
+/// terminated the process before the session-end cleanup finished). `ended_at`
+/// is the owning session's end (or last heartbeat), never the next boot time.
+pub fn close_stale_open_anomalies(conn: &Connection, keep_session_id: i64) -> AppResult<usize> {
+    let changed = conn.execute(
+        "UPDATE anomalies
+         SET ended_at = COALESCE(
+             (SELECT s.ended_at FROM sessions s WHERE s.id = anomalies.session_id),
+             (SELECT s.last_heartbeat_at FROM sessions s WHERE s.id = anomalies.session_id),
+             peak_at
+         )
+         WHERE ended_at IS NULL AND session_id <> ?1",
+        params![keep_session_id],
     )?;
     Ok(changed)
 }
@@ -781,5 +808,127 @@ mod tests {
         assert_eq!(detail.samples.last().unwrap().ts, 19_000);
         assert_eq!(detail.top_processes.len(), 6);
         assert_eq!(detail.samples[0].session_id, 0);
+    }
+
+    #[test]
+    fn restore_session_active_reverts_only_clean_shutdown() {
+        let conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        assert_eq!(mark_session_clean(&conn, session_id, 2_000).unwrap(), 1);
+        let clean = get_session(&conn, session_id).unwrap().unwrap();
+        assert_eq!(clean.status, "CLEAN_SHUTDOWN");
+        assert_eq!(clean.ended_at, Some(2_000));
+
+        assert_eq!(restore_session_active(&conn, session_id).unwrap(), 1);
+        let active = get_session(&conn, session_id).unwrap().unwrap();
+        assert_eq!(active.status, "ACTIVE");
+        assert_eq!(active.ended_at, None);
+        // A second cancel is a no-op: the session is not CLEAN_SHUTDOWN anymore.
+        assert_eq!(restore_session_active(&conn, session_id).unwrap(), 0);
+    }
+
+    #[test]
+    fn close_stale_open_anomalies_uses_session_end_and_keeps_current_session() {
+        let conn = test_connection();
+        let old_session = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let current_session =
+            create_session(&conn, 10_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        mark_session_clean(&conn, old_session, 5_000).unwrap();
+
+        let old_anomaly = Anomaly {
+            session_id: old_session,
+            kind: "ssd_latency".into(),
+            severity: "warning".into(),
+            started_at: 3_000,
+            peak_at: 4_000,
+            ended_at: None,
+            value: 150.0,
+            threshold: 100.0,
+            unit: "ms".into(),
+            score: 1.5,
+            message: "pico de latencia".into(),
+            ..Anomaly::default()
+        };
+        let old_id = insert_anomaly(&conn, &old_anomaly).unwrap();
+        let current_anomaly = Anomaly {
+            session_id: current_session,
+            kind: "cpu_sustained".into(),
+            severity: "warning".into(),
+            started_at: 11_000,
+            peak_at: 11_000,
+            ended_at: None,
+            value: 91.0,
+            threshold: 90.0,
+            unit: "%".into(),
+            score: 1.01,
+            message: "cpu".into(),
+            ..Anomaly::default()
+        };
+        let current_id = insert_anomaly(&conn, &current_anomaly).unwrap();
+
+        assert_eq!(close_stale_open_anomalies(&conn, current_session).unwrap(), 1);
+        let all = list_anomalies(&conn, &AnomalyFilter::default()).unwrap();
+        let old = all.iter().find(|a| a.id == old_id).unwrap();
+        assert_eq!(old.ended_at, Some(5_000), "closed at the session's ended_at");
+        let current = all.iter().find(|a| a.id == current_id).unwrap();
+        assert_eq!(current.ended_at, None, "the running session is untouched");
+    }
+
+    #[test]
+    fn restore_session_active_keeps_heartbeat_and_ignores_active_sessions() {
+        let conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        // Cancel with no pending clean mark is a no-op.
+        assert_eq!(restore_session_active(&conn, session_id).unwrap(), 0);
+        assert_eq!(mark_session_clean(&conn, session_id, 2_000).unwrap(), 1);
+        assert_eq!(restore_session_active(&conn, session_id).unwrap(), 1);
+        let s = get_session(&conn, session_id).unwrap().unwrap();
+        assert_eq!(s.status, "ACTIVE");
+        assert_eq!(s.ended_at, None);
+        assert_eq!(s.last_heartbeat_at, 1_000, "cancel must not rewrite the heartbeat");
+    }
+
+    #[test]
+    fn close_stale_open_anomalies_falls_back_to_last_heartbeat_and_is_idempotent() {
+        let mut conn = test_connection();
+        let stale = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        // Stale ACTIVE session (ended_at NULL) with durable heartbeat 7_000.
+        insert_sample_tx(&mut conn, stale, &sample(7_000, 10.0), &[]).unwrap();
+        let current = create_session(&conn, 10_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let anomaly = Anomaly {
+            session_id: stale,
+            kind: "ram_pressure".into(),
+            severity: "warning".into(),
+            started_at: 6_000,
+            peak_at: 6_500,
+            ended_at: None,
+            value: 91.0,
+            threshold: 90.0,
+            unit: "%".into(),
+            score: 1.01,
+            message: "presión de RAM".into(),
+            ..Anomaly::default()
+        };
+        let id = insert_anomaly(&conn, &anomaly).unwrap();
+        let current_id = insert_anomaly(
+            &conn,
+            &Anomaly {
+                session_id: current,
+                ..anomaly.clone()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(close_stale_open_anomalies(&conn, current).unwrap(), 1);
+        let all = list_anomalies(&conn, &AnomalyFilter::default()).unwrap();
+        assert_eq!(
+            all.iter().find(|a| a.id == id).unwrap().ended_at,
+            Some(7_000)
+        );
+        assert_eq!(
+            all.iter().find(|a| a.id == current_id).unwrap().ended_at,
+            None
+        );
+        assert_eq!(close_stale_open_anomalies(&conn, current).unwrap(), 0, "idempotent");
     }
 }

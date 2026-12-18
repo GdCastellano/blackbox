@@ -108,15 +108,13 @@ impl Sampler {
     }
 }
 
-/// Emits an event only when the main window is visible. While hidden in the
-/// tray nothing is serialized or sent to the WebView; the UI catches up with a
-/// command when it is shown again.
+/// Emits an event only while the main window exists. Closing the window (X)
+/// destroys it together with its WebView2, so existence is the visibility
+/// gate: the writer thread must never call `window.is_visible()`, which is a
+/// blocking round-trip to the main thread (Quit joins this thread from the
+/// main thread, so that round-trip would deadlock).
 fn emit_if_visible<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: &S) {
-    let visible = app
-        .get_webview_window(crate::MAIN_WINDOW)
-        .and_then(|window| window.is_visible().ok())
-        .unwrap_or(false);
-    if !visible {
+    if app.get_webview_window(crate::MAIN_WINDOW).is_none() {
         return;
     }
     if let Err(err) = app.emit(event, payload.clone()) {

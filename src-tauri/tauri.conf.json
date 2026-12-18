@@ -10,20 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "BlackBox",
-        "width": 1240,
-        "height": 800,
-        "minWidth": 980,
-        "minHeight": 560,
-        "center": true,
-        "resizable": true,
-        "visible": false,
-        "backgroundColor": "#09090B"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420"
     }

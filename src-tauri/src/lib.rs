@@ -6,11 +6,12 @@ pub mod export;
 pub mod mcp;
 pub mod models;
 pub mod postmortem;
+pub mod shutdown;
 pub mod state;
 pub mod storage;
 pub mod telemetry;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
@@ -27,21 +28,96 @@ pub const MAIN_WINDOW: &str = "main";
 pub const TRAY_ID: &str = "blackbox-tray";
 const FLAG_MINIMIZED: &str = "--minimized";
 
+/// Set by the tray "Salir" action so `ExitRequested` lets the process exit.
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Serializes window (re)creation triggered from the tray or a second launch.
+static WINDOW_CREATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Builds the main window on demand. The window lives only while the UI is
+/// open: closing it (X) destroys it, which tears down its WebView2 processes,
+/// so the background (tray) footprint is just the Rust process, the tray icon,
+/// the collector threads and the local MCP server (S1).
+fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    tauri::WebviewWindowBuilder::new(
+        app,
+        MAIN_WINDOW,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("BlackBox")
+    .inner_size(1240.0, 800.0)
+    .min_inner_size(980.0, 560.0)
+    .center()
+    .resizable(true)
+    .visible(false)
+    .background_color(tauri::window::Color(9, 9, 11, 255))
+    .build()
+}
+
+/// Opens the main window (creating it if the user closed it earlier) or
+/// brings an existing one to the front. Runs on a worker thread because
+/// creating a WebView2 window from a synchronous event handler deadlocks.
 fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("blackbox-window".into())
+        .spawn(move || {
+            let _guard = WINDOW_CREATE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+                return;
+            }
+            match create_main_window(&app) {
+                Ok(window) => {
+                    fit_main_window(&window);
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+                Err(err) => log::error!("no se pudo abrir la ventana principal: {err}"),
+            }
+        });
+    if let Err(err) = spawned {
+        log::error!("no se pudo lanzar el hilo de la ventana principal: {err}");
+    }
+}
+
+fn quit_app(app: &tauri::AppHandle) {
+    QUIT_REQUESTED.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+/// Returns the process' resident pages to the OS (`SIZE_T(-1)` asks Windows to
+/// trim as much as possible). Soft faults bring pages back on demand, so the
+/// 1 Hz sampler keeps working; this only keeps the idle tray footprint low.
+fn trim_working_set() {
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+        if let Err(err) = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) {
+            log::debug!("no se pudo recortar el working set: {err}");
+        }
+    }
+}
+
+fn schedule_working_set_trim(delay: std::time::Duration) {
+    let spawned = std::thread::Builder::new()
+        .name("blackbox-trim".into())
+        .spawn(move || {
+            std::thread::sleep(delay);
+            trim_working_set();
+        });
+    if let Err(err) = spawned {
+        log::warn!("no se pudo programar el recorte de memoria: {err}");
     }
 }
 
 /// Clamps the main window (design size 1240x800 logical) to the current
 /// monitor's work area. Without this, a 1536x864 display at 125 % scaling
 /// would open the window partly off-screen.
-fn fit_main_window(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
-        return;
-    };
+fn fit_main_window(window: &tauri::WebviewWindow) {
     let monitor = window
         .current_monitor()
         .ok()
@@ -75,7 +151,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app),
-            "quit" => app.exit(0),
+            "quit" => quit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -196,14 +272,26 @@ pub fn run() {
             let app_version = handle.package_info().version.to_string();
             let session_id = {
                 let conn = db.lock()?;
-                repository::create_session(
+                let session_id = repository::create_session(
                     &conn,
                     started_at,
                     &app_version,
                     cpu_cores,
                     ram_total_gb,
                     boot_time,
-                )?
+                )?;
+                match repository::close_stale_open_anomalies(&conn, session_id) {
+                    Ok(closed) if closed > 0 => {
+                        log::info!(
+                            "{closed} anomalías abiertas de sesiones anteriores cerradas"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => log::warn!(
+                        "no se pudieron cerrar anomalías abiertas de sesiones anteriores: {err}"
+                    ),
+                }
+                session_id
             };
             log::info!(
                 "sesión #{session_id} iniciada (ACTIVE) — {} núcleos, {:.1} GB RAM",
@@ -227,6 +315,7 @@ pub fn run() {
             )?;
             let mcp = Arc::new(mcp::McpManager::new());
             let mcp_db = db.clone();
+            let shutdown_db = db.clone();
 
             app.manage(AppState {
                 db,
@@ -238,6 +327,10 @@ pub fn run() {
                 mcp: mcp.clone(),
             });
 
+            // Windows shutdown/logoff notifications (WM_QUERYENDSESSION) mark
+            // this session CLEAN_SHUTDOWN before tao can exit the process.
+            shutdown::spawn_listener(shutdown_db, session_id);
+
             // 5. Local read-only MCP server on 127.0.0.1:<port> (async, binds
             //    after setup; bind errors are surfaced through get_mcp_status).
             let mcp_start = mcp;
@@ -245,15 +338,18 @@ pub fn run() {
                 mcp_start.apply(mcp_db, mcp_enabled, mcp_port).await;
             });
 
-            // 6. Tray icon and initial window visibility.
+            // 6. Tray icon and initial window visibility. The main window is
+            //    created lazily so a minimized start never spins up WebView2.
             build_tray(app)?;
-            fit_main_window(&handle);
 
             // `--minimized` is only honored when the user keeps the
             // "arrancar minimizada en la bandeja" setting enabled.
             let start_minimized =
                 std::env::args().any(|arg| arg == FLAG_MINIMIZED) && autostart_start_minimized;
-            if !start_minimized {
+            if start_minimized {
+                // Let startup writes settle, then release resident pages.
+                schedule_working_set_trim(std::time::Duration::from_secs(2));
+            } else {
                 show_main_window(&handle);
             }
             Ok(())
@@ -278,17 +374,22 @@ pub fn run() {
 
     app.run(|app_handle, event| match event {
         RunEvent::Exit => finalize_shutdown(app_handle),
+        RunEvent::ExitRequested { api, code, .. } => {
+            // Closing the window (X) destroys it and closes the WebView2
+            // processes; the tray icon, collector and MCP server stay alive
+            // until the tray "Salir" action requests the exit.
+            if code.is_none() && !QUIT_REQUESTED.load(Ordering::SeqCst) {
+                api.prevent_exit();
+            }
+        }
         RunEvent::WindowEvent {
             label,
-            event: WindowEvent::CloseRequested { api, .. },
+            event: WindowEvent::Destroyed,
             ..
         } if label == MAIN_WINDOW => {
-            // Closing the window (X) minimizes to tray; the collector keeps
-            // recording in the background. Quit lives in the tray menu.
-            api.prevent_close();
-            if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW) {
-                let _ = window.hide();
-            }
+            // The UI went back to the tray: WebView2 exits with the window,
+            // and the parent releases its resident pages after the teardown.
+            schedule_working_set_trim(std::time::Duration::from_millis(1500));
         }
         _ => {}
     });
