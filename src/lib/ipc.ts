@@ -8,6 +8,7 @@ import type {
   Incident,
   IncidentDetail,
   LiveSnapshot,
+  McpStatus,
   RuntimeInfo,
   Settings,
   TickPayload,
@@ -31,6 +32,7 @@ export const api = {
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   exportIncident: (id: number, format: "json" | "markdown") =>
     invoke<string>("export_incident", { id, format }),
+  mcpStatus: () => invoke<McpStatus>("get_mcp_status"),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */

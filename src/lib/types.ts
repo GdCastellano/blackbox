@@ -193,6 +193,14 @@ export interface RuntimeInfo {
   sensorUnavailableMessage: string;
 }
 
+export interface McpStatus {
+  enabled: boolean;
+  running: boolean;
+  address: string | null;
+  port: number;
+  lastError: string | null;
+}
+
 export interface Settings {
   collectorIntervalMs: number;
   ssdLatencyMs: number;

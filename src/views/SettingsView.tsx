@@ -8,7 +8,7 @@ import { Toast, useToast } from "../components/ui/Toast";
 import { Toggle } from "../components/ui/Toggle";
 import { dateTime, incidentKindLabel, smartTime } from "../lib/format";
 import { api, errorMessage } from "../lib/ipc";
-import type { Incident, RuntimeInfo, Settings } from "../lib/types";
+import type { Incident, McpStatus, RuntimeInfo, Settings } from "../lib/types";
 
 function SettingsSection({
   title,
@@ -48,6 +48,7 @@ export function SettingsView({
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [incidentId, setIncidentId] = useState<number | null>(null);
+  const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
   const [exporting, setExporting] = useState<"json" | "markdown" | null>(null);
   const { toast, showToast, dismiss } = useToast();
 
@@ -77,8 +78,22 @@ export function SettingsView({
       .catch(() => {
         /* the export section simply offers no incidents */
       });
+    const refreshMcpStatus = () => {
+      api
+        .mcpStatus()
+        .then((status) => {
+          if (!cancelled) setMcpStatus(status);
+        })
+        .catch(() => {
+          /* status stays "consultando…" */
+        });
+    };
+    refreshMcpStatus();
+    const onFocus = () => refreshMcpStatus();
+    window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", onFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -97,6 +112,11 @@ export function SettingsView({
       const saved = await api.updateSettings(draft);
       setDraft(saved);
       onSaved(saved);
+      try {
+        setMcpStatus(await api.mcpStatus());
+      } catch {
+        /* keep the previous status pill */
+      }
       showToast("Ajustes guardados", "success");
     } catch (err) {
       const message = errorMessage(err);
@@ -370,11 +390,37 @@ export function SettingsView({
             />
           </div>
           <div className="mt-3 flex items-start gap-2 rounded-md border border-line-soft bg-white/[0.015] px-3 py-2 text-[11.5px] leading-relaxed text-muted">
-            <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full bg-faint" />
+            <span
+              className={`mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full ${
+                mcpStatus?.running
+                  ? "live-dot bg-healthy"
+                  : mcpStatus?.lastError
+                    ? "bg-critical"
+                    : "bg-faint"
+              }`}
+            />
             <span>
-              Estado: <span className="text-zinc-300">servidor no iniciado</span>. El servidor MCP
-              y el fragmento de configuración de Hermes se incorporan en la Fase 4; la
-              configuración elegida acá se guarda desde ahora.
+              {mcpStatus == null ? (
+                "Consultando estado del servidor MCP…"
+              ) : mcpStatus.running ? (
+                <>
+                  Estado: <span className="text-zinc-200">activo</span> en{" "}
+                  <span className="num text-healthy">{mcpStatus.address}</span> — solo loopback,
+                  solo lectura, sin sesiones. Reiniciá Hermes o recargá su configuración MCP si lo
+                  agregaste recién.
+                </>
+              ) : mcpStatus.enabled ? (
+                <>
+                  Estado: <span className="text-warning">no iniciado</span>
+                  {mcpStatus.lastError ? ` — ${mcpStatus.lastError}` : ""}. Guardá los ajustes para
+                  reintentar el bind en 127.0.0.1:{mcpStatus.port}.
+                </>
+              ) : (
+                <>
+                  Estado: <span className="text-zinc-300">desactivado</span>. Activá el servidor y
+                  guardá los ajustes para exponerlo en 127.0.0.1:{draft.mcpPort}/mcp.
+                </>
+              )}
             </span>
           </div>
         </SettingsSection>
