@@ -3,8 +3,9 @@
 //! Hermes (via the MCP `record_alert_feedback` tool) and the user (UI command
 //! or Telegram reply through Hermes) record verdicts about anomaly episodes.
 //! A benign/expected rule starts suppressing future alerts for the same
-//! `kind + process_name` once it is corroborated and the executable was
-//! verified as Authenticode-valid (or immediately when the user confirms).
+//! `kind + process_name` once it is corroborated (two distinct anomalies when
+//! the executable is Authenticode-valid, three when the signature is invalid
+//! or could not be verified) — or immediately when the user confirms.
 //! Suspicious/malicious rules never suppress. Critical anomalies and events
 //! whose value/score exceed twice the learned benign maximum still alert.
 
@@ -19,10 +20,25 @@ use crate::storage::Db;
 pub const HERMES_TTL_MS: i64 = 30 * 86_400_000;
 /// A user-confirmed rule expires after 90 days.
 pub const USER_TTL_MS: i64 = 90 * 86_400_000;
-/// Hermes-sourced benign verdicts need this many corroborations.
+/// Hermes-sourced benign verdicts need this many corroborations when the
+/// executable has a valid Authenticode signature.
 pub const CORROBORATIONS_FOR_AUTO: i64 = 2;
+/// Unsigned/unverified processes need one more corroboration before Hermes
+/// alone can auto-suppress the pattern.
+pub const CORROBORATIONS_FOR_AUTO_UNVERIFIED: i64 = 3;
 /// A warning that exceeds this factor over the learned benign maximum alerts.
 pub const ESCALATION_FACTOR: f64 = 2.0;
+
+/// Whether Hermes-sourced corroborations are enough to start auto-suppressing.
+/// A valid signature needs two distinct anomalies; invalid or unverified
+/// signatures need three.
+fn auto_suppression_allowed(corroborations: i64, signature_valid: Option<bool>) -> bool {
+    if signature_valid == Some(true) {
+        corroborations >= CORROBORATIONS_FOR_AUTO
+    } else {
+        corroborations >= CORROBORATIONS_FOR_AUTO_UNVERIFIED
+    }
+}
 
 const RULE_COLUMNS: &str = "id, created_at, updated_at, kind, process_name, verdict, source, confidence, note, signature_valid, exe_path, sha256, corroborations, auto_suppress, enabled, max_benign_value, max_benign_score, last_anomaly_id, expires_at, hits, last_hit_at, last_seen_at";
 const VALID_VERDICTS: [&str; 4] = ["benign", "expected", "suspicious", "malicious"];
@@ -316,7 +332,7 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
                 HERMES_TTL_MS
             };
             let auto = stored_source == "user"
-                || (corroborations >= CORROBORATIONS_FOR_AUTO && signature_valid == Some(true));
+                || auto_suppression_allowed(corroborations, signature_valid);
             (max_value, max_score, auto, now + ttl)
         } else {
             (None, None, false, now + USER_TTL_MS)
@@ -358,8 +374,7 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
         } else {
             HERMES_TTL_MS
         };
-        let auto = effective_source == "user"
-            || (CORROBORATIONS_FOR_AUTO <= 1 && input.signature_valid == Some(true));
+        let auto = effective_source == "user";
         (Some(anomaly.value), Some(anomaly.score), auto, now + ttl)
     } else {
         (None, None, false, now + USER_TTL_MS)
@@ -706,10 +721,11 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_hermes_benign_never_auto_suppresses_until_user_confirms() {
+    fn unsigned_hermes_benign_needs_three_corroborations_before_suppressing() {
         let conn = test_connection();
         let a1 = seed_anomaly(&conn, "cpu_sustained", "warning", Some("weird.exe"), 95.0, 1.05);
         let a2 = seed_anomaly(&conn, "cpu_sustained", "warning", Some("weird.exe"), 96.0, 1.07);
+        let a3 = seed_anomaly(&conn, "cpu_sustained", "warning", Some("weird.exe"), 97.0, 1.08);
         let mut input = feedback(a1, "benign", "hermes");
         input.signature_valid = Some(false);
         let rule = record_feedback(&conn, input, 1_000).unwrap();
@@ -718,13 +734,33 @@ mod tests {
         input2.signature_valid = None;
         let rule = record_feedback(&conn, input2, 2_000).unwrap();
         assert_eq!(rule.corroborations, 2);
-        assert!(!rule.auto_suppress, "unsigned/unverified cannot auto-suppress");
+        assert!(
+            !rule.auto_suppress,
+            "two unsigned/unverified corroborations are not enough"
+        );
+        let mut input3 = feedback(a3, "benign", "hermes");
+        input3.signature_valid = Some(false);
+        let rule = record_feedback(&conn, input3, 3_000).unwrap();
+        assert_eq!(rule.corroborations, 3);
+        assert_eq!(rule.source, "hermes");
+        assert!(rule.auto_suppress, "third distinct unsigned corroboration suppresses");
+        assert_eq!(rule.expires_at, Some(3_000 + HERMES_TTL_MS));
+    }
 
-        let rule = record_feedback_user(&conn, a2, "benign", Some("es normal"), 3_000).unwrap();
+    #[test]
+    fn unsigned_hermes_benign_user_confirmation_enables_immediately() {
+        let conn = test_connection();
+        let a1 = seed_anomaly(&conn, "cpu_sustained", "warning", Some("weird.exe"), 95.0, 1.05);
+        let a2 = seed_anomaly(&conn, "cpu_sustained", "warning", Some("weird.exe"), 96.0, 1.07);
+        let mut input = feedback(a1, "benign", "hermes");
+        input.signature_valid = Some(false);
+        let rule = record_feedback(&conn, input, 1_000).unwrap();
+        assert!(!rule.auto_suppress);
+        let rule = record_feedback_user(&conn, a2, "benign", Some("es normal"), 2_000).unwrap();
         assert_eq!(rule.source, "user");
         assert!(rule.auto_suppress);
         assert!(rule.enabled);
-        assert_eq!(rule.expires_at, Some(3_000 + USER_TTL_MS));
+        assert_eq!(rule.expires_at, Some(2_000 + USER_TTL_MS));
     }
 
     #[test]

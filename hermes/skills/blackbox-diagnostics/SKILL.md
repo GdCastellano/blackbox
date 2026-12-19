@@ -1,7 +1,7 @@
 ---
 name: blackbox-diagnostics
 description: Telemetría de la laptop y diagnóstico de cuelgues.
-version: 1.2.0
+version: 1.3.0
 author: Anabella A
 license: MIT
 metadata:
@@ -52,7 +52,7 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 | Detalle de una anomalía | `mcp__blackbox__get_anomaly_detail` | Por `anomalyId`: tipo, severidad, inicio/pico/fin (hora local), valor vs umbral, score, mensaje, proceso top, snapshot de contexto del segundo pico, si fue suprimida (`suppression`) y la regla aprendida vigente (`learnedRule`) si existe. |
 | ¿Es sospechoso ese proceso? | `mcp__blackbox__inspect_process` | Evidencia forense de solo lectura por `pid` o `name`: ruta, línea de comando, inicio, padre y cadena de padres, SHA-256, firma Authenticode y firmante, versión, conexiones TCP/UDP, prevalencia en BlackBox y banderas heurísticas. Si no está corriendo, devuelve actividad histórica. |
 | ¿Es un pico aislado o reincidente? | `mcp__blackbox__get_process_activity` | Últimas N horas (`hours` 1-720): veces como proceso top, primera/última vez, picos de CPU/RAM/lectura/escritura y anomalías atribuidas (total, críticas, por tipo e ids recientes). |
-| Registrar aprendizaje de una alerta | `mcp__blackbox__record_alert_feedback` | Única herramienta de escritura: guarda el veredicto (`benign`/`expected`/`suspicious`/`malicious`) para `anomalyId` en la tabla local de reglas aprendidas. Con `signatureValid: true` y 2 corroboraciones de Hermes, o con `userConfirmed: true`, una regla benigna suprime las próximas alertas iguales. |
+| Registrar aprendizaje de una alerta | `mcp__blackbox__record_alert_feedback` | Única herramienta de escritura: guarda el veredicto (`benign`/`expected`/`suspicious`/`malicious`) para `anomalyId` en la tabla local de reglas aprendidas. Con `signatureValid: true` y 2 corroboraciones de Hermes (o 3 si la firma no es válida o no se pudo verificar), o con `userConfirmed: true`, una regla benigna suprime las próximas alertas iguales. |
 
 ## Procedure
 
@@ -71,7 +71,7 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 
 Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__raw__}`. Seguí este flujo antes de escribir la respuesta:
 
-1. **Mirá `event_type`.** Si es `blackbox.test`, confirmá en 1-2 líneas que la conexión de alertas BlackBox -> Hermes -> Telegram funciona; no investigues procesos ni registres feedback. Si es `blackbox.anomaly`, seguí con el id de `anomaly.id`; si es `blackbox.incident`, con `incident.id`.
+1. **Mirá `event_type`.** Si es `blackbox.test`, confirmá en 2-3 líneas con onda y emojis que la conexión de alertas BlackBox -> Hermes -> Telegram funciona; no investigues procesos ni registres feedback. Si es `blackbox.anomaly`, seguí con el id de `anomaly.id`; si es `blackbox.incident`, con `incident.id`.
 2. **Anomalía.** Llamá `mcp__blackbox__get_anomaly_detail` con `anomalyId` (mirá también `learnedRule`/`suppression` si vienen). Después inspeccioná el proceso top del payload/contexto con `mcp__blackbox__inspect_process` (`pid` o nombre exacto) y `mcp__blackbox__get_process_activity` (24 h). Si hace falta contexto, sumá `mcp__blackbox__get_current_health` y `mcp__blackbox__get_today_anomalies`.
 3. **Incidente.** Llamá `mcp__blackbox__get_latest_postmortem` y `mcp__blackbox__get_current_health`; revisá el proceso top del último latido y los errores críticos correlacionados del Event Log. Los incidentes no tienen anomalía puntual: no llames a `record_alert_feedback`.
 4. **Aprendizaje (solo anomalías).** Después de tu veredicto, llamá `mcp__blackbox__record_alert_feedback` con:
@@ -82,14 +82,21 @@ Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__r
    - `signatureValid`: `true` solo si `inspect_process` confirmó firma Authenticode válida; `false` si no tiene firma válida; omitilo si no se pudo verificar.
    - `exePath` y `sha256` si los observaste.
    - No uses `userConfirmed` en el flujo automático.
-   La regla benigna de Hermes requiere 2 corroboraciones con firma válida para empezar a suprimir; el usuario puede confirmarla antes (ver abajo). Un veredicto sospechoso/malicioso anula una regla benigna previa y nunca suprime.
+   La regla benigna de Hermes requiere 2 corroboraciones de anomalías distintas con firma válida, o 3 si la firma no es válida o no se pudo verificar, para empezar a suprimir; el usuario puede confirmarla antes (ver abajo). Un veredicto sospechoso/malicioso anula una regla benigna previa y nunca suprime.
 5. **Respuesta del usuario a una alerta entregada.** La ruta tiene `mirror_to_session: true`, así que el mensaje que enviaste queda en la sesión de Telegram. Si el usuario responde "es normal", "ignoralo" o "eso fue raro", llamá `mcp__blackbox__record_alert_feedback` con el `anomalyId` de esa alerta, el `verdict` correspondiente (`benign`/`expected` o `suspicious`) y `userConfirmed: true`, citando su respuesta en `reason`. Solo cuando el usuario lo haya dicho explícitamente.
 6. **Interpretá la evidencia con prudencia.** Las banderas de `inspect_process` (`unsigned_file`, `user_writable_path`, `system_name_outside_system_dir`, `signature_not_valid`) son señales heurísticas, no un veredicto de malware. Un proceso legítimo sin firma en AppData puede ser normal; un binario de sistema en una ruta de usuario sí es fuerte. Usá el historial (`prevalence`, `get_process_activity`) para distinguir un pico nuevo de un reincidente, y `notes` cuando la ruta o la firma no se pudieron leer.
-7. **Respondé para Telegram** con este formato exacto (breve, en español rioplatense):
-   - **Qué pasó**: hora local, tipo de anomalía/incidente y valor vs umbral (o datos del incidente).
-   - **Qué encontré**: proceso, ruta, firma, SHA-256, padre, conexiones TCP/UDP y prevalencia; aclarando lo ausente.
-   - **Veredicto y confianza**: normal / sospechoso / indicios de proceso malicioso, con el motivo y la evidencia. No afirmes "malicioso" sin sustento; si no alcanza la evidencia, decilo.
-   - **Qué podés hacer**: 2-3 acciones concretas para el usuario.
+7. **Respondé para Telegram con estilo humano y digerible** (español rioplatense, voseo):
+   - Cercano y simple, como si le contaras a un amigo; poco tecnicismo y sin volcar hashes, rutas largas ni números que no aportan. Lo importante (valor, veredicto, acción) va en **negrita**; usá 3-6 emojis con criterio.
+   - Máximo ~8-10 líneas (~700 caracteres): se tiene que leer de un vistazo en el celular. Sin tablas ni bloques de código largos.
+   - Estructura fija y compacta:
+     - `{emoji} **{titular corto y humano}**` (✅ normal/esperado, ⚠️ a revisar, 🚨 posible amenaza, 💥 incidente)
+     - `📍 {hora local} · {tipo}`
+     - `🔎 **Qué pasó:**` 1-2 frases con el número clave en **negrita** y si ya pasó.
+     - `🧩 **Qué encontré:**` 1-3 viñetas cortas (proceso y si es confiable o no; red/prevalencia solo si importa).
+     - `⚖️ **Veredicto:**` `✅ Normal` / `⚠️ Sospechoso` / `🚨 Posible amenaza` — confianza y motivo en una frase.
+     - `👉 **Qué hacer:**` 1-3 acciones concretas; si es normal: "Nada por ahora 🙂".
+   - Si es normal/esperado, tranquilizá y explicá en una frase por qué; si es sospechoso, decí qué te hizo ruido sin alarmar de más. No afirmes "malicioso" sin sustento.
+   - Para `blackbox.incident` adaptá el titular y el veredicto a qué pasó con la app/laptop (💥/🛟) y usá "Qué encontré" para el proceso top y errores clave.
 8. **Límites.** Desde una alerta no ejecutes acciones sobre el sistema, no mates procesos ni escribas archivos; si el usuario decide actuar, lo hace él (o lo autoriza explícitamente en el chat). La única escritura permitida es `record_alert_feedback` sobre la tabla local de aprendizaje.
 
 ## Aprendizaje de falsas alarmas
@@ -100,10 +107,13 @@ Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__r
 
 ### Formato de respuesta recomendado
 
-- **Estado**: una frase (por ejemplo, "Laptop estable; sin anomalías críticas hoy").
-- **Evidencia**: 2-4 viñetas con números y horas locales (`time`, `value`, `threshold`, `topProcess`, `kind`).
-- **Diagnóstico probable**: qué componente o proceso explica los síntomas, con el grado de certeza ("probable", "posible", "descartado").
-- **Acciones**: hasta 3 pasos concretos (por ejemplo, revisar `SearchIndexer.exe`, liberar RAM, revisar el SSD o el Visor de Eventos).
+Para Telegram, escribí como le contarías a un amigo: cercano, claro y al hueso (voseo). Usá Markdown de Telegram (**negrita** para lo importante) y 3-6 emojis con criterio; apuntá a 8-10 líneas como máximo.
+
+- **Titular con emoji**: una frase humana que resuma todo (✅ normal/esperado, ⚠️ a revisar, 🚨 posible amenaza, 💥 incidente).
+- **Qué pasó**: 1-2 frases con el número clave en **negrita** y si el problema ya pasó.
+- **Qué encontré**: 1-3 viñetas cortas (proceso y si es confiable o no; red/prevalencia solo si importa).
+- **Veredicto**: normal / sospechoso / posible amenaza, con la confianza y el motivo en una frase.
+- **Qué hacer**: hasta 3 acciones concretas (por ejemplo, revisar `SearchIndexer.exe`, liberar RAM, revisar el Visor de Eventos); si es normal: "Nada por ahora 🙂".
 
 ## Pitfalls
 
