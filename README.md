@@ -2,7 +2,48 @@
 
 Ultra-lightweight Windows telemetry monitor and **flight recorder** built with Tauri v2 (Rust + React/TypeScript/Tailwind).
 
-BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `synchronous = FULL`) so the last seconds before a hard freeze survive a power cut, flags micro-anomalies (SSD latency, sustained CPU, RAM pressure, thermals), freezes a post-mortem snapshot when the previous session died uncleanly (plus correlated Windows Event Log records), and exposes a local MCP server for Hermes Agent at `http://127.0.0.1:47821/mcp` (nine read-only telemetry/forensics/sensor/report tools plus one feedback writer that only updates the local learning rules). On new anomalies or post-mortem incidents it sends a signed loopback webhook to Hermes Agent, which investigates with the forensics tools, reports to Telegram, and records what is normal; corroborated benign rules (from Hermes or the user) suppress repeated false alarms while critical or worsening anomalies always alert.
+BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `synchronous = FULL`) so the last seconds before a hard freeze survive a power cut, flags micro-anomalies (SSD latency, sustained CPU, RAM pressure, thermals), freezes a post-mortem snapshot when the previous session died uncleanly (plus correlated Windows Event Log records), and exposes a local MCP server for Hermes Agent at `http://127.0.0.1:47821/mcp` (nine read-only telemetry/forensics/sensor/report tools plus two local writers for learning rules and per-anomaly Hermes diagnoses). On new anomalies or post-mortem incidents it sends a signed loopback webhook to Hermes Agent, which investigates with the forensics tools, reports to Telegram, and records what is normal; corroborated benign rules (from Hermes or the user) suppress repeated false alarms while critical or worsening anomalies always alert.
+
+## Quickstart by environment
+
+### Windows (Desktop app)
+
+```powershell
+git clone https://github.com/GdCastellano/blackbox.git
+cd blackbox
+npm install
+npm run tauri dev     # run in development
+npm run tauri build   # release exe + NSIS installer
+```
+
+Or via the PowerShell installer (once a GitHub Release is published): `scripts/install.ps1`.
+
+### Linux / VPS (Headless daemon `blackboxd`)
+
+Ultra-lightweight Rust daemon (no GUI/Tokio) reading `/proc` at 1 Hz into SQLite WAL with a local loopback MCP server on port `47821`:
+
+```bash
+git clone https://github.com/GdCastellano/blackbox.git
+cd blackbox/blackboxd
+cargo build --release
+./target/release/blackboxd
+```
+
+To run persistently with systemd (`MemoryMax=64M`), install `blackboxd/blackboxd.service`. To reach MCP on a remote VPS safely, tunnel over SSH: `ssh -L 47821:127.0.0.1:47821 user@your-vps`.
+
+### Connect any AI Agent (MCP)
+
+All local endpoints bind **only** to `127.0.0.1:47821/mcp`:
+
+- **Claude Code:** `claude mcp add --transport http blackbox http://127.0.0.1:47821/mcp`
+- **Hermes:** `mcp_servers.blackbox.url: http://127.0.0.1:47821/mcp`
+- **Codex (`~/.codex/config.toml`):** `[mcp_servers.blackbox]` with `url = "http://127.0.0.1:47821/mcp"`
+- **Gemini CLI (`~/.gemini/settings.json`):** `{"mcpServers":{"blackbox":{"httpUrl":"http://127.0.0.1:47821/mcp"}}}`
+- **Cursor / Grok / generic HTTP:** copy-ready snippets inside **Settings → MCP y Hermes**.
+
+### Multi-machine Fleet Hub + PWA (\$0 BYOH on Cloudflare)
+
+Link your Windows PC and Linux VPS to your own private, installable PWA running on Cloudflare Workers + D1 free tier — see [`hub/README.md`](hub/README.md).
 
 ## Status (phase plan)
 
