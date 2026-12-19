@@ -164,26 +164,40 @@ mod tests {
             [],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO learned_alert_rules
+                (created_at, updated_at, kind, process_name, verdict, source, corroborations,
+                 auto_suppress, enabled, last_anomaly_id, last_seen_at)
+             VALUES (1000, 1000, 'ssd_latency', 'msedgewebview2.exe', 'benign', 'user', 7, 1, 1, 55, 1000)",
+            [],
+        )
+        .unwrap();
         apply(&mut conn).unwrap();
         let after: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(after, 4);
         let rows: Vec<(i64, i64)> = conn
-            .prepare("SELECT rule_id, anomaly_id FROM learned_rule_corroborations")
+            .prepare("SELECT rule_id, anomaly_id FROM learned_rule_corroborations ORDER BY rule_id")
             .unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(rows, vec![(1, 42)]);
-        let stored: (i64, i64) = conn
-            .query_row(
-                "SELECT corroborations, auto_suppress FROM learned_alert_rules WHERE id = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+        assert_eq!(rows, vec![(1, 42), (2, 55)]);
+        let stored: Vec<(i64, i64, i64)> = conn
+            .prepare(
+                "SELECT id, corroborations, auto_suppress FROM learned_alert_rules ORDER BY id",
             )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(stored, (2, 0), "stored count and auto flag are preserved");
+        assert_eq!(
+            stored,
+            vec![(1, 1, 0), (2, 7, 1)],
+            "non-user non-auto rules restart at tracked rows; user rules keep count"
+        );
     }
 }

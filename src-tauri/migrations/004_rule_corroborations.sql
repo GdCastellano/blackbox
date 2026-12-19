@@ -16,4 +16,14 @@ SELECT id, last_anomaly_id, updated_at
 FROM learned_alert_rules
 WHERE last_anomaly_id IS NOT NULL;
 
+-- Pre-v4 rules only stored a count and the latest anomaly id, so older
+-- distinct anomalies cannot be tracked individually. For non-user rules that
+-- are not auto-suppressing yet, restart the count from the tracked rows: an
+-- old anomaly replay must not reach the threshold with fewer distinct
+-- anomalies than required. User-confirmed and already-suppressing rules keep
+-- their stored count.
+UPDATE learned_alert_rules
+SET corroborations = CASE WHEN last_anomaly_id IS NOT NULL THEN 1 ELSE 0 END
+WHERE source <> 'user' AND auto_suppress = 0;
+
 PRAGMA user_version = 4;
