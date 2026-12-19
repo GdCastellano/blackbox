@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -520,11 +521,34 @@ fn run_powershell_evidence(pid: u32, exe: Option<&Path>) -> Option<Value> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = command.output().ok()?;
-    if !output.status.success() {
+    let mut child = command.spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let mut stdout = Vec::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_end(&mut stdout);
+    }
+    let text = String::from_utf8_lossy(&stdout);
     let trimmed = text.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return None;
@@ -825,7 +849,6 @@ mod tests {
     use super::*;
     use crate::models::{Anomaly, Sample};
     use crate::storage::repository as repo;
-    use crate::storage::migrations::test_connection;
 
     fn temp_db(tag: &str) -> (Db, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -978,6 +1001,23 @@ mod tests {
         if let Some(signature) = matched["file"]["signature"].as_object() {
             assert!(signature.get("status").and_then(Value::as_str).is_some());
         }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn forensics_rejects_out_of_range_and_missing_args() {
+        let (db, dir) = temp_db("bad-args");
+        assert!(anomaly_detail(db.path(), &args(json!({"anomalyId": 0}))).is_err());
+        assert!(anomaly_detail(db.path(), &args(json!({"anomalyId": "5"}))).is_err());
+        assert!(inspect_process(db.path(), &args(json!({"pid": 0}))).is_err());
+        assert!(process_activity(db.path(), &args(json!({"name": "  "}))).is_err());
+        let clamped_low =
+            process_activity(db.path(), &args(json!({"name": "ghost.exe", "hours": 0}))).unwrap();
+        assert_eq!(clamped_low["hours"], 1);
+        let clamped_high =
+            process_activity(db.path(), &args(json!({"name": "ghost.exe", "hours": 9999}))).unwrap();
+        assert_eq!(clamped_high["hours"], 720);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

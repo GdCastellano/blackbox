@@ -737,6 +737,35 @@ mod tests {
     }
 
     #[test]
+    fn settings_validate_enforces_hermes_alert_rules_when_enabled() {
+        let mut s = Settings::default();
+        assert!(s.validate().is_ok(), "defaults (disabled) are valid");
+        s.hermes_alerts_enabled = true;
+        assert!(s.validate().is_err(), "empty secret rejected");
+        s.hermes_alerts_secret = "0123456789abcdef".into();
+        s.hermes_alerts_url = "https://example.com/hook".into();
+        assert!(s.validate().is_err(), "non-loopback rejected");
+        s.hermes_alerts_url = "http://127.0.0.1:8644/webhooks/blackbox".into();
+        assert!(s.validate().is_ok());
+        s.hermes_alerts_min_severity = "info".into();
+        assert!(s.validate().is_err());
+        s.hermes_alerts_min_severity = "critical".into();
+        s.hermes_alerts_cooldown_seconds = 59;
+        assert!(s.validate().is_err());
+        s.hermes_alerts_cooldown_seconds = 60;
+        s.hermes_alerts_max_per_hour = 121;
+        assert!(s.validate().is_err());
+        s.hermes_alerts_max_per_hour = 1;
+        assert!(s.validate().is_ok());
+        let pairs: Vec<(String, String)> = s
+            .to_pairs()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(Settings::from_pairs(&pairs), s);
+    }
+
+    #[test]
     fn max_temperature_picks_hottest_sensor() {
         let mut sample = Sample::default();
         sample.cpu_temp_c = Some(72.0);

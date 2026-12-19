@@ -374,10 +374,11 @@ fn http_post(target: &LoopbackTarget, request: &[u8]) -> Result<(u16, String), S
         .map_err(|err| format!("no se pudo resolver {}: {err}", target.host))?
         .next()
         .ok_or_else(|| "sin dirección loopback".to_string())?;
+    // Bounded transport: connect <= 3 s, write/read <= 5 s (S2).
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
         .map_err(|err| format!("conexión rechazada: {err}"))?;
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     stream
         .write_all(request)
         .map_err(|err| format!("escritura HTTP: {err}"))?;
