@@ -190,7 +190,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_RECORD_FEEDBACK,
-            "description": "Registra el aprendizaje de una alerta investigada (solo escribe la tabla local de reglas aprendidas; nunca modifica telemetría ni el sistema). Tras investigar una anomalía, usala para que BlackBox deje de alertar por falsos positivos recurrentes: verdict benign/expected con signatureValid=true y 2 corroboraciones de Hermes (o 3 si la firma no es válida o no se pudo verificar) activa la supresión automática; el usuario confirmándolo (userConfirmed=true) la activa de inmediato. verdict suspicious/malicious anula una regla benigna previa y nunca suprime. Las anomalías críticas y las que empeoran más de 2x el máximo benigno siempre alertan.",
+            "description": "Registra el aprendizaje de una alerta investigada (solo escribe la tabla local de reglas aprendidas; nunca modifica telemetría ni el sistema). Tras investigar una anomalía, usala para que BlackBox deje de alertar por falsos positivos recurrentes: verdict benign/expected con signatureValid=true y 2 corroboraciones de Hermes de anomalías distintas (o 3 si la firma no es válida o no se pudo verificar) activa la supresión automática; el usuario confirmándolo (userConfirmed=true) la activa de inmediato. verdict suspicious/malicious anula una regla benigna previa y nunca suprime. Las anomalías críticas y las que empeoran más de 2x el máximo benigno siempre alertan.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

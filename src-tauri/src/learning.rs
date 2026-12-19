@@ -283,11 +283,16 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
 
     if let Some(prev) = existing {
         let class_same = is_benign(&prev.verdict) == benign;
-        // Repeated feedback for the same anomaly must not count as a second
-        // corroboration; only a different anomaly corroborates the class.
-        let repeated_anomaly = prev.last_anomaly_id == Some(input.anomaly_id);
+        // One corroboration per (rule, anomaly) across history: repeating
+        // feedback for an anomaly already counted must not add another, even
+        // after other anomalies in between.
+        let already_counted: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM learned_rule_corroborations WHERE rule_id = ?1 AND anomaly_id = ?2)",
+            params![prev.id, input.anomaly_id],
+            |row| row.get::<_, i64>(0),
+        )? != 0;
         let corroborations = if class_same {
-            if repeated_anomaly {
+            if already_counted {
                 prev.corroborations
             } else {
                 prev.corroborations + 1
@@ -295,6 +300,25 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
         } else {
             1
         };
+        if class_same {
+            if !already_counted {
+                conn.execute(
+                    "INSERT OR IGNORE INTO learned_rule_corroborations (rule_id, anomaly_id, created_at)
+                     VALUES (?1, ?2, ?3)",
+                    params![prev.id, input.anomaly_id, now],
+                )?;
+            }
+        } else {
+            conn.execute(
+                "DELETE FROM learned_rule_corroborations WHERE rule_id = ?1",
+                params![prev.id],
+            )?;
+            conn.execute(
+                "INSERT OR IGNORE INTO learned_rule_corroborations (rule_id, anomaly_id, created_at)
+                 VALUES (?1, ?2, ?3)",
+                params![prev.id, input.anomaly_id, now],
+            )?;
+        }
         let signature_valid = match input.signature_valid {
             Some(value) => Some(value),
             None if class_same => prev.signature_valid,
@@ -404,6 +428,11 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
         ],
     )?;
     let id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT OR IGNORE INTO learned_rule_corroborations (rule_id, anomaly_id, created_at)
+         VALUES (?1, ?2, ?3)",
+        params![id, input.anomaly_id, now],
+    )?;
     get_rule_by_id(conn, id)?
         .ok_or_else(|| AppError::Internal("no se pudo leer la regla aprendida recién creada".into()))
 }
@@ -919,6 +948,35 @@ mod tests {
         assert_eq!(suppressions.len(), 1);
         assert_eq!(suppressions[0].rule_id, None, "FK sets rule_id NULL on delete");
         let _ = a1;
+    }
+
+    #[test]
+    fn repeated_anomaly_does_not_corroborate_twice_after_another_anomaly() {
+        let conn = test_connection();
+        let a1 = seed_anomaly(&conn, "ssd_latency", "warning", Some("weird.exe"), 120.0, 1.2);
+        let a2 = seed_anomaly(&conn, "ssd_latency", "warning", Some("weird.exe"), 125.0, 1.25);
+        let a3 = seed_anomaly(&conn, "ssd_latency", "warning", Some("weird.exe"), 130.0, 1.3);
+        let unsigned = |id: i64| {
+            let mut input = feedback(id, "benign", "hermes");
+            input.signature_valid = Some(false);
+            input
+        };
+        let rule = record_feedback(&conn, unsigned(a1), 1_000).unwrap();
+        assert_eq!((rule.corroborations, rule.auto_suppress), (1, false));
+        let rule = record_feedback(&conn, unsigned(a2), 2_000).unwrap();
+        assert_eq!((rule.corroborations, rule.auto_suppress), (2, false));
+        let rule = record_feedback(&conn, unsigned(a1), 3_000).unwrap();
+        assert_eq!(
+            (rule.corroborations, rule.auto_suppress),
+            (2, false),
+            "repeating a1 after a2 must not corroborate twice"
+        );
+        let rule = record_feedback(&conn, unsigned(a3), 4_000).unwrap();
+        assert_eq!((rule.corroborations, rule.auto_suppress), (3, true));
+        let events: i64 = conn
+            .query_row("SELECT COUNT(*) FROM learned_rule_corroborations", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(events, 3, "one tracked corroboration per distinct anomaly");
     }
 
     #[test]

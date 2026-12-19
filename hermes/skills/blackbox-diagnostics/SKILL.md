@@ -103,7 +103,7 @@ Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__r
 
 - **Qué hace.** BlackBox guarda una regla por `tipo + proceso normalizado` con veredicto, origen (`hermes` o `user`), confianza, firma, máximo benigno y vencimiento (30 días para Hermes, 90 días para el usuario). Podés revisarlas, pausarlas o borrarlas en BlackBox > Ajustes > Aprendizaje y reglas aprendidas.
 - **Supresión.** Una regla benigna activa suprime las anomalías `warning` repetidas del mismo tipo y proceso: BlackBox las registra en el feed con la marca "suprimida" y no envía webhook ni Telegram. Las **críticas** siempre alertan, y las que **empeoran más de 2×** el máximo benigno aprendido (valor o score) vuelven a alertar sin cooldown.
-- **Cuándo marcar benigno.** Solo con evidencia: proceso firmado con Authenticode válido o ruta de sistema esperada, sin banderas heurísticas, con historial reincidente y de impacto bajo. Ante duda, `suspicious` o no registres veredicto.
+- **Cuándo marcar benigno.** Solo con evidencia: proceso conocido (firmado con Authenticode válido, o sin firma pero con ruta/origen esperado e historial reincidente de impacto bajo, sin banderas graves). Ante duda, `suspicious` o no registres veredicto. Un proceso sin firma nunca se auto-suprime con 2 corroboraciones: necesita 3 de anomalías distintas (o que lo confirmes vos).
 
 ### Formato de respuesta recomendado
 
@@ -124,7 +124,7 @@ Para Telegram, escribí como le contarías a un amigo: cercano, claro y al hueso
 - **Ventanas resumidas**: la línea de tiempo del post-mortem muestrea cada ~5 s más los extremos (pico de latencia y de CPU); no todos los segundos están listados.
 - **WSL2**: `127.0.0.1` dentro de WSL2 no es el loopback de Windows salvo con networking espejado; no sugieras abrir el puerto en `0.0.0.0`.
 - **Solo lectura salvo el aprendizaje**: las siete herramientas de lectura no escriben en la base ni en el sistema; `record_alert_feedback` solo escribe la tabla local `learned_alert_rules`. No intentes "arreglar" nada con ellas.
-- **No marques benigno sin evidencia**: un proceso sin firma, en ruta de usuario o con banderas heurísticas no debería recibir `benign`/`expected`; ante duda usá `suspicious` o no registres feedback.
+- **No marques benigno sin evidencia**: un proceso sin firma, en ruta de usuario o con banderas heurísticas no debería recibir `benign`/`expected` de entrada; ante duda usá `suspicious` o no registres feedback. Si la evidencia y el historial muestran que es benigno (por ejemplo el Python embebido del propio Hermes), podés marcarlo: sin firma válida hará falta una corroboración más (3) o la confirmación del usuario.
 - **`userConfirmed` no se inventa**: solo `true` cuando el usuario dijo explícitamente que la anomalía es normal/esperada o rara/sospechosa; una regla confirmada por el usuario suprime de inmediato.
 - **Incidentes sin feedback**: `record_alert_feedback` requiere `anomalyId`; los incidentes post-mortem no tienen anomalía puntual y nunca se suprimen.
 - **Banderas heurísticas ≠ malware**: `unsigned_file`, `user_writable_path` o `system_name_outside_system_dir` son indicios; combinalos con firma, ruta, padre, red y prevalencia antes de un veredicto.
