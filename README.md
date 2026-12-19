@@ -2,7 +2,7 @@
 
 Ultra-lightweight Windows telemetry monitor and **flight recorder** built with Tauri v2 (Rust + React/TypeScript/Tailwind).
 
-BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `synchronous = FULL`) so the last seconds before a hard freeze survive a power cut, flags micro-anomalies (SSD latency, sustained CPU, RAM pressure, thermals), freezes a post-mortem snapshot when the previous session died uncleanly (plus correlated Windows Event Log records), and exposes a local MCP server for Hermes Agent at `http://127.0.0.1:47821/mcp` (seven read-only telemetry/forensics tools plus one feedback writer that only updates the local learning rules). On new anomalies or post-mortem incidents it sends a signed loopback webhook to Hermes Agent, which investigates with the forensics tools, reports to Telegram, and records what is normal; corroborated benign rules (from Hermes or the user) suppress repeated false alarms while critical or worsening anomalies always alert.
+BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `synchronous = FULL`) so the last seconds before a hard freeze survive a power cut, flags micro-anomalies (SSD latency, sustained CPU, RAM pressure, thermals), freezes a post-mortem snapshot when the previous session died uncleanly (plus correlated Windows Event Log records), and exposes a local MCP server for Hermes Agent at `http://127.0.0.1:47821/mcp` (eight read-only telemetry/forensics/sensor tools plus one feedback writer that only updates the local learning rules). On new anomalies or post-mortem incidents it sends a signed loopback webhook to Hermes Agent, which investigates with the forensics tools, reports to Telegram, and records what is normal; corroborated benign rules (from Hermes or the user) suppress repeated false alarms while critical or worsening anomalies always alert.
 
 ## Status (phase plan)
 
@@ -52,7 +52,7 @@ The 10-minute CSV log is not committed; the numbers above and the baseline compa
 
 - SQLite database: `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (WAL mode, written with `synchronous = FULL`)
 - Logs: Tauri log directory for `com.blackbox.desktop`
-- Local MCP endpoint: `http://127.0.0.1:47821/mcp` (loopback only; toggle + port under Settings → Servidor MCP local). Seven read-only telemetry/forensics tools plus `record_alert_feedback`, the only write-capable tool, restricted to the local learning tables.
+- Local MCP endpoint: `http://127.0.0.1:47821/mcp` (loopback only; toggle + port under Settings → Servidor MCP local). Eight read-only telemetry/forensics/sensor tools plus `record_alert_feedback`, the only write-capable tool, restricted to the local learning tables.
 - Alert outbox (`alert_outbox`) and learned rules (`learned_alert_rules`, `alert_suppressions`): tables inside the same SQLite DB (schema v3); delivery goes to Hermes' loopback webhook (`http://127.0.0.1:8644/webhooks/blackbox`) when enabled in Settings → Alertas Hermes
 
 ## Hermes Agent integration (MCP)
@@ -75,7 +75,7 @@ The 10-minute CSV log is not committed; the numbers above and the baseline compa
 - Enable the Hermes webhook adapter in `~/.hermes/.env` with `hermes/env.alerts.fragment` (`WEBHOOK_ENABLED=true`, `WEBHOOK_PORT=8644`, `WEBHOOK_SECRET=<64-hex secret>`) and add the `platforms.webhook` block from `hermes/webhook.config.yaml.fragment` to `~/.hermes/config.yaml`. The adapter binds **only** `127.0.0.1:8644`; the route `blackbox` validates `X-Webhook-Signature-V2 = hex HMAC-SHA256(secret, "<timestamp>.<body>")`, loads the `blackbox-diagnostics` skill and delivers the agent's final answer to Telegram (`deliver: telegram`, `mirror_to_session: true` so Telegram replies keep the alert in context).
 - In BlackBox → **Ajustes → Alertas Hermes (Telegram)** enable alerts, paste the same secret (stored locally in the BlackBox SQLite DB, never logged), pick minimum severity (`warning`/`critical`), cooldown per anomaly kind + top process (default 900 s) and hourly cap (default 12), and use **Probar alerta** to send a signed `blackbox.test` event through the current form values. `get_alert_status` feeds the delivery pill (pending/failed/last sent/last error).
 - Events (`event_type`): `blackbox.anomaly` on a new qualifying anomaly episode (a warning that later turns critical alerts once), `blackbox.incident` when a post-mortem incident is created at startup, `blackbox.test` from the Test button. Alerts are queued in the `alert_outbox` table (schema v2) and retried with backoff up to 5 attempts; non-2xx or Hermes `{"status":"ignored"}` responses count as failures. Request IDs are stable per outbox row (`blackbox-<kind>-<id>-<createdAt>`), so replays are deduplicated while database resets do not collide.
-- Restart the gateway after changing Hermes config: `hermes gateway restart` (verify `GET http://127.0.0.1:8644/health` → `{"status":"ok","platform":"webhook"}` and `hermes mcp test blackbox` → 8 tools).
+- Restart the gateway after changing Hermes config: `hermes gateway restart` (verify `GET http://127.0.0.1:8644/health` → `{"status":"ok","platform":"webhook"}` and `hermes mcp test blackbox` → 9 tools).
 
 ### Learned alert suppression (Phase 6)
 
@@ -93,6 +93,6 @@ The 10-minute CSV log is not committed; the numbers above and the baseline compa
 
 ### Extra sensor audit (Phase 8)
 
-- Schema v6 adds `sensor_samples` (one row per curated sensor every 15 s; follows telemetry retention) and `sensor_hourly` (hourly min/avg/max/count rollups recomputed each minute for the last two complete hours; kept 365 days).
+- Schema v6 adds `sensor_samples` (one row per curated sensor every 15 s; kept for `max(telemetry retention, 48 h)` so rollups never read partial raw data) and `sensor_hourly` (hourly min/avg/max/count rollups recomputed each minute for the last two complete hours, before retention prunes raw rows; kept 365 days).
 - Curated LHM sensors (matched by identifier/sensor type/name): `cpu_package_power_w`, `cpu_platform_power_w`, `cpu_package_temp_c`, `cpu_core_clock_mhz`, `cpu_core_voltage_v`, `gpu_load_pct`, `gpu_power_w`, `battery_charge_pct`, `battery_degradation_pct`, `battery_remaining_mwh`, `battery_power_w`, `battery_voltage_v`, `ssd_used_pct`, `ssd_activity_pct`.
 - MCP: `get_current_health.sensors.extra` carries the latest values; `get_sensor_history(hours 1–720, keys?, hourly?)` returns latest + min/avg/max/count per sensor and optional hourly buckets (`hour` local, `min/avg/max/n`). UI: Live Monitor shows the latest values as "Sensores LHM" chips (refreshed every 15 s). `get_current_health` still reports `sensorsUnavailable` when no provider is present.

@@ -400,7 +400,12 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
     put_rounded(&mut out, "diskWriteMbS", sample.disk_write_mb_s, 2);
     put_rounded(&mut out, "diskBusyPct", sample.disk_busy_pct, 1);
 
-    let (_, latest_extras) = repository::latest_sensor_samples(&conn)?;
+    let (extras_ts, all_extras) = repository::latest_sensor_samples(&conn)?;
+    // Persisted extras only count while LHM keeps feeding fresh batches.
+    let extras_fresh = extras_ts
+        .map(|ts| (sample.ts - ts).abs() <= 30_000)
+        .unwrap_or(false);
+    let latest_extras = if extras_fresh { all_extras } else { Vec::new() };
     let has_sensors = sample.cpu_temp_c.is_some()
         || sample.ssd_temp_c.is_some()
         || sample.fan_rpm.is_some()
@@ -491,6 +496,26 @@ fn get_sensor_history(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
         .get("hourly")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if let Some(raw) = args.get("keys") {
+        if !raw.is_null() {
+            let valid = raw
+                .as_array()
+                .map(|items| items.iter().all(|item| item.is_string()))
+                .unwrap_or(false);
+            if !valid {
+                return Err(crate::error::AppError::InvalidInput(
+                    "keys debe ser un arreglo de textos".into(),
+                ));
+            }
+        }
+    }
+    if let Some(raw) = args.get("hourly") {
+        if !raw.is_null() && !raw.is_boolean() {
+            return Err(crate::error::AppError::InvalidInput(
+                "hourly debe ser booleano".into(),
+            ));
+        }
+    }
     let keys: Option<Vec<String>> = args.get("keys").and_then(Value::as_array).map(|items| {
         items
             .iter()
@@ -507,12 +532,30 @@ fn get_sensor_history(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
     let conn = Db::open_read_only(db.path())?;
     let now = now_ms();
     let since = now - (hours * 3_600_000.0).round() as i64;
-    let (latest_ts, latest_values) = repository::latest_sensor_samples(&conn)?;
-    let latest_map: BTreeMap<String, f64> = latest_values
-        .into_iter()
-        .filter(|sensor| key_allowed(&sensor.key))
-        .map(|sensor| (sensor.key, sensor.value))
-        .collect();
+    // Per-key latest value and timestamp (the key set may vary between batches).
+    let latest_by_key: BTreeMap<String, (f64, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT s.sensor_key, s.value, s.ts
+             FROM sensor_samples s
+             JOIN (SELECT sensor_key, MAX(ts) AS max_ts FROM sensor_samples GROUP BY sensor_key) m
+               ON m.sensor_key = s.sensor_key AND m.max_ts = s.ts",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, f64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut map = BTreeMap::new();
+        for row in rows {
+            let (key, value, ts) = row?;
+            if key_allowed(&key) {
+                map.insert(key, (value, ts));
+            }
+        }
+        map
+    };
 
     struct Summary {
         name: String,
@@ -608,14 +651,9 @@ fn get_sensor_history(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
         item.insert("avg".into(), json!(round_unit(&summary.unit, summary.avg)));
         item.insert("max".into(), json!(round_unit(&summary.unit, summary.max)));
         item.insert("count".into(), json!(summary.count));
-        if let Some(value) = latest_map.get(key) {
-            item.insert(
-                "latest".into(),
-                json!(round_unit(&summary.unit, *value)),
-            );
-            if let Some(ts) = latest_ts {
-                item.insert("latestTime".into(), json!(local_datetime(ts)));
-            }
+        if let Some((value, ts)) = latest_by_key.get(key) {
+            item.insert("latest".into(), json!(round_unit(&summary.unit, *value)));
+            item.insert("latestTime".into(), json!(local_datetime(*ts)));
         }
         if include_hourly {
             item.insert(
@@ -627,7 +665,7 @@ fn get_sensor_history(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
     }
 
     let mut out = Map::new();
-    out.insert("windowHours".into(), json!(round(hours, 1)));
+    out.insert("windowHours".into(), json!(round(hours, 2)));
     out.insert("sinceLocal".into(), json!(local_datetime(since)));
     out.insert("sensors".into(), json!(sensors));
     if include_hourly {
@@ -1444,6 +1482,91 @@ mod tests {
         assert_eq!(buckets.len(), 1);
         assert_eq!(buckets[0]["avg"], 15.0);
         assert_eq!(buckets[0]["n"], 2);
+        assert!(call(&db, TOOL_SENSORS, Some(&args(json!({"keys": "cpu_package_power_w"})))).is_err());
+        assert!(call(&db, TOOL_SENSORS, Some(&args(json!({"hourly": "yes"})))).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sensor_history_latest_and_latest_time_are_per_key() {
+        let (db, dir) = temp_db();
+        let now = now_ms();
+        let base = now - 120_000;
+        {
+            let conn = db.lock().expect("lock");
+            repo::insert_sensor_samples(
+                &conn,
+                base,
+                &[
+                    ExtraSensor {
+                        key: "cpu_package_power_w".into(),
+                        name: "CPU Package Power".into(),
+                        sensor_type: "Power".into(),
+                        unit: "W".into(),
+                        value: 10.0,
+                    },
+                    ExtraSensor {
+                        key: "battery_voltage_v".into(),
+                        name: "Battery Voltage".into(),
+                        sensor_type: "Voltage".into(),
+                        unit: "V".into(),
+                        value: 11.9,
+                    },
+                ],
+            )
+            .unwrap();
+            repo::insert_sensor_samples(
+                &conn,
+                base + 5_000,
+                &[ExtraSensor {
+                    key: "cpu_package_power_w".into(),
+                    name: "CPU Package Power".into(),
+                    sensor_type: "Power".into(),
+                    unit: "W".into(),
+                    value: 20.0,
+                }],
+            )
+            .unwrap();
+        }
+        let out = call(&db, TOOL_SENSORS, Some(&args(json!({"hours": 1})))).expect("sensor history");
+        let sensors = out["sensors"].as_array().expect("sensors");
+        let battery = sensors
+            .iter()
+            .find(|s| s["key"] == "battery_voltage_v")
+            .expect("battery");
+        assert_eq!(battery["latest"], 11.9);
+        assert_eq!(battery["latestTime"], local_datetime(base));
+        let cpu = sensors
+            .iter()
+            .find(|s| s["key"] == "cpu_package_power_w")
+            .expect("cpu");
+        assert_eq!(cpu["latest"], 20.0);
+        assert_eq!(cpu["latestTime"], local_datetime(base + 5_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_health_reports_sensors_unavailable_without_current_provider() {
+        let (db, dir) = temp_db();
+        let _ = seed_db(&db);
+        {
+            let conn = db.lock().expect("lock");
+            repo::insert_sensor_samples(
+                &conn,
+                now_ms() - 600_000,
+                &[ExtraSensor {
+                    key: "cpu_package_power_w".into(),
+                    name: "CPU Package Power".into(),
+                    sensor_type: "Power".into(),
+                    unit: "W".into(),
+                    value: 12.0,
+                }],
+            )
+            .unwrap();
+        }
+        let result = call(&db, TOOL_HEALTH, None).expect("health tool");
+        assert_eq!(result["sensorsUnavailable"], true);
+        assert!(result.get("sensors").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

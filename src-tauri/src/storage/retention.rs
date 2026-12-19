@@ -20,8 +20,9 @@ const TELEMETRY_BATCH: i64 = 2_000;
 /// * `samples` older than `retention.telemetry_hours` are removed in bounded
 ///   batches (FK cascade removes their `top_processes`; anomaly references are
 ///   set to NULL). Frozen `incident_*` copies are never touched.
-/// * `sensor_samples` follow the same telemetry retention; `sensor_hourly`
-///   rollups are kept for one year.
+/// * `sensor_samples` follow telemetry retention but are kept at least 48 h so
+///   the hourly rollup recompute (last two complete hours) never reads partial
+///   raw data; `sensor_hourly` rollups are kept for one year.
 /// * `anomalies` older than `retention.anomalies_days` are removed (0 = keep).
 /// * `incidents` older than `retention.incidents_days` are removed (0 = never).
 pub fn run(conn: &mut Connection, settings: &Settings, now_ms: i64) -> AppResult<RetentionReport> {
@@ -38,9 +39,10 @@ pub fn run(conn: &mut Connection, settings: &Settings, now_ms: i64) -> AppResult
             break;
         }
     }
+    let sensor_cutoff = telemetry_cutoff.min(now_ms - 48 * 3_600_000);
     report.sensor_samples_deleted = conn.execute(
         "DELETE FROM sensor_samples WHERE ts < ?1",
-        params![telemetry_cutoff],
+        params![sensor_cutoff],
     )?;
     let hourly_cutoff = now_ms - 365 * 86_400_000;
     conn.execute(
@@ -160,7 +162,8 @@ mod tests {
             unit: "W".into(),
             value: 12.0,
         };
-        repo::insert_sensor_samples(&conn, old_ts, &[old_sensor.clone()]).unwrap();
+        // Sensor samples keep at least 48 h even with 24 h telemetry retention.
+        repo::insert_sensor_samples(&conn, now - 50 * 3_600_000, &[old_sensor.clone()]).unwrap();
         repo::insert_sensor_samples(&conn, new_ts, &[old_sensor]).unwrap();
         repo::sync_sensor_hourly(&conn, now).unwrap();
 

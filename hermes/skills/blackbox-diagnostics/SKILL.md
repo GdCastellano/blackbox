@@ -11,7 +11,7 @@ metadata:
 
 # BlackBox Diagnostics Skill
 
-BlackBox es un grabador de vuelo (flight recorder) local para esta laptop Windows: muestrea CPU, RAM, disco (latencia, cola, MB/s), procesos y sensores cada segundo en SQLite, detecta micro-anomalías y congela los minutos previos cuando una sesión no se cierra limpiamente. Este skill indica cuándo y cómo consultar sus herramientas MCP (`mcp__blackbox__*`) para diagnosticar lentitud, congelamientos, procesos problemáticos y alertas automáticas de anomalías o incidentes, cómo redactar una respuesta breve y cómo registrar el aprendizaje de falsas alarmas. Siete herramientas son de solo lectura; `mcp__blackbox__record_alert_feedback` es la única de escritura y solo actualiza la tabla local de reglas aprendidas (nunca la telemetría ni el sistema). Todo vive solo en esta máquina (`127.0.0.1`).
+BlackBox es un grabador de vuelo (flight recorder) local para esta laptop Windows: muestrea CPU, RAM, disco (latencia, cola, MB/s), procesos y sensores cada segundo en SQLite, detecta micro-anomalías y congela los minutos previos cuando una sesión no se cierra limpiamente. Este skill indica cuándo y cómo consultar sus herramientas MCP (`mcp__blackbox__*`) para diagnosticar lentitud, congelamientos, procesos problemáticos y alertas automáticas de anomalías o incidentes, cómo redactar una respuesta breve y cómo registrar el aprendizaje de falsas alarmas. Ocho herramientas son de solo lectura; `mcp__blackbox__record_alert_feedback` es la única de escritura y solo actualiza la tabla local de reglas aprendidas (nunca la telemetría ni el sistema). Todo vive solo en esta máquina (`127.0.0.1`).
 
 ## When to Use
 
@@ -38,7 +38,7 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 ```
 
 - La URL es solo loopback (`127.0.0.1:47821`). Si Hermes corre en WSL2, hace falta networking espejado de WSL (`networkingMode=mirrored`) o la IP del host; nunca sugieras exponer el puerto en `0.0.0.0`.
-- Hermes expone las herramientas con el prefijo `mcp__blackbox__`. Siete son de solo lectura y anuncian `readOnlyHint: true`; `mcp__blackbox__record_alert_feedback` es la única de escritura (`readOnlyHint: false`, `destructiveHint: false`) y solo escribe la tabla local `learned_alert_rules`.
+- Hermes expone las herramientas con el prefijo `mcp__blackbox__`. Ocho son de solo lectura y anuncian `readOnlyHint: true`; `mcp__blackbox__record_alert_feedback` es la única de escritura (`readOnlyHint: false`, `destructiveHint: false`) y solo escribe la tabla local `learned_alert_rules`.
 - **Alertas automáticas** (opcional): BlackBox puede enviar un webhook HMAC firmado a `http://127.0.0.1:8644/webhooks/blackbox` (ruta `blackbox` del adaptador webhook de Hermes, configurada en `~/.hermes/config.yaml` con `deliver: telegram` y `mirror_to_session: true`) cuando aparece una anomalía nueva o un incidente post-mortem. El evento llega como JSON con `event_type` (`blackbox.anomaly`, `blackbox.incident` o `blackbox.test`) y el id correspondiente.
 
 ## Quick Reference
@@ -128,7 +128,7 @@ Para Telegram, escribí como le contarías a un amigo: cercano, claro y al hueso
 - **Event Log vacío**: `eventLogErrors: []` con `eventLogNote` significa que no hubo eventos críticos correlacionados en la ventana; no es un fallo de la herramienta.
 - **Ventanas resumidas**: la línea de tiempo del post-mortem muestrea cada ~5 s más los extremos (pico de latencia y de CPU); no todos los segundos están listados.
 - **WSL2**: `127.0.0.1` dentro de WSL2 no es el loopback de Windows salvo con networking espejado; no sugieras abrir el puerto en `0.0.0.0`.
-- **Solo lectura salvo el aprendizaje**: las siete herramientas de lectura no escriben en la base ni en el sistema; `record_alert_feedback` solo escribe la tabla local `learned_alert_rules`. No intentes "arreglar" nada con ellas.
+- **Solo lectura salvo el aprendizaje**: las ocho herramientas de lectura no escriben en la base ni en el sistema; `record_alert_feedback` solo escribe la tabla local `learned_alert_rules`. No intentes "arreglar" nada con ellas.
 - **No marques benigno sin evidencia**: un proceso sin firma, en ruta de usuario o con banderas heurísticas no debería recibir `benign`/`expected` de entrada; ante duda usá `suspicious` o no registres feedback. Si la evidencia y el historial muestran que es benigno (por ejemplo el Python embebido del propio Hermes), podés marcarlo: sin firma válida hará falta una corroboración más (3) o la confirmación del usuario.
 - **`userConfirmed` no se inventa**: solo `true` cuando el usuario dijo explícitamente que la anomalía es normal/esperada o rara/sospechosa; una regla confirmada por el usuario suprime de inmediato.
 - **Incidentes sin feedback**: `record_alert_feedback` requiere `anomalyId`; los incidentes post-mortem no tienen anomalía puntual y nunca se suprimen.

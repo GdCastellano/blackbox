@@ -178,9 +178,22 @@ pub fn delete_learned_rule(state: State<'_, AppState>, id: i64) -> AppResult<boo
 /// Latest persisted extra sensors from LibreHardwareMonitor (Live Monitor).
 #[tauri::command]
 pub fn get_sensor_snapshot(state: State<'_, AppState>) -> AppResult<SensorSnapshot> {
-    let conn = state.db.lock()?;
-    let (ts, values) = repository::latest_sensor_samples(&conn)?;
-    Ok(SensorSnapshot { ts, values })
+    let (ts, values) = {
+        let conn = state.db.lock()?;
+        repository::latest_sensor_samples(&conn)?
+    };
+    // Hide persisted readings when LHM stopped feeding fresh batches.
+    let fresh = ts
+        .map(|value| (now_ms() - value).abs() <= 45_000)
+        .unwrap_or(false);
+    if fresh {
+        Ok(SensorSnapshot { ts, values })
+    } else {
+        Ok(SensorSnapshot {
+            ts: None,
+            values: Vec::new(),
+        })
+    }
 }
 
 #[tauri::command]

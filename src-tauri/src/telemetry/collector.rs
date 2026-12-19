@@ -162,6 +162,10 @@ fn persist_tick(
     *maintenance_counter += 1;
     if *maintenance_counter >= MAINTENANCE_EVERY_PERSISTS {
         *maintenance_counter = 0;
+        // Roll up completed hours before retention prunes raw sensor rows.
+        if let Err(err) = repository::sync_sensor_hourly(&conn, tick.sample.ts) {
+            log::warn!("no se pudieron actualizar los resúmenes horarios de sensores: {err}");
+        }
         match retention::run(&mut conn, settings, tick.sample.ts) {
             Ok(report)
                 if report.samples_deleted > 0
@@ -179,9 +183,6 @@ fn persist_tick(
             }
             Ok(_) => {}
             Err(err) => log::warn!("la retención falló: {err}"),
-        }
-        if let Err(err) = repository::sync_sensor_hourly(&conn, tick.sample.ts) {
-            log::warn!("no se pudieron actualizar los resúmenes horarios de sensores: {err}");
         }
     }
     drop(conn);
@@ -338,4 +339,89 @@ pub fn spawn_collector(
         })?;
 
     Ok(vec![sampler, writer])
+}
+
+#[cfg(test)]
+mod phase8_regression_tests {
+    use super::*;
+    use crate::models::{ExtraSensor, Sample, Settings};
+    use crate::storage::{repository as repo, Db};
+
+    #[test]
+    fn maintenance_rolls_up_before_retention_prunes_raw_sensor_samples() {
+        const H: i64 = 200 * 3_600_000;
+        let dir = std::env::temp_dir().join(format!(
+            "blackbox-collector-regression-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("blackbox.db")).unwrap();
+        let session_id;
+        {
+            let conn = db.lock().unwrap();
+            session_id =
+                repo::create_session(&conn, H - 10 * 3_600_000, "0.1.0", 8, 16.0, Some(1)).unwrap();
+            let s = |value: f64| ExtraSensor {
+                key: "cpu_package_power_w".into(),
+                name: "CPU Package Power".into(),
+                sensor_type: "Power".into(),
+                unit: "W".into(),
+                value,
+            };
+            for (ts, value) in [
+                (H - 3_600_000 + 10_000, 10.0),
+                (H - 3_600_000 + 600_000, 20.0),
+                (H - 3_600_000 + 1_200_000, 30.0),
+                (H - 3_600_000 + 1_860_000, 100.0),
+            ] {
+                repo::insert_sensor_samples(&conn, ts, &[s(value)]).unwrap();
+            }
+            repo::sync_sensor_hourly(&conn, H).unwrap();
+        }
+        let mut evaluator = AnomalyEvaluator::new();
+        let settings = Settings {
+            retention_telemetry_hours: 1,
+            ..Settings::default()
+        };
+        let mut maintenance = 0u32;
+        let mut sensor = 0u32;
+        for i in 0..MAINTENANCE_EVERY_PERSISTS {
+            let ts = H + 30 * 60_000 + i as i64 * 1_000;
+            let tick = TickSample {
+                sample: Sample {
+                    ts,
+                    ..Sample::default()
+                },
+                top_processes: Vec::new(),
+                extras: Vec::new(),
+            };
+            persist_tick(
+                &db,
+                &mut evaluator,
+                session_id,
+                tick,
+                &settings,
+                &mut maintenance,
+                &mut sensor,
+            )
+            .unwrap();
+        }
+        let conn = db.lock().unwrap();
+        let after: (f64, f64, f64, i64) = conn
+            .query_row(
+                "SELECT min, avg, max, count FROM sensor_hourly WHERE hour_start = ?1 AND sensor_key = 'cpu_package_power_w'",
+                [H - 3_600_000],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            after,
+            (10.0, 40.0, 100.0, 4),
+            "complete previous-hour rollup must survive maintenance"
+        );
+        drop(conn);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
