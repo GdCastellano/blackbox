@@ -25,8 +25,19 @@ pub const TOOL_TODAY: &str = "get_today_anomalies";
 pub const TOOL_POSTMORTEM: &str = "get_latest_postmortem";
 pub const TOOL_HEALTH: &str = "get_current_health";
 pub const TOOL_OFFENDERS: &str = "get_top_offenders";
+pub const TOOL_ANOMALY_DETAIL: &str = "get_anomaly_detail";
+pub const TOOL_INSPECT_PROCESS: &str = "inspect_process";
+pub const TOOL_PROCESS_ACTIVITY: &str = "get_process_activity";
 
-pub const TOOL_NAMES: [&str; 4] = [TOOL_TODAY, TOOL_POSTMORTEM, TOOL_HEALTH, TOOL_OFFENDERS];
+pub const TOOL_NAMES: [&str; 7] = [
+    TOOL_TODAY,
+    TOOL_POSTMORTEM,
+    TOOL_HEALTH,
+    TOOL_OFFENDERS,
+    TOOL_ANOMALY_DETAIL,
+    TOOL_INSPECT_PROCESS,
+    TOOL_PROCESS_ACTIVITY,
+];
 
 fn read_only_annotations(title: &str) -> Value {
     json!({
@@ -98,6 +109,70 @@ pub fn tool_definitions() -> Value {
                 "additionalProperties": false
             },
             "annotations": read_only_annotations("Procesos reincidentes")
+        },
+        {
+            "name": TOOL_ANOMALY_DETAIL,
+            "description": "Detalle completo de una anomalía por id: tipo, severidad, inicio/pico/fin (hora local), valor vs umbral, score, mensaje, proceso top y el snapshot de contexto del segundo pico (métricas y procesos top). Solo lectura.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "anomalyId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Id de la anomalía (campo id en las alertas o get_today_anomalies)."
+                    }
+                },
+                "required": ["anomalyId"],
+                "additionalProperties": false
+            },
+            "annotations": read_only_annotations("Detalle de anomalía")
+        },
+        {
+            "name": TOOL_INSPECT_PROCESS,
+            "description": "Evidencia forense de solo lectura de un proceso vivo (por pid o nombre): ruta del ejecutable, línea de comando, inicio, padre y cadena de padres, SHA-256 del archivo, firma Authenticode y firmante, versión, conexiones TCP/UDP, prevalencia en el historial de BlackBox y banderas heurísticas (sin firma, ruta escribible por el usuario, nombre de sistema fuera de Windows). Si no está corriendo, devuelve actividad histórica. No es un veredicto de malware.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "PID exacto del proceso."
+                    },
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 260,
+                        "description": "Nombre exacto del proceso (p. ej. python.exe)."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": read_only_annotations("Inspeccionar proceso")
+        },
+        {
+            "name": TOOL_PROCESS_ACTIVITY,
+            "description": "Historial de un proceso en BlackBox en las últimas N horas (1-720, por defecto 24): veces que apareció como proceso top, primera/última vez, picos de CPU/RAM/lectura/escritura y anomalías atribuidas (total, críticas, por tipo e ids recientes). Solo lectura.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 260,
+                        "description": "Nombre exacto del proceso (p. ej. python.exe)."
+                    },
+                    "hours": {
+                        "type": "number",
+                        "minimum": 1,
+                        "maximum": 720,
+                        "default": 24,
+                        "description": "Ventana de tiempo en horas (1-720, por defecto 24)."
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            },
+            "annotations": read_only_annotations("Actividad de proceso")
         }
     ])
 }
@@ -117,7 +192,7 @@ pub fn initialize_result(requested_protocol: Option<&str>) -> Value {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
         },
-        "instructions": "BlackBox expone telemetría de solo lectura de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día, get_top_offenders para procesos reincidentes y get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado."
+        "instructions": "BlackBox expone telemetría de solo lectura de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día, get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia) y get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado."
     })
 }
 
@@ -138,12 +213,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_definitions_expose_four_read_only_tools() {
+    fn tool_definitions_expose_seven_read_only_tools() {
         let tools = tool_definitions();
         let list = tools.as_array().expect("array");
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 7);
         let names: Vec<&str> = list.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names, TOOL_NAMES);
+        assert!(names.contains(&"get_anomaly_detail"));
+        assert!(names.contains(&"inspect_process"));
+        assert!(names.contains(&"get_process_activity"));
         for tool in list {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
@@ -152,6 +230,9 @@ mod tests {
         // limits documented in the schemas
         assert_eq!(list[0]["inputSchema"]["properties"]["limit"]["maximum"], 100);
         assert_eq!(list[3]["inputSchema"]["properties"]["hours"]["default"], 24);
+        assert_eq!(list[4]["inputSchema"]["required"], json!(["anomalyId"]));
+        assert_eq!(list[5]["inputSchema"]["properties"]["pid"]["minimum"], 1);
+        assert_eq!(list[6]["inputSchema"]["required"], json!(["name"]));
     }
 
     #[test]

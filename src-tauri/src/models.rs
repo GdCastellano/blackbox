@@ -265,6 +265,43 @@ pub struct McpStatus {
     pub last_error: Option<String>,
 }
 
+/// Delivery status of the Hermes alert pipeline (Settings view).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertStatus {
+    pub enabled: bool,
+    pub pending: i64,
+    pub failed: i64,
+    pub last_sent_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+/// Result of the Settings "Probar alerta" button.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertTestResult {
+    pub ok: bool,
+    pub status_code: Option<u16>,
+    pub error: Option<String>,
+}
+
+/// One durable outbox row (Hermes alert awaiting delivery or already sent).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertOutboxRow {
+    pub id: i64,
+    pub created_at: i64,
+    pub kind: String,
+    pub ref_id: i64,
+    pub dedupe_key: String,
+    pub payload_json: String,
+    pub status: String,
+    pub attempts: i64,
+    pub next_attempt_at: i64,
+    pub sent_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeInfo {
@@ -301,6 +338,12 @@ pub struct Settings {
     pub mcp_enabled: bool,
     pub mcp_port: u16,
     pub autostart_start_minimized: bool,
+    pub hermes_alerts_enabled: bool,
+    pub hermes_alerts_url: String,
+    pub hermes_alerts_secret: String,
+    pub hermes_alerts_min_severity: String,
+    pub hermes_alerts_cooldown_seconds: u64,
+    pub hermes_alerts_max_per_hour: u64,
 }
 
 impl Default for Settings {
@@ -325,6 +368,12 @@ impl Default for Settings {
             mcp_enabled: true,
             mcp_port: 47821,
             autostart_start_minimized: true,
+            hermes_alerts_enabled: false,
+            hermes_alerts_url: "http://127.0.0.1:8644/webhooks/blackbox".to_string(),
+            hermes_alerts_secret: String::new(),
+            hermes_alerts_min_severity: "warning".to_string(),
+            hermes_alerts_cooldown_seconds: 900,
+            hermes_alerts_max_per_hour: 12,
         }
     }
 }
@@ -454,6 +503,33 @@ impl Settings {
                         settings.autostart_start_minimized = v;
                     }
                 }
+                "hermes.alerts.enabled" => {
+                    if let Some(v) = parse_bool(raw) {
+                        settings.hermes_alerts_enabled = v;
+                    }
+                }
+                "hermes.alerts.url" => {
+                    settings.hermes_alerts_url = raw.trim().to_string();
+                }
+                "hermes.alerts.secret" => {
+                    settings.hermes_alerts_secret = raw.clone();
+                }
+                "hermes.alerts.min_severity" => {
+                    let value = raw.trim().to_ascii_lowercase();
+                    if value == "warning" || value == "critical" {
+                        settings.hermes_alerts_min_severity = value;
+                    }
+                }
+                "hermes.alerts.cooldown_seconds" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.hermes_alerts_cooldown_seconds = v;
+                    }
+                }
+                "hermes.alerts.max_per_hour" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.hermes_alerts_max_per_hour = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -509,6 +585,27 @@ impl Settings {
                 "autostart.start_minimized",
                 self.autostart_start_minimized.to_string(),
             ),
+            (
+                "hermes.alerts.enabled",
+                self.hermes_alerts_enabled.to_string(),
+            ),
+            ("hermes.alerts.url", self.hermes_alerts_url.clone()),
+            (
+                "hermes.alerts.secret",
+                self.hermes_alerts_secret.clone(),
+            ),
+            (
+                "hermes.alerts.min_severity",
+                self.hermes_alerts_min_severity.clone(),
+            ),
+            (
+                "hermes.alerts.cooldown_seconds",
+                self.hermes_alerts_cooldown_seconds.to_string(),
+            ),
+            (
+                "hermes.alerts.max_per_hour",
+                self.hermes_alerts_max_per_hour.to_string(),
+            ),
         ]
     }
 
@@ -560,6 +657,30 @@ impl Settings {
         }
         if self.mcp_port < 1024 {
             return Err("El puerto MCP debe ser mayor o igual a 1024.".into());
+        }
+        if self.hermes_alerts_min_severity != "warning"
+            && self.hermes_alerts_min_severity != "critical"
+        {
+            return Err("La severidad mínima de alertas debe ser warning o critical.".into());
+        }
+        if !(60..=86_400).contains(&self.hermes_alerts_cooldown_seconds) {
+            return Err("El cooldown de alertas debe estar entre 60 y 86400 segundos.".into());
+        }
+        if !(1..=120).contains(&self.hermes_alerts_max_per_hour) {
+            return Err("El tope de alertas por hora debe estar entre 1 y 120.".into());
+        }
+        if self.hermes_alerts_enabled {
+            if !crate::alerts::is_valid_loopback_url(&self.hermes_alerts_url) {
+                return Err(
+                    "La URL de alertas debe ser http:// hacia 127.0.0.1 o localhost (loopback)."
+                        .into(),
+                );
+            }
+            if self.hermes_alerts_secret.trim().len() < 16 {
+                return Err(
+                    "El secreto HMAC de alertas debe tener al menos 16 caracteres.".into(),
+                );
+            }
         }
         Ok(())
     }

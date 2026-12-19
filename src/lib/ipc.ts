@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
+  AlertStatus,
+  AlertTestResult,
   Anomaly,
   AnomalyChange,
   AnomalyFilter,
@@ -33,6 +35,8 @@ export const api = {
   exportIncident: (id: number, format: "json" | "markdown") =>
     invoke<string>("export_incident", { id, format }),
   mcpStatus: () => invoke<McpStatus>("get_mcp_status"),
+  alertStatus: () => invoke<AlertStatus>("get_alert_status"),
+  sendTestAlert: (settings: Settings) => invoke<AlertTestResult>("send_test_alert", { settings }),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */

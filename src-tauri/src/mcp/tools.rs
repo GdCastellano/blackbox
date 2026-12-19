@@ -17,7 +17,10 @@ use crate::error::AppResult;
 use crate::models::now_ms;
 use crate::storage::{repository, Db};
 
-use super::protocol::{TOOL_HEALTH, TOOL_OFFENDERS, TOOL_POSTMORTEM, TOOL_TODAY};
+use super::protocol::{
+    TOOL_ANOMALY_DETAIL, TOOL_HEALTH, TOOL_INSPECT_PROCESS, TOOL_OFFENDERS, TOOL_POSTMORTEM,
+    TOOL_PROCESS_ACTIVITY, TOOL_TODAY,
+};
 
 const VALUES_MS_DIGITS: i32 = 0;
 
@@ -152,6 +155,9 @@ pub fn call(db: &Db, name: &str, arguments: Option<&Map<String, Value>>) -> AppR
         TOOL_POSTMORTEM => get_latest_postmortem(db),
         TOOL_HEALTH => get_current_health(db),
         TOOL_OFFENDERS => get_top_offenders(db, args),
+        TOOL_ANOMALY_DETAIL => super::forensics::anomaly_detail(db.path(), args),
+        TOOL_INSPECT_PROCESS => super::forensics::inspect_process(db.path(), args),
+        TOOL_PROCESS_ACTIVITY => super::forensics::process_activity(db.path(), args),
         other => Err(crate::error::AppError::InvalidInput(format!(
             "herramienta desconocida: {other}"
         ))),

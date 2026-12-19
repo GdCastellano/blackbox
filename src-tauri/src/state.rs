@@ -2,6 +2,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 
+use crate::alerts::AlertDispatcher;
 use crate::error::{AppError, AppResult};
 use crate::mcp::McpManager;
 use crate::models::Settings;
@@ -56,6 +57,8 @@ pub struct AppState {
     pub collector_handle: Mutex<Vec<JoinHandle<()>>>,
     /// Local read-only MCP server lifecycle (Phase 4).
     pub mcp: Arc<McpManager>,
+    /// Hermes alert outbox dispatcher (Phase 5).
+    pub alerts: Arc<AlertDispatcher>,
 }
 
 impl AppState {

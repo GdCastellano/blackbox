@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod anomalies;
 pub mod commands;
 pub mod error;
@@ -263,6 +264,19 @@ pub fn run() {
                         events.len()
                     );
                 }
+                if let Some(incident) = &incident {
+                    match alerts::enqueue_incident_alert(&conn, &settings, incident, now_ms()) {
+                        Ok(true) => log::info!(
+                            "alerta Hermes encolada para el incidente #{}",
+                            incident.id
+                        ),
+                        Ok(false) => {}
+                        Err(err) => log::warn!(
+                            "no se pudo encolar la alerta del incidente #{}: {err}",
+                            incident.id
+                        ),
+                    }
+                }
                 (settings, incident.is_some())
             };
             log::info!("incidente post-mortem creado al arrancar: {incident_created}");
@@ -303,6 +317,7 @@ pub fn run() {
             let mcp_enabled = settings.mcp_enabled;
             let mcp_port = settings.mcp_port;
             let settings_store = SettingsStore::new(db.clone(), settings);
+            let alert_dispatcher = alerts::AlertDispatcher::spawn(db.clone(), settings_store.clone());
             let sensors = SensorHandle::spawn(std::time::Duration::from_secs(5));
             let stop = Arc::new(AtomicBool::new(false));
             let collector_handle = collector::spawn_collector(
@@ -312,6 +327,7 @@ pub fn run() {
                 sensors,
                 settings_store.clone(),
                 Arc::clone(&stop),
+                alert_dispatcher.clone(),
             )?;
             let mcp = Arc::new(mcp::McpManager::new());
             let mcp_db = db.clone();
@@ -325,6 +341,7 @@ pub fn run() {
                 collector_stop: stop,
                 collector_handle: Mutex::new(collector_handle),
                 mcp: mcp.clone(),
+                alerts: alert_dispatcher,
             });
 
             // Windows shutdown/logoff notifications (WM_QUERYENDSESSION) mark
@@ -366,6 +383,8 @@ pub fn run() {
             commands::set_autostart,
             commands::export_incident,
             commands::get_mcp_status,
+            commands::get_alert_status,
+            commands::send_test_alert,
         ]);
 
     let app = builder

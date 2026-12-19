@@ -5,6 +5,7 @@
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::alerts;
 use crate::error::{AppError, AppResult};
 use crate::export::{self, ExportFormat};
 use crate::models::*;
@@ -94,6 +95,7 @@ pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> 
         status.address,
         status.last_error
     );
+    state.alerts.notify();
     Ok(saved)
 }
 
@@ -101,6 +103,26 @@ pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> 
 #[tauri::command]
 pub fn get_mcp_status(state: State<'_, AppState>) -> McpStatus {
     state.mcp.status()
+}
+
+/// Delivery state of the Hermes alert outbox (Settings view).
+#[tauri::command]
+pub fn get_alert_status(state: State<'_, AppState>) -> AppResult<AlertStatus> {
+    alerts::collect_status(&state.db, &state.settings.get())
+}
+
+/// Sends a signed `blackbox.test` event using the settings form values
+/// (blocking HTTP work runs off the async runtime so the UI stays responsive).
+#[tauri::command]
+pub async fn send_test_alert(settings: Settings) -> AlertTestResult {
+    match tokio::task::spawn_blocking(move || alerts::send_test_alert(&settings)).await {
+        Ok(result) => result,
+        Err(err) => AlertTestResult {
+            ok: false,
+            status_code: None,
+            error: Some(format!("no se pudo ejecutar la prueba: {err}")),
+        },
+    }
 }
 
 #[tauri::command]

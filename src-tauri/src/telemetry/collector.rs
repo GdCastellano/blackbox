@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::alerts::AlertDispatcher;
 use crate::anomalies::evaluator::AnomalyEvaluator;
 use crate::error::AppResult;
 use crate::models::*;
@@ -184,6 +185,7 @@ fn writer_loop(
     session_id: i64,
     settings: SettingsStore,
     receiver: Receiver<TickSample>,
+    alerts: Arc<AlertDispatcher>,
 ) {
     let mut evaluator = AnomalyEvaluator::new();
     let mut maintenance_counter: u32 = 0;
@@ -206,6 +208,17 @@ fn writer_loop(
                 emit_if_visible(&app, EVENT_TICK, &payload);
                 for change in &changes {
                     emit_if_visible(&app, EVENT_ANOMALY, change);
+                }
+                let alert_result = match db.lock() {
+                    Ok(conn) => {
+                        crate::alerts::enqueue_anomaly_alerts(&conn, &current, &changes, now_ms())
+                    }
+                    Err(err) => Err(err),
+                };
+                match alert_result {
+                    Ok(enqueued) if enqueued > 0 => alerts.notify(),
+                    Ok(_) => {}
+                    Err(err) => log::warn!("no se pudieron encolar alertas Hermes: {err}"),
                 }
             }
             Err(err) => log::error!("no se pudo persistir la muestra ts={ts}: {err}"),
@@ -231,6 +244,7 @@ pub fn spawn_collector(
     sensors: SensorHandle,
     settings: SettingsStore,
     stop: Arc<AtomicBool>,
+    alerts: Arc<AlertDispatcher>,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
     let (sender, receiver) = mpsc::sync_channel::<TickSample>(QUEUE_CAPACITY);
 
@@ -238,7 +252,7 @@ pub fn spawn_collector(
     let writer_settings = settings.clone();
     let writer = std::thread::Builder::new()
         .name("blackbox-writer".into())
-        .spawn(move || writer_loop(writer_app, db, session_id, writer_settings, receiver))?;
+        .spawn(move || writer_loop(writer_app, db, session_id, writer_settings, receiver, alerts))?;
 
     let sampler = std::thread::Builder::new()
         .name("blackbox-sampler".into())

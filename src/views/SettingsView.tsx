@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { FileJson, FileText, LoaderCircle, RotateCcw, Save } from "lucide-react";
+import { FileJson, FileText, LoaderCircle, RotateCcw, Save, Send } from "lucide-react";
 
 import { ViewHeader } from "../components/layout/ViewHeader";
 import { FieldRow, NumberField } from "../components/ui/NumberField";
@@ -8,7 +8,7 @@ import { Toast, useToast } from "../components/ui/Toast";
 import { Toggle } from "../components/ui/Toggle";
 import { dateTime, incidentKindLabel, smartTime } from "../lib/format";
 import { api, errorMessage } from "../lib/ipc";
-import type { Incident, McpStatus, RuntimeInfo, Settings } from "../lib/types";
+import type { AlertStatus, Incident, McpStatus, RuntimeInfo, Settings } from "../lib/types";
 
 function SettingsSection({
   title,
@@ -49,6 +49,8 @@ export function SettingsView({
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [incidentId, setIncidentId] = useState<number | null>(null);
   const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
+  const [alertStatus, setAlertStatus] = useState<AlertStatus | null>(null);
+  const [testingAlert, setTestingAlert] = useState(false);
   const [exporting, setExporting] = useState<"json" | "markdown" | null>(null);
   const { toast, showToast, dismiss } = useToast();
 
@@ -88,8 +90,22 @@ export function SettingsView({
           /* status stays "consultando…" */
         });
     };
+    const refreshAlertStatus = () => {
+      api
+        .alertStatus()
+        .then((status) => {
+          if (!cancelled) setAlertStatus(status);
+        })
+        .catch(() => {
+          /* status stays "consultando…" */
+        });
+    };
     refreshMcpStatus();
-    const onFocus = () => refreshMcpStatus();
+    refreshAlertStatus();
+    const onFocus = () => {
+      refreshMcpStatus();
+      refreshAlertStatus();
+    };
     window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
@@ -117,6 +133,11 @@ export function SettingsView({
       } catch {
         /* keep the previous status pill */
       }
+      try {
+        setAlertStatus(await api.alertStatus());
+      } catch {
+        /* keep the previous alert status */
+      }
       showToast("Ajustes guardados", "success");
     } catch (err) {
       const message = errorMessage(err);
@@ -137,6 +158,27 @@ export function SettingsView({
       showToast(`No se pudo cambiar el inicio con Windows: ${errorMessage(err)}`, "error");
     } finally {
       setAutostartBusy(false);
+    }
+  };
+
+  const handleTestAlert = async () => {
+    setTestingAlert(true);
+    try {
+      const result = await api.sendTestAlert(draft);
+      if (result.ok) {
+        showToast(`Alerta de prueba aceptada por Hermes (HTTP ${result.statusCode ?? 200})`, "success");
+      } else {
+        showToast(`La alerta de prueba falló: ${result.error ?? "error desconocido"}`, "error");
+      }
+      try {
+        setAlertStatus(await api.alertStatus());
+      } catch {
+        /* keep the previous alert status */
+      }
+    } catch (err) {
+      showToast(`No se pudo probar la alerta: ${errorMessage(err)}`, "error");
+    } finally {
+      setTestingAlert(false);
     }
   };
 
@@ -371,7 +413,7 @@ export function SettingsView({
           <div className="grid grid-cols-[minmax(0,1fr)_190px] items-start gap-6">
             <FieldRow
               label="Activar servidor MCP"
-              description="Las herramientas get_today_anomalies, get_latest_postmortem, get_current_health y get_top_offenders leen SQLite en modo read-only."
+              description="Las herramientas get_today_anomalies, get_latest_postmortem, get_current_health, get_top_offenders, get_anomaly_detail, inspect_process y get_process_activity leen SQLite en modo read-only."
             >
               <Toggle
                 checked={draft.mcpEnabled}
@@ -419,6 +461,148 @@ export function SettingsView({
                 <>
                   Estado: <span className="text-zinc-300">desactivado</span>. Activá el servidor y
                   guardá los ajustes para exponerlo en 127.0.0.1:{draft.mcpPort}/mcp.
+                </>
+              )}
+            </span>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          title="Alertas Hermes (Telegram)"
+          description="Cuando aparece una anomalía nueva o un incidente post-mortem, BlackBox envía un webhook firmado a Hermes por loopback; Hermes investiga con las herramientas MCP y responde por Telegram."
+        >
+          <div className="divide-y divide-line-soft">
+            <FieldRow
+              label="Activar alertas vía Hermes"
+              description="Solo eventos nuevos (no cada segundo): severidad mínima, cooldown por tipo y proceso, y tope por hora."
+            >
+              <Toggle
+                checked={draft.hermesAlertsEnabled}
+                onChange={(value) => update({ hermesAlertsEnabled: value })}
+                label="Activar alertas vía Hermes"
+              />
+            </FieldRow>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
+            <label className="block min-w-0">
+              <span className="text-[11.5px] text-muted">URL del webhook de Hermes</span>
+              <input
+                type="url"
+                spellCheck={false}
+                autoComplete="off"
+                value={draft.hermesAlertsUrl}
+                onChange={(event) => update({ hermesAlertsUrl: event.target.value })}
+                placeholder="http://127.0.0.1:8644/webhooks/blackbox"
+                className="num mt-1.5 h-8 w-full rounded-md border border-line bg-bg/60 px-2.5 text-[11.5px] text-zinc-200 outline-none transition-colors focus:border-healthy/50"
+              />
+              <span className="mt-1 block text-[10.5px] text-faint">
+                Solo loopback (127.0.0.1 o localhost) por http.
+              </span>
+            </label>
+            <label className="block min-w-0">
+              <span className="text-[11.5px] text-muted">Secreto HMAC compartido</span>
+              <input
+                type="password"
+                spellCheck={false}
+                autoComplete="new-password"
+                value={draft.hermesAlertsSecret}
+                onChange={(event) => update({ hermesAlertsSecret: event.target.value })}
+                placeholder="Mínimo 16 caracteres"
+                className="num mt-1.5 h-8 w-full rounded-md border border-line bg-bg/60 px-2.5 text-[11.5px] text-zinc-200 outline-none transition-colors focus:border-healthy/50"
+              />
+              <span className="mt-1 block text-[10.5px] text-faint">
+                El mismo valor que WEBHOOK_SECRET en ~/.hermes/.env. Nunca se registra en logs.
+              </span>
+            </label>
+          </div>
+          <div className="mt-3 grid grid-cols-3 items-start gap-x-5 gap-y-3">
+            <label className="block min-w-0">
+              <span className="text-[11.5px] text-muted">Severidad mínima</span>
+              <select
+                aria-label="Severidad mínima de alertas"
+                value={draft.hermesAlertsMinSeverity}
+                onChange={(event) =>
+                  update({
+                    hermesAlertsMinSeverity: event.target.value === "critical" ? "critical" : "warning",
+                  })
+                }
+                className="mt-1.5 h-8 w-full rounded-md border border-line bg-bg/60 px-2 text-[12px] text-zinc-200 outline-none focus:border-healthy/50"
+              >
+                <option value="warning">Advertencia (warning)</option>
+                <option value="critical">Crítica (critical)</option>
+              </select>
+              <span className="mt-1 block text-[10.5px] text-faint">
+                Los incidentes post-mortem se avisan siempre.
+              </span>
+            </label>
+            <NumberField
+              label="Cooldown"
+              unit="s"
+              value={draft.hermesAlertsCooldownSeconds}
+              step={60}
+              min={60}
+              max={86400}
+              onChange={(value) => update({ hermesAlertsCooldownSeconds: Math.round(value) })}
+              hint="Tiempo mínimo entre alertas del mismo tipo de anomalía y proceso top."
+            />
+            <NumberField
+              label="Tope por hora"
+              unit="/h"
+              value={draft.hermesAlertsMaxPerHour}
+              step={1}
+              min={1}
+              max={120}
+              onChange={(value) => update({ hermesAlertsMaxPerHour: Math.round(value) })}
+              hint="Máximo de alertas encoladas en una hora (anomalías + incidentes)."
+            />
+          </div>
+          <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={testingAlert}
+              onClick={() => void handleTestAlert()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:bg-white/[0.05] disabled:opacity-40"
+            >
+              {testingAlert ? (
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5 text-faint" />
+              )}
+              Probar alerta
+            </button>
+            <span className="text-[10.5px] text-faint">
+              Envía un evento blackbox.test firmado con los valores del formulario (aunque no hayas guardado).
+            </span>
+          </div>
+          <div className="mt-3 flex items-start gap-2 rounded-md border border-line-soft bg-white/[0.015] px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+            <span
+              className={`mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full ${
+                alertStatus == null
+                  ? "bg-faint"
+                  : alertStatus.failed > 0
+                    ? "bg-critical"
+                    : alertStatus.enabled
+                      ? alertStatus.pending > 0
+                        ? "bg-warning"
+                        : "bg-healthy"
+                      : "bg-faint"
+              }`}
+            />
+            <span>
+              {alertStatus == null ? (
+                "Consultando estado de alertas…"
+              ) : !alertStatus.enabled ? (
+                <>
+                  Estado: <span className="text-zinc-300">desactivado</span>. Configurá URL y secreto, activá
+                  las alertas y guardá los ajustes.
+                </>
+              ) : (
+                <>
+                  Estado: <span className="text-zinc-200">activo</span> ·{" "}
+                  <span className="num">{alertStatus.pending}</span> pendientes ·{" "}
+                  <span className="num">{alertStatus.failed}</span> fallidas
+                  {alertStatus.lastSentAt != null ? ` · última entrega ${dateTime(alertStatus.lastSentAt)}` : ""}
+                  {alertStatus.lastError ? ` · último error: ${alertStatus.lastError}` : ""}.
                 </>
               )}
             </span>

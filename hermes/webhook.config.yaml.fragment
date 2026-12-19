@@ -1,0 +1,44 @@
+# BlackBox — alertas automáticas por webhook (Fase 5).
+#
+# 1) En ~/.hermes/.env agregá las variables de hermes/env.alerts.fragment
+#    (WEBHOOK_ENABLED, WEBHOOK_PORT y WEBHOOK_SECRET; el secreto debe coincidir
+#    con el campo "Secreto HMAC compartido" de BlackBox > Ajustes > Alertas Hermes).
+# 2) Pegá este bloque como clave de primer nivel en ~/.hermes/config.yaml
+#    (si ya existiera una sección `platforms:`, agregá solo `webhook:` debajo).
+# 3) Reiniciá el gateway de Hermes: `hermes gateway restart`.
+#
+# El adaptador escucha SOLO en loopback (127.0.0.1:8644) y valida la firma
+# X-Webhook-Signature-V2 = hex HMAC-SHA256(secret, "<timestamp>.<body>").
+platforms:
+  webhook:
+    enabled: true
+    extra:
+      host: 127.0.0.1
+      port: 8644
+      routes:
+        blackbox:
+          events:
+            - blackbox.anomaly
+            - blackbox.incident
+            - blackbox.test
+          prompt: |
+            BlackBox (monitor de vuelo local de esta laptop) envió un evento nuevo.
+            Evento JSON:
+            {__raw__}
+
+            Cargá el skill blackbox-diagnostics y usá las herramientas MCP mcp__blackbox__* antes de concluir.
+
+            Reglas por tipo de evento:
+            - Si event_type es "blackbox.test": respondé en español (voseo), en 1-2 líneas, confirmando que la conexión de alertas BlackBox -> Hermes -> Telegram funciona. No investigues procesos.
+            - Si event_type es "blackbox.anomaly": llamá mcp__blackbox__get_anomaly_detail con el id de la anomalía; inspeccioná el proceso top con mcp__blackbox__inspect_process (pid o nombre) y mcp__blackbox__get_process_activity para ver si es un pico aislado o reincidente. Podés apoyarte en mcp__blackbox__get_current_health y mcp__blackbox__get_today_anomalies.
+            - Si event_type es "blackbox.incident": llamá mcp__blackbox__get_latest_postmortem y mcp__blackbox__get_current_health; revisá el proceso top del último latido y los errores críticos del Visor de Eventos.
+
+            Escribí el mensaje final para Telegram en español rioplatense (voseo), breve y claro:
+            1. Qué pasó (hora local, tipo, valor vs umbral o datos del incidente).
+            2. Qué encontraste (proceso, ruta, firma digital, hash SHA-256, padre, conexiones TCP/UDP, prevalencia). Solo evidencia observada; si falta un dato, decilo.
+            3. Veredicto y confianza: normal / sospechoso / indicios de proceso malicioso. Las banderas heurísticas no prueban malware: explicá la evidencia y evitá afirmar "malicioso" sin sustento.
+            4. Qué podés hacer: 2-3 acciones concretas para el usuario.
+            No ejecutes acciones sobre el sistema, no mates procesos y no modifiques archivos: solo lectura e investigación. Respondé únicamente con el mensaje final para Telegram.
+          skills:
+            - blackbox-diagnostics
+          deliver: telegram

@@ -31,6 +31,9 @@ serde_json = "1.0.157"
 thiserror = "2.0.21"
 chrono = "0.4.46"
 log = "0.4.35"
+# SHA-256 for the alert HMAC and process file hashes (already in the tree
+# through tauri; kept as a direct dependency for the alerts/forensics code).
+sha2 = "0.11.0"
 
 # Durable local persistence (SQLite compiled from source, no system dependency).
 rusqlite = { version = "0.44.0", features = ["bundled"] }

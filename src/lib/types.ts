@@ -221,4 +221,24 @@ export interface Settings {
   mcpEnabled: boolean;
   mcpPort: number;
   autostartStartMinimized: boolean;
+  hermesAlertsEnabled: boolean;
+  hermesAlertsUrl: string;
+  hermesAlertsSecret: string;
+  hermesAlertsMinSeverity: "warning" | "critical";
+  hermesAlertsCooldownSeconds: number;
+  hermesAlertsMaxPerHour: number;
+}
+
+export interface AlertStatus {
+  enabled: boolean;
+  pending: number;
+  failed: number;
+  lastSentAt: number | null;
+  lastError: string | null;
+}
+
+export interface AlertTestResult {
+  ok: boolean;
+  statusCode: number | null;
+  error: string | null;
 }

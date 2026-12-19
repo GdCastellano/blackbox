@@ -237,14 +237,22 @@ mod tests {
         let ping = rpc(addr, json!({"jsonrpc":"2.0","id":2,"method":"ping"})).await;
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list -> 4 read-only tools
+        // tools/list -> 7 read-only tools
         let list = rpc(addr, json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
         let tools = list["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 7);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
-            vec!["get_today_anomalies", "get_latest_postmortem", "get_current_health", "get_top_offenders"]
+            vec![
+                "get_today_anomalies",
+                "get_latest_postmortem",
+                "get_current_health",
+                "get_top_offenders",
+                "get_anomaly_detail",
+                "inspect_process",
+                "get_process_activity"
+            ]
         );
         for tool in tools {
             assert_eq!(tool["annotations"]["readOnlyHint"], true, "tool must be marked read-only");

@@ -655,6 +655,148 @@ pub fn get_incident_detail(conn: &Connection, incident_id: i64) -> AppResult<Opt
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Hermes alert outbox
+// ---------------------------------------------------------------------------
+
+const ALERT_OUTBOX_COLUMNS: &str = "id, created_at, kind, ref_id, dedupe_key, payload_json, status, attempts, next_attempt_at, sent_at, last_error";
+
+fn alert_outbox_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AlertOutboxRow> {
+    Ok(AlertOutboxRow {
+        id: row.get(0)?,
+        created_at: row.get(1)?,
+        kind: row.get(2)?,
+        ref_id: row.get(3)?,
+        dedupe_key: row.get(4)?,
+        payload_json: row.get(5)?,
+        status: row.get(6)?,
+        attempts: row.get(7)?,
+        next_attempt_at: row.get(8)?,
+        sent_at: row.get(9)?,
+        last_error: row.get(10)?,
+    })
+}
+
+pub fn alert_exists_for_ref(conn: &Connection, kind: &str, ref_id: i64) -> AppResult<bool> {
+    let exists: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM alert_outbox WHERE kind = ?1 AND ref_id = ?2)",
+        params![kind, ref_id],
+        |row| row.get(0),
+    )?;
+    Ok(exists != 0)
+}
+
+pub fn alert_created_since(conn: &Connection, dedupe_key: &str, since_ms: i64) -> AppResult<bool> {
+    let exists: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM alert_outbox WHERE dedupe_key = ?1 AND created_at >= ?2)",
+        params![dedupe_key, since_ms],
+        |row| row.get(0),
+    )?;
+    Ok(exists != 0)
+}
+
+pub fn count_alerts_since(conn: &Connection, since_ms: i64) -> AppResult<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM alert_outbox WHERE created_at >= ?1",
+        params![since_ms],
+        |row| row.get(0),
+    )?)
+}
+
+pub fn insert_alert_outbox(
+    conn: &Connection,
+    created_at: i64,
+    kind: &str,
+    ref_id: i64,
+    dedupe_key: &str,
+    payload_json: &str,
+    next_attempt_at: i64,
+) -> AppResult<i64> {
+    conn.execute(
+        "INSERT INTO alert_outbox
+            (created_at, kind, ref_id, dedupe_key, payload_json, status, attempts, next_attempt_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 0, ?6)",
+        params![created_at, kind, ref_id, dedupe_key, payload_json, next_attempt_at],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn fetch_due_alerts(conn: &Connection, now: i64, limit: i64) -> AppResult<Vec<AlertOutboxRow>> {
+    let sql = format!(
+        "SELECT {ALERT_OUTBOX_COLUMNS} FROM alert_outbox
+         WHERE status = 'pending' AND next_attempt_at <= ?1
+         ORDER BY id ASC LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params![now, limit], alert_outbox_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn mark_alert_sent(conn: &Connection, id: i64, sent_at: i64) -> AppResult<usize> {
+    let changed = conn.execute(
+        "UPDATE alert_outbox
+         SET status = 'sent', attempts = attempts + 1, sent_at = ?2, last_error = NULL
+         WHERE id = ?1 AND status = 'pending'",
+        params![id, sent_at],
+    )?;
+    Ok(changed)
+}
+
+pub fn mark_alert_retry(
+    conn: &Connection,
+    id: i64,
+    next_attempt_at: i64,
+    error: &str,
+) -> AppResult<usize> {
+    let changed = conn.execute(
+        "UPDATE alert_outbox
+         SET attempts = attempts + 1, next_attempt_at = ?2, last_error = ?3
+         WHERE id = ?1 AND status = 'pending'",
+        params![id, next_attempt_at, error],
+    )?;
+    Ok(changed)
+}
+
+pub fn mark_alert_failed(conn: &Connection, id: i64, error: &str) -> AppResult<usize> {
+    let changed = conn.execute(
+        "UPDATE alert_outbox
+         SET status = 'failed', attempts = attempts + 1, last_error = ?2
+         WHERE id = ?1 AND status = 'pending'",
+        params![id, error],
+    )?;
+    Ok(changed)
+}
+
+pub fn alert_status_summary(
+    conn: &Connection,
+) -> AppResult<(i64, i64, Option<i64>, Option<String>)> {
+    let pending: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM alert_outbox WHERE status = 'pending'",
+        [],
+        |row| row.get(0),
+    )?;
+    let failed: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM alert_outbox WHERE status = 'failed'",
+        [],
+        |row| row.get(0),
+    )?;
+    let last_sent: Option<i64> = conn.query_row(
+        "SELECT MAX(sent_at) FROM alert_outbox WHERE status = 'sent'",
+        [],
+        |row| row.get(0),
+    )?;
+    let last_error: Option<String> = conn
+        .query_row(
+            "SELECT last_error FROM alert_outbox WHERE last_error IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok((pending, failed, last_sent, last_error))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
