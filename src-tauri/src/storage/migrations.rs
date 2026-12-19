@@ -209,6 +209,49 @@ mod tests {
     }
 
     #[test]
+    fn v5_migration_preserves_anomaly_autoincrement_sequence_for_deleted_ids() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(SCHEMA_V2).unwrap();
+        conn.execute_batch(SCHEMA_V3).unwrap();
+        conn.execute_batch(SCHEMA_V4).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1000, 1000, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        for id in [1i64, 2] {
+            conn.execute(
+                "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, context_json)
+                 VALUES (?1, 1, 'ssd_latency', 'warning', 1000, 1000, 150.0, 100.0, 'ms', 1.5, 'pico', '{}')",
+                [id],
+            )
+            .unwrap();
+        }
+        conn.execute("DELETE FROM anomalies", []).unwrap();
+        let seq_before: i64 = conn
+            .query_row("SELECT seq FROM sqlite_sequence WHERE name = 'anomalies'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seq_before, 2);
+        apply(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO anomalies (session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, context_json)
+             VALUES (1, 'fan_load', 'warning', 2000, 2000, 50.0, 40.0, '%', 1.25, 'carga', '{}')",
+            [],
+        )
+        .unwrap();
+        let new_id: i64 = conn
+            .query_row("SELECT MAX(id) FROM anomalies", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            new_id > 2,
+            "AUTOINCREMENT must continue past deleted ids after the v5 rebuild, got id {new_id}"
+        );
+    }
+
+    #[test]
     fn v4_database_upgrades_to_v5_preserving_anomalies_and_adds_fan_load_kind() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();

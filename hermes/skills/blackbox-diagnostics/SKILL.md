@@ -61,13 +61,13 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 2. **Anomalías de hoy.** Llamá `mcp__blackbox__get_today_anomalies` (con `limit` 10-20 si querés detalle). Mirá `total`, `byKind`, `bySeverity`, `mostSevere` (hora `time`, `value`/`threshold`, `unit`, `message`, `topProcess`) e `involvedProcesses`.
 3. **Reincidentes.** Si hay anomalías, llamá `mcp__blackbox__get_top_offenders` (24 h por defecto; ampliá `hours` a 72-168 si el usuario habla de "esta semana").
 4. **Ventilador / carga sostenida.** Si el usuario dice que el ventilador está alto o la laptop calienta, llamá `mcp__blackbox__get_today_anomalies` y mirá `byKind.fan_load` y las anomalías `kind: "fan_load"` (mensaje con el proceso top y `value` = CPU promedio en la ventana). Sumá `mcp__blackbox__get_current_health` (`sensors.fanRpm` si existe; `thresholds.fanLoadCpuPct`/`fanLoadWindowSeconds`) y `mcp__blackbox__get_process_activity` del proceso dominante. Si `sensors.fanRpm` es null, aclará que esta laptop no expone RPM por WMI y que BlackBox usa la carga sostenida de CPU como proxy; no inventes revoluciones.
-4. **Post-mortem.** Si el usuario menciona un cuelgue, congelamiento, apagado forzado o reinicio inesperado, llamá `mcp__blackbox__get_latest_postmortem` y distinguí `incident.kind`:
+5. **Post-mortem.** Si el usuario menciona un cuelgue, congelamiento, apagado forzado o reinicio inesperado, llamá `mcp__blackbox__get_latest_postmortem` y distinguí `incident.kind`:
    - `sudden_shutdown`: Windows se reinició (congelamiento o corte real). Revisá `timeline` (segundos negativos respecto del último latido), `peaks.diskLatencyMs`, `peaks.cpuPct`, `topProcessAtHeartbeat` y `eventLogErrors` (por ejemplo Kernel-Power 41 o stornvme).
    - `app_terminated`: Windows siguió encendido; murió la app, no el sistema (sirve para descartar un freeze real).
    - `unknown`: no se pudo comparar el boot de Windows.
    Si `hasIncident` es `false`, decilo claramente y no inventes un incidente.
-5. **Correlacioná antes de concluir.** Compará los valores con `thresholds` (vienen en `get_current_health`) o con las reglas: SSD > 100 ms con transferencia < 25 MB/s; CPU > 90 % durante más de 10 s; RAM > 90 %; térmica > 90 °C. Un pico aislado no es un diagnóstico: cruzá la hora de la anomalía o del incidente con el proceso top y con los eventos del sistema.
-6. **Redactá un diagnóstico conciso** con el formato de abajo. No inventes datos ausentes (`sensorsUnavailable`, `eventLogErrors: []`, `stale`).
+6. **Correlacioná antes de concluir.** Compará los valores con `thresholds` (vienen en `get_current_health`) o con las reglas: SSD > 100 ms con transferencia < 25 MB/s; CPU > 90 % durante más de 10 s; RAM > 90 %; térmica > 90 °C; ventilador (`fan_load`) > CPU promedio configurada (`fanLoadCpuPct`) en `fanLoadWindowSeconds`. Un pico aislado no es un diagnóstico: cruzá la hora de la anomalía o del incidente con el proceso top y con los eventos del sistema.
+7. **Redactá un diagnóstico conciso** con el formato de abajo. No inventes datos ausentes (`sensorsUnavailable`, `eventLogErrors: []`, `stale`).
 
 ## Alertas automáticas (webhook)
 

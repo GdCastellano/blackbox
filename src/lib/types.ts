@@ -82,7 +82,7 @@ export interface AnomalyContext {
   topProcesses?: ContextProcess[];
 }
 
-export type AnomalyKind = "ssd_latency" | "cpu_sustained" | "ram_pressure" | "thermal";
+export type AnomalyKind = "ssd_latency" | "cpu_sustained" | "ram_pressure" | "thermal" | "fan_load";
 export type AnomalySeverity = "warning" | "critical";
 
 export interface Anomaly {

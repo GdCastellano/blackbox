@@ -435,8 +435,12 @@ impl AnomalyEvaluator {
 
         let newest = self.fan_window.back().map(|p| p.ts).unwrap_or(sample.ts);
         let oldest = self.fan_window.front().map(|p| p.ts).unwrap_or(sample.ts);
-        // A full window (~1 Hz samples; tolerate up to 1.5 s of dropped ticks).
+        let active = self.active.contains_key(&RuleKind::FanLoad);
+        // Starting an episode needs a full window (~1 Hz samples; tolerate up
+        // to 1.5 s of dropped ticks). Once active, a transient missed tick must
+        // not close it: the hysteresis below decides when the load is over.
         let covered = newest - oldest >= window_ms.saturating_sub(1_500);
+        let window_ready = covered || active;
         let avg_cpu = if self.fan_window.is_empty() {
             0.0
         } else {
@@ -444,7 +448,6 @@ impl AnomalyEvaluator {
                 / self.fan_window.len() as f64
         };
 
-        let active = self.active.contains_key(&RuleKind::FanLoad);
         // Hysteresis once an episode exists: close only when the average drops
         // 20 % below the threshold, so oscillating around it does not flap.
         let trigger = if active {
@@ -452,7 +455,7 @@ impl AnomalyEvaluator {
         } else {
             settings.fan_load_cpu_pct
         };
-        let draft = if covered && avg_cpu >= trigger {
+        let draft = if window_ready && avg_cpu >= trigger {
             let top = dominant_process(&self.fan_window);
             let suffix = top
                 .as_ref()
@@ -1089,5 +1092,37 @@ mod tests {
         assert_eq!(stored.ended_at, closed_at);
         assert_eq!(stored.value, 54.0);
         assert_eq!(stored.top_process_name.as_deref(), Some("rustc.exe"));
+    }
+
+    #[test]
+    fn active_fan_load_episode_survives_a_dropped_tick() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default(); // 60 s window, 40 % threshold
+        let procs = vec![proc(7, "worker.exe", 55.0, 100.0, 0.0)];
+        let start = fx.ts;
+        let mut created = false;
+        for sec in 0..=69i64 {
+            if sec == 10 {
+                continue; // one dropped 1 Hz tick during an active episode
+            }
+            fx.ts = start + sec * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.cpu_pct = 55.0;
+            let s = fx.persist(s, &procs);
+            for change in eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap() {
+                if change.action == AnomalyAction::Created && change.anomaly.kind == "fan_load" {
+                    created = true;
+                }
+                assert!(
+                    !(change.action == AnomalyAction::Closed && change.anomaly.kind == "fan_load"),
+                    "active fan_load episode closed at sec {sec} with 55 % CPU (threshold 40 %)"
+                );
+            }
+        }
+        assert!(created);
+        let rows = fx.anomalies();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].ended_at.is_none());
     }
 }

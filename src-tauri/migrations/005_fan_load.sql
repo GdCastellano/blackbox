@@ -5,6 +5,9 @@
 -- dominant process. The anomalies table is rebuilt to extend the kind CHECK
 -- constraint; existing rows and indexes are preserved.
 
+DROP TABLE IF EXISTS temp._fan_seq;
+CREATE TEMP TABLE _fan_seq AS SELECT seq FROM sqlite_sequence WHERE name = 'anomalies';
+
 CREATE TABLE anomalies_new (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id       INTEGER NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
@@ -32,6 +35,18 @@ FROM anomalies;
 
 DROP TABLE anomalies;
 ALTER TABLE anomalies_new RENAME TO anomalies;
+
+-- Preserve the AUTOINCREMENT high-water mark even when retention deleted the
+-- rows above the surviving max id: ids must never be reused.
+INSERT INTO sqlite_sequence (name, seq)
+SELECT 'anomalies', seq FROM _fan_seq
+WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'anomalies');
+
+UPDATE sqlite_sequence
+SET seq = MAX(seq, COALESCE((SELECT seq FROM _fan_seq), seq))
+WHERE name = 'anomalies' AND EXISTS (SELECT 1 FROM _fan_seq);
+
+DROP TABLE _fan_seq;
 
 CREATE INDEX idx_anomalies_started ON anomalies (started_at);
 CREATE INDEX idx_anomalies_kind_started ON anomalies (kind, started_at);

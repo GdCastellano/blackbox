@@ -408,7 +408,7 @@ export function SettingsView({
                 unit="%"
                 value={draft.fanLoadCpuPct}
                 step={5}
-                min={1}
+                min={0.5}
                 max={100}
                 onChange={(value) => update({ fanLoadCpuPct: value })}
                 hint="Si el promedio de CPU supera este valor, se registra un episodio de ventilador con el proceso dominante."
