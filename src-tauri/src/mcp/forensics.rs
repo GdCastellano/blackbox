@@ -147,8 +147,13 @@ pub fn anomaly_detail(db_path: &Path, args: &Map<String, Value>) -> AppResult<Va
 
     let context: Value = serde_json::from_str(&context_json).unwrap_or(Value::Null);
     let suppression = crate::learning::suppression_for_anomaly(&conn, id)?;
-    let rule_key = crate::learning::normalize_process(top_process_name.as_deref());
-    let learned_rule = crate::learning::find_rule(&conn, &kind, &rule_key)?.map(|rule| {
+    let learned_rule = crate::learning::rule_for_anomaly(
+        &conn,
+        id,
+        &kind,
+        top_process_name.as_deref(),
+    )?
+    .map(|rule| {
         json!({
             "ruleId": rule.id,
             "verdict": rule.verdict,

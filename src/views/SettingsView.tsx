@@ -182,6 +182,7 @@ export function SettingsView({
       } catch {
         /* keep the previous alert status */
       }
+      refreshLearning();
       showToast("Ajustes guardados", "success");
     } catch (err) {
       const message = errorMessage(err);

@@ -59,11 +59,39 @@ fn validate_confidence(confidence: Option<f64>) -> AppResult<()> {
     Ok(())
 }
 
-fn clean_optional(value: Option<&str>, max_chars: usize) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(|text| text.chars().take(max_chars).collect())
+fn clean_optional(value: Option<&str>, max_chars: usize, field: &str) -> AppResult<Option<String>> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > max_chars {
+        return Err(AppError::InvalidInput(format!(
+            "{field} demasiado largo (máximo {max_chars} caracteres)"
+        )));
+    }
+    Ok(Some(text.to_string()))
+}
+
+/// Learned rule that silenced an anomaly (by suppression record) or, when the
+/// anomaly was never suppressed, the active rule for its current kind+process.
+pub fn rule_for_anomaly(
+    conn: &Connection,
+    anomaly_id: i64,
+    kind: &str,
+    process_name: Option<&str>,
+) -> AppResult<Option<LearnedRule>> {
+    let suppressed_rule_id: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT rule_id FROM alert_suppressions WHERE anomaly_id = ?1",
+            params![anomaly_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(Some(rule_id)) = suppressed_rule_id {
+        if let Some(rule) = get_rule_by_id(conn, rule_id)? {
+            return Ok(Some(rule));
+        }
+    }
+    find_rule(conn, kind, &normalize_process(process_name))
 }
 
 fn rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LearnedRule> {
@@ -232,15 +260,22 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
         input.source
     };
     let benign = is_benign(input.verdict);
-    let note = clean_optional(input.note, 500);
-    let exe_path = clean_optional(input.exe_path, 512);
-    let sha256 = clean_optional(input.sha256, 128);
+    let note = clean_optional(input.note, 500, "reason")?;
+    let exe_path = clean_optional(input.exe_path, 512, "exePath")?;
+    let sha256 = clean_optional(input.sha256, 128, "sha256")?;
     let existing = find_rule(conn, &kind, &process_name)?;
 
     if let Some(prev) = existing {
         let class_same = is_benign(&prev.verdict) == benign;
+        // Repeated feedback for the same anomaly must not count as a second
+        // corroboration; only a different anomaly corroborates the class.
+        let repeated_anomaly = prev.last_anomaly_id == Some(input.anomaly_id);
         let corroborations = if class_same {
-            prev.corroborations + 1
+            if repeated_anomaly {
+                prev.corroborations
+            } else {
+                prev.corroborations + 1
+            }
         } else {
             1
         };
@@ -258,6 +293,12 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
         } else {
             prev.enabled
         };
+        // A benign class the user already confirmed stays user-sourced: later
+        // benign Hermes feedback must not downgrade its immediate suppression.
+        let keep_user = benign
+            && class_same
+            && (prev.source == "user" || effective_source == "user");
+        let stored_source = if keep_user { "user" } else { "hermes" };
         let (max_value, max_score, auto_suppress, expires_at) = if benign {
             let prev_max_value = if class_same { prev.max_benign_value } else { None };
             let prev_max_score = if class_same { prev.max_benign_score } else { None };
@@ -269,17 +310,18 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
                 Some(old) if old.is_finite() => old.max(anomaly.score),
                 _ => anomaly.score,
             });
-            let ttl = if effective_source == "user" {
+            let ttl = if stored_source == "user" {
                 USER_TTL_MS
             } else {
                 HERMES_TTL_MS
             };
-            let auto = effective_source == "user"
+            let auto = stored_source == "user"
                 || (corroborations >= CORROBORATIONS_FOR_AUTO && signature_valid == Some(true));
             (max_value, max_score, auto, now + ttl)
         } else {
             (None, None, false, now + USER_TTL_MS)
         };
+        let stored_source = if benign { stored_source } else { effective_source };
         conn.execute(
             "UPDATE learned_alert_rules SET
                 updated_at = ?2, verdict = ?3, source = ?4, confidence = ?5, note = ?6,
@@ -291,7 +333,7 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
                 prev.id,
                 now,
                 input.verdict,
-                effective_source,
+                stored_source,
                 confidence,
                 note_value,
                 signature_valid.map(|value| if value { 1i64 } else { 0i64 }),
@@ -422,10 +464,26 @@ fn opt_f64_arg(args: &Map<String, Value>, key: &str) -> AppResult<Option<f64>> {
     }
 }
 
+const FEEDBACK_ARG_KEYS: [&str; 8] = [
+    "anomalyId",
+    "verdict",
+    "reason",
+    "confidence",
+    "signatureValid",
+    "exePath",
+    "sha256",
+    "userConfirmed",
+];
+
 /// MCP tool gateway: validates args, writes the learning rule with the shared
 /// writer connection and returns a compact summary. Only the learning tables
 /// are written; telemetry and OS state are never touched.
 pub fn record_feedback_tool(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
+    if let Some(unknown) = args.keys().find(|key| !FEEDBACK_ARG_KEYS.contains(&key.as_str())) {
+        return Err(AppError::InvalidInput(format!(
+            "argumento desconocido: {unknown}"
+        )));
+    }
     let anomaly_id = args
         .get("anomalyId")
         .and_then(Value::as_u64)
@@ -825,5 +883,93 @@ mod tests {
         assert_eq!(suppressions.len(), 1);
         assert_eq!(suppressions[0].rule_id, None, "FK sets rule_id NULL on delete");
         let _ = a1;
+    }
+
+    #[test]
+    fn user_confirmed_rule_not_downgraded_by_benign_hermes_feedback() {
+        let conn = test_connection();
+        let a1 = seed_anomaly(&conn, "ssd_latency", "warning", Some("Demo.exe"), 120.0, 1.2);
+        let a2 = seed_anomaly(&conn, "ssd_latency", "warning", Some("demo.exe"), 125.0, 1.25);
+        let rule = record_feedback_user(&conn, a1, "benign", None, 1_000).unwrap();
+        assert!(rule.auto_suppress);
+        assert_eq!(rule.source, "user");
+
+        // A later benign Hermes verdict on another anomaly (unsigned) must not
+        // downgrade the user's immediate suppression.
+        let mut hermes = feedback(a2, "benign", "hermes");
+        hermes.signature_valid = Some(false);
+        let rule = record_feedback(&conn, hermes, 2_000).unwrap();
+        assert_eq!(rule.source, "user", "user confirmation is not downgraded");
+        assert!(rule.auto_suppress, "auto-suppression stays on");
+        assert_eq!(rule.corroborations, 2);
+        assert_eq!(rule.expires_at, Some(2_000 + USER_TTL_MS));
+
+        let anomaly = Anomaly {
+            id: 900,
+            kind: "ssd_latency".into(),
+            severity: "warning".into(),
+            value: 130.0,
+            score: 1.3,
+            top_process_name: Some("Demo.exe".into()),
+            ..Anomaly::default()
+        };
+        assert!(matches!(
+            evaluate_learned_rule(&conn, &anomaly, 3_000).unwrap(),
+            LearnedDecision::Suppress { .. }
+        ));
+    }
+
+    #[test]
+    fn record_feedback_rejects_unknown_args_and_counts_anomaly_corroborations_once() {
+        let sqlite_path = std::env::temp_dir().join(format!(
+            "blackbox-learning-corr-test-{}-{}.db",
+            std::process::id(),
+            now_ms()
+        ));
+        let db = Db::open(&sqlite_path).unwrap();
+        {
+            let c = db.lock().unwrap();
+            crate::storage::repository::create_session(&c, 1_000, "0.1.0", 8, 16.0, Some(1)).unwrap();
+            for (id, value) in [(1i64, 120.0f64), (2, 125.0)] {
+                c.execute(
+                    "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+                     VALUES (?1, 1, 'cpu_sustained', 'warning', 1000, 1000, ?2, 100.0, '%', 1.2, 'prueba', 'demo.exe', '{}')",
+                    rusqlite::params![id, value],
+                )
+                .unwrap();
+            }
+        }
+        let mut args = Map::new();
+        args.insert("anomalyId".into(), json!(1));
+        args.insert("verdict".into(), json!("benign"));
+        args.insert("signatureValid".into(), json!(true));
+        let first = record_feedback_tool(&db, &args).unwrap();
+        assert_eq!(first["corroborations"], 1);
+        assert_eq!(first["autoSuppress"], false);
+        let repeat = record_feedback_tool(&db, &args).unwrap();
+        assert_eq!(repeat["corroborations"], 1, "same anomaly cannot corroborate twice");
+        assert_eq!(repeat["autoSuppress"], false);
+
+        let mut second = args.clone();
+        second.insert("anomalyId".into(), json!(2));
+        let second_out = record_feedback_tool(&db, &second).unwrap();
+        assert_eq!(second_out["corroborations"], 2);
+        assert_eq!(second_out["autoSuppress"], true);
+
+        let mut unknown = args.clone();
+        unknown.insert("source".into(), json!("user"));
+        let err = record_feedback_tool(&db, &unknown).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref message) if message.contains("desconocido")),
+            "unexpected error: {err:?}"
+        );
+        let mut too_long = args.clone();
+        too_long.insert("reason".into(), json!("x".repeat(501)));
+        assert!(matches!(
+            record_feedback_tool(&db, &too_long).unwrap_err(),
+            AppError::InvalidInput(_)
+        ));
+        drop(db);
+        let _ = std::fs::remove_file(&sqlite_path);
     }
 }
