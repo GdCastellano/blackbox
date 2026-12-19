@@ -293,11 +293,11 @@ pub fn record_feedback(conn: &Connection, input: Feedback<'_>, now: i64) -> AppR
         } else {
             prev.enabled
         };
-        // A benign class the user already confirmed stays user-sourced: later
-        // benign Hermes feedback must not downgrade its immediate suppression.
+        // A benign class the user just confirmed, or one already confirmed by
+        // the user, stays user-sourced: benign Hermes feedback must not
+        // downgrade its immediate suppression.
         let keep_user = benign
-            && class_same
-            && (prev.source == "user" || effective_source == "user");
+            && (effective_source == "user" || (class_same && prev.source == "user"));
         let stored_source = if keep_user { "user" } else { "hermes" };
         let (max_value, max_score, auto_suppress, expires_at) = if benign {
             let prev_max_value = if class_same { prev.max_benign_value } else { None };
@@ -911,6 +911,37 @@ mod tests {
             value: 130.0,
             score: 1.3,
             top_process_name: Some("Demo.exe".into()),
+            ..Anomaly::default()
+        };
+        assert!(matches!(
+            evaluate_learned_rule(&conn, &anomaly, 3_000).unwrap(),
+            LearnedDecision::Suppress { .. }
+        ));
+    }
+
+    #[test]
+    fn user_benign_verdict_after_nonbenign_rule_is_user_auto() {
+        let conn = test_connection();
+        let a1 = seed_anomaly(&conn, "cpu_sustained", "warning", Some("tool.exe"), 95.0, 1.05);
+        let a2 = seed_anomaly(&conn, "cpu_sustained", "warning", Some("tool.exe"), 96.0, 1.06);
+        let rule = record_feedback(&conn, feedback(a1, "suspicious", "hermes"), 1_000).unwrap();
+        assert_eq!(rule.verdict, "suspicious");
+        assert!(!rule.auto_suppress);
+
+        let rule = record_feedback_user(&conn, a2, "benign", Some("es normal"), 2_000).unwrap();
+        assert_eq!(rule.verdict, "benign");
+        assert_eq!(rule.source, "user", "user benign verdict must be user-sourced");
+        assert!(rule.auto_suppress);
+        assert_eq!(rule.corroborations, 1);
+        assert_eq!(rule.expires_at, Some(2_000 + USER_TTL_MS));
+
+        let anomaly = Anomaly {
+            id: 901,
+            kind: "cpu_sustained".into(),
+            severity: "warning".into(),
+            value: 97.0,
+            score: 1.08,
+            top_process_name: Some("tool.exe".into()),
             ..Anomaly::default()
         };
         assert!(matches!(
