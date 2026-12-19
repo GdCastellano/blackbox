@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
@@ -18,6 +18,8 @@ const SCHEMA_V4: &str = include_str!("../../migrations/004_rule_corroborations.s
 const SCHEMA_V5: &str = include_str!("../../migrations/005_fan_load.sql");
 /// v6: extra LHM sensor samples + hourly rollups.
 const SCHEMA_V6: &str = include_str!("../../migrations/006_sensor_audit.sql");
+/// v7: cpu_throttle anomaly kind + settings.
+const SCHEMA_V7: &str = include_str!("../../migrations/007_cpu_throttle.sql");
 
 /// Applies pending migrations inside a transaction. The SQL files themselves
 /// set `PRAGMA user_version`.
@@ -56,6 +58,11 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
     if version < 6 {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V6)?;
+        tx.commit()?;
+    }
+    if version < 7 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V7)?;
         tx.commit()?;
     }
     Ok(())
@@ -215,6 +222,79 @@ mod tests {
             vec![(1, 1, 0), (2, 7, 1)],
             "non-user non-auto rules restart at tracked rows; user rules keep count"
         );
+    }
+
+    #[test]
+    fn v6_database_upgrades_to_v7_extending_anomaly_kinds_and_settings() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(SCHEMA_V2).unwrap();
+        conn.execute_batch(SCHEMA_V3).unwrap();
+        conn.execute_batch(SCHEMA_V4).unwrap();
+        conn.execute_batch(SCHEMA_V5).unwrap();
+        conn.execute_batch(SCHEMA_V6).unwrap();
+        let before: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, 6);
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1000, 1000, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+             VALUES (9, 1, 'fan_load', 'warning', 1000, 1000, 50.0, 40.0, '%', 1.25, 'carga', 'python.exe', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM anomalies WHERE id = 9", []).unwrap();
+        apply(&mut conn).unwrap();
+        let after: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, SCHEMA_VERSION);
+        conn.execute(
+            "INSERT INTO anomalies (session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+             VALUES (1, 'cpu_throttle', 'warning', 2000, 2000, 1200.0, 1600.0, 'MHz', 0.75, 'CPU limitada', 'rustc.exe', '{}')",
+            [],
+        )
+        .unwrap();
+        let new_id: i64 = conn
+            .query_row("SELECT MAX(id) FROM anomalies", [], |row| row.get(0))
+            .unwrap();
+        assert!(new_id > 9, "AUTOINCREMENT continues past deleted ids, got {new_id}");
+        let settings: Vec<(String, String)> = conn
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'anomaly.cpu_throttle.%' ORDER BY key")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            settings,
+            vec![
+                ("anomaly.cpu_throttle.load_pct".to_string(), "50".to_string()),
+                ("anomaly.cpu_throttle.max_mhz".to_string(), "1600".to_string()),
+                ("anomaly.cpu_throttle.seconds".to_string(), "5".to_string()),
+            ]
+        );
+        for index in [
+            "idx_anomalies_started",
+            "idx_anomalies_kind_started",
+            "idx_anomalies_top_process",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
     }
 
     #[test]

@@ -15,6 +15,8 @@
 //!   * Fan load     : average CPU over the last 60 s >= 40 % (sustained
 //!                    load; proxy for a high fan when the laptop exposes no
 //!                    RPM sensor), attributed to the dominant process
+//!   * CPU throttle : LHM clock <= 1600 MHz while CPU >= 50 % for >= 5 s
+//!                    (frequency capped under load; record-only)
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
@@ -33,6 +35,7 @@ enum RuleKind {
     RamPressure,
     Thermal,
     FanLoad,
+    CpuThrottle,
 }
 
 impl RuleKind {
@@ -43,6 +46,7 @@ impl RuleKind {
             RuleKind::RamPressure => "ram_pressure",
             RuleKind::Thermal => "thermal",
             RuleKind::FanLoad => "fan_load",
+            RuleKind::CpuThrottle => "cpu_throttle",
         }
     }
 }
@@ -83,11 +87,24 @@ struct FanWindowPoint {
     processes: Vec<(u32, String, f64)>,
 }
 
+#[derive(Debug, Clone)]
+struct ThrottleRun {
+    start_ts: i64,
+    last_ts: i64,
+    min_clock: f64,
+    min_ts: i64,
+    peak_load: f64,
+    temp_at_min: Option<f64>,
+    episode: Option<Anomaly>,
+}
+
 #[derive(Debug, Default)]
 pub struct AnomalyEvaluator {
     active: HashMap<RuleKind, ActiveEpisode>,
     cpu_run: Option<CpuRun>,
     fan_window: VecDeque<FanWindowPoint>,
+    cpu_clock_mhz: Option<f64>,
+    throttle_run: Option<ThrottleRun>,
 }
 
 fn score(value: f64, threshold: f64) -> f64 {
@@ -182,6 +199,16 @@ impl AnomalyEvaluator {
         Self::default()
     }
 
+    /// Keeps the latest LibreHardwareMonitor CPU core clock for the throttle
+    /// rule. Called by the collector on every tick (extras refresh every 5 s).
+    pub fn observe_sensor_extras(&mut self, extras: &[ExtraSensor]) {
+        self.cpu_clock_mhz = extras
+            .iter()
+            .find(|sensor| sensor.key == "cpu_core_clock_mhz")
+            .map(|sensor| sensor.value)
+            .filter(|value| value.is_finite() && *value > 0.0);
+    }
+
     /// Evaluates all rules for one persisted sample and returns the episode
     /// changes to surface in the UI feed.
     pub fn evaluate(
@@ -197,6 +224,7 @@ impl AnomalyEvaluator {
         self.eval_ram(conn, sample, processes, settings, &mut changes)?;
         self.eval_thermal(conn, sample, processes, settings, &mut changes)?;
         self.eval_fan_load(conn, sample, processes, settings, &mut changes)?;
+        self.eval_throttle(conn, sample, processes, settings, &mut changes)?;
         Ok(changes)
     }
 
@@ -482,6 +510,121 @@ impl AnomalyEvaluator {
             None
         };
         self.apply_hit_rule(conn, RuleKind::FanLoad, draft, sample, changes)
+    }
+
+    // -- CPU throttling ------------------------------------------------------
+
+    /// Detects frequency capped under load using the LHM clock: CPU load at or
+    /// above the configured threshold while the core clock is at or below the
+    /// configured MHz for at least the configured seconds. Record-only.
+    fn eval_throttle(
+        &mut self,
+        conn: &Connection,
+        sample: &Sample,
+        processes: &[ProcessUsage],
+        settings: &Settings,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        let clock = self.cpu_clock_mhz;
+        let throttled = sample.cpu_pct >= settings.cpu_throttle_load_pct
+            && clock
+                .map(|mhz| mhz <= settings.cpu_throttle_max_mhz)
+                .unwrap_or(false);
+
+        if !throttled {
+            if let Some(run) = self.throttle_run.take() {
+                if let Some(mut anomaly) = run.episode {
+                    repository::close_anomaly(conn, anomaly.id, run.last_ts)?;
+                    anomaly.ended_at = Some(run.last_ts);
+                    changes.push(AnomalyChange {
+                        action: AnomalyAction::Closed,
+                        anomaly,
+                    });
+                }
+            }
+            return Ok(());
+        }
+
+        let clock = clock.unwrap_or(settings.cpu_throttle_max_mhz);
+        let mut new_min = false;
+        match self.throttle_run.as_mut() {
+            None => {
+                self.throttle_run = Some(ThrottleRun {
+                    start_ts: sample.ts,
+                    last_ts: sample.ts,
+                    min_clock: clock,
+                    min_ts: sample.ts,
+                    peak_load: sample.cpu_pct,
+                    temp_at_min: sample.cpu_temp_c,
+                    episode: None,
+                });
+                new_min = true;
+            }
+            Some(run) => {
+                run.last_ts = sample.ts;
+                if clock < run.min_clock {
+                    run.min_clock = clock;
+                    run.min_ts = sample.ts;
+                    run.peak_load = sample.cpu_pct;
+                    run.temp_at_min = sample.cpu_temp_c;
+                    new_min = true;
+                }
+            }
+        }
+
+        let run = self.throttle_run.as_ref().expect("throttle run exists");
+        let elapsed_ms = sample.ts - run.start_ts;
+        let needed_ms = (settings.cpu_throttle_seconds as i64) * 1_000;
+        let top = top_by_cpu(processes);
+        let suffix = top
+            .map(|p| format!(" — Proceso top: {}", p.name))
+            .unwrap_or_default();
+        let temp_suffix = run
+            .temp_at_min
+            .map(|temp| format!(" · {:.0} °C", temp))
+            .unwrap_or_default();
+        let draft = RuleDraft {
+            value: (run.min_clock * 10.0).round() / 10.0,
+            threshold: settings.cpu_throttle_max_mhz,
+            unit: "MHz",
+            critical: false,
+            message: format!(
+                "CPU limitada: {:.0} MHz con carga {:.0}% durante {:.0} s{}{}",
+                run.min_clock,
+                run.peak_load,
+                elapsed_ms as f64 / 1000.0,
+                temp_suffix,
+                suffix
+            ),
+            top: top.map(|p| (p.pid, p.name.clone())),
+            context: snapshot_context(sample, processes, top),
+            peak_at: run.min_ts,
+        };
+
+        if run.episode.is_none() {
+            if elapsed_ms >= needed_ms {
+                let started_at = run.start_ts;
+                let anomaly =
+                    self.insert_episode(conn, RuleKind::CpuThrottle, started_at, &draft, sample)?;
+                if let Some(capacity) = self.throttle_run.as_mut() {
+                    capacity.episode = Some(anomaly.clone());
+                }
+                changes.push(AnomalyChange {
+                    action: AnomalyAction::Created,
+                    anomaly,
+                });
+            }
+        } else if new_min {
+            let capacity = self.throttle_run.as_mut().expect("throttle run exists");
+            let anomaly = capacity.episode.as_mut().expect("throttle episode exists");
+            apply_draft_to_peak(anomaly, &draft, sample);
+            repository::update_anomaly_peak(conn, anomaly)?;
+            changes.push(AnomalyChange {
+                action: AnomalyAction::Updated,
+                anomaly: anomaly.clone(),
+            });
+        }
+        Ok(())
     }
 
     // -- Shared episode lifecycle (SSD, RAM, thermal) -----------------------
@@ -1124,5 +1267,109 @@ mod tests {
         let rows = fx.anomalies();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].ended_at.is_none());
+    }
+
+    #[test]
+    fn cpu_throttle_episode_requires_load_and_low_clock_for_sustained_seconds() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default(); // throttle: load >= 50 %, <= 1600 MHz, 5 s
+        let procs = vec![proc(7, "rustc.exe", 80.0, 500.0, 0.0)];
+        let clock = |mhz: f64| {
+            vec![ExtraSensor {
+                key: "cpu_core_clock_mhz".into(),
+                name: "CPU Core #1 Clock".into(),
+                sensor_type: "Clock".into(),
+                unit: "MHz".into(),
+                value: mhz,
+            }]
+        };
+        let start = fx.ts;
+
+        // Low load with low clock: no throttle.
+        eval.observe_sensor_extras(&clock(1200.0));
+        let mut s = base_sample(start);
+        s.cpu_pct = 20.0;
+        let s = fx.persist(s, &procs);
+        assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+
+        // High load with normal clock: no throttle.
+        fx.ts = start + 1_000;
+        eval.observe_sensor_extras(&clock(3000.0));
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 80.0;
+        let s = fx.persist(s, &procs);
+        assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+
+        // High load + low clock for 5 s: Created on the 6th sample.
+        eval.observe_sensor_extras(&clock(1500.0));
+        let throttled_start = start + 2_000;
+        let mut created_id = None;
+        for i in 0..6i64 {
+            fx.ts = throttled_start + i * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.cpu_pct = 80.0;
+            s.cpu_temp_c = Some(87.0);
+            let s = fx.persist(s, &procs);
+            let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+            if i < 5 {
+                assert!(
+                    changes
+                        .iter()
+                        .all(|c| c.anomaly.kind != "cpu_throttle" || c.action != AnomalyAction::Created),
+                    "must wait 5 s (tick {i})"
+                );
+            } else {
+                let change = changes
+                    .iter()
+                    .find(|c| c.anomaly.kind == "cpu_throttle")
+                    .expect("throttle episode created");
+                assert_eq!(change.action, AnomalyAction::Created);
+                let a = &change.anomaly;
+                assert_eq!(a.unit, "MHz");
+                assert_eq!(a.value, 1500.0);
+                assert_eq!(a.threshold, 1600.0);
+                assert_eq!(a.severity, "warning");
+                assert_eq!(a.started_at, throttled_start);
+                assert_eq!(a.top_process_name.as_deref(), Some("rustc.exe"));
+                assert!(a.message.contains("CPU limitada"));
+                assert!(a.message.contains("1500 MHz"));
+                assert!(a.message.contains("87 °C"));
+                created_id = Some(a.id);
+            }
+        }
+        let created_id = created_id.expect("created");
+        assert_eq!(fx.anomalies().len(), 1);
+
+        // Lower clock while still throttled -> Updated peak on the same row.
+        fx.ts = throttled_start + 6_000;
+        eval.observe_sensor_extras(&clock(1100.0));
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 80.0;
+        s.cpu_temp_c = Some(89.0);
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        let change = changes
+            .iter()
+            .find(|c| c.anomaly.kind == "cpu_throttle")
+            .expect("throttle updated");
+        assert_eq!(change.action, AnomalyAction::Updated);
+        assert_eq!(change.anomaly.id, created_id);
+        assert_eq!(change.anomaly.value, 1100.0);
+        assert_eq!(change.anomaly.peak_at, fx.ts);
+
+        // Load clears -> Closed with ended_at of the last throttled tick.
+        fx.ts = throttled_start + 7_000;
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 20.0;
+        let s = fx.persist(s, &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        let change = changes
+            .iter()
+            .find(|c| c.anomaly.kind == "cpu_throttle")
+            .expect("throttle closed");
+        assert_eq!(change.action, AnomalyAction::Closed);
+        assert_eq!(change.anomaly.ended_at, Some(throttled_start + 6_000));
+        assert_eq!(fx.anomalies().len(), 1);
     }
 }

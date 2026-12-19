@@ -82,7 +82,13 @@ export interface AnomalyContext {
   topProcesses?: ContextProcess[];
 }
 
-export type AnomalyKind = "ssd_latency" | "cpu_sustained" | "ram_pressure" | "thermal" | "fan_load";
+export type AnomalyKind =
+  | "ssd_latency"
+  | "cpu_sustained"
+  | "ram_pressure"
+  | "thermal"
+  | "fan_load"
+  | "cpu_throttle";
 export type AnomalySeverity = "warning" | "critical";
 
 export interface Anomaly {
@@ -216,6 +222,9 @@ export interface Settings {
   thermalCriticalC: number;
   fanLoadCpuPct: number;
   fanLoadWindowSeconds: number;
+  cpuThrottleLoadPct: number;
+  cpuThrottleMaxMhz: number;
+  cpuThrottleSeconds: number;
   retentionTelemetryHours: number;
   retentionAnomaliesDays: number;
   retentionIncidentsDays: number;
@@ -230,6 +239,78 @@ export interface Settings {
   hermesAlertsMinSeverity: "warning" | "critical";
   hermesAlertsCooldownSeconds: number;
   hermesAlertsMaxPerHour: number;
+}
+
+export interface StatBlock {
+  min?: number;
+  avg?: number;
+  max?: number;
+  count?: number;
+  latest?: number;
+}
+
+export interface HealthEpisode {
+  id: number;
+  startedAt: number;
+  startedLocal: string;
+  peakAt?: number;
+  endedAt: number | null;
+  endedLocal?: string | null;
+  durationSeconds: number;
+  minClockMhz?: number;
+  thresholdMhz?: number;
+  avgCpuPct?: number;
+  thresholdPct?: number;
+  topProcess: string | null;
+  message?: string;
+}
+
+export interface HourlyTrendPoint {
+  hour: string;
+  hourStart: number;
+  min: number;
+  avg: number;
+  max: number;
+  n: number;
+}
+
+export interface BatteryThermalReport {
+  windowHours: number;
+  sinceLocal: string;
+  generatedAt: number;
+  generatedLocal: string;
+  battery: {
+    chargePct?: number;
+    degradationPct?: number;
+    healthPct?: number;
+    remainingMwh?: number;
+    fullyChargedMwh?: number;
+    designedMwh?: number;
+    powerW?: number;
+    voltageV?: number;
+    degradationUpdatedLocal?: string;
+    window?: {
+      chargeMinPct?: number;
+      chargeMaxPct?: number;
+      degradationMinPct?: number;
+      degradationMaxPct?: number;
+    };
+  };
+  thermal: {
+    cpuPackageTempC?: StatBlock;
+    cpuPackagePowerW?: StatBlock;
+    cpuPlatformPowerW?: StatBlock;
+    cpuCoreClockMhz?: StatBlock;
+    gpuLoadPct?: StatBlock;
+    gpuPowerW?: StatBlock;
+    cpuTempSamplesC?: StatBlock;
+    hotSamples?: number;
+    thermalLimitC?: number;
+  };
+  throttle: { count: number; totalSeconds: number; episodes: HealthEpisode[] };
+  fanLoad: { count: number; totalSeconds: number; recent: HealthEpisode[] };
+  trend: Record<string, HourlyTrendPoint[]>;
+  trendNote?: string;
 }
 
 export interface SensorSnapshot {

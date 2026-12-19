@@ -143,6 +143,7 @@ fn persist_tick(
     tick.sample.id = sample_id;
     let after_persist = Instant::now();
 
+    evaluator.observe_sensor_extras(&tick.extras);
     let anomaly_changes = evaluator.evaluate(&conn, &tick.sample, &tick.top_processes, settings)?;
     let eval_ms = after_persist.elapsed().as_millis();
 

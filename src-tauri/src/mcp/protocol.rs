@@ -30,8 +30,9 @@ pub const TOOL_INSPECT_PROCESS: &str = "inspect_process";
 pub const TOOL_PROCESS_ACTIVITY: &str = "get_process_activity";
 pub const TOOL_RECORD_FEEDBACK: &str = "record_alert_feedback";
 pub const TOOL_SENSORS: &str = "get_sensor_history";
+pub const TOOL_BATTERY_THERMAL: &str = "get_battery_thermal_report";
 
-pub const TOOL_NAMES: [&str; 9] = [
+pub const TOOL_NAMES: [&str; 10] = [
     TOOL_TODAY,
     TOOL_POSTMORTEM,
     TOOL_HEALTH,
@@ -41,6 +42,7 @@ pub const TOOL_NAMES: [&str; 9] = [
     TOOL_PROCESS_ACTIVITY,
     TOOL_RECORD_FEEDBACK,
     TOOL_SENSORS,
+    TOOL_BATTERY_THERMAL,
 ];
 
 fn read_only_annotations(title: &str) -> Value {
@@ -72,7 +74,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": TOOL_TODAY,
-            "description": "Resumen de las micro-anomalías registradas hoy (hora local): total, conteo por tipo (latencia SSD, CPU sostenida, presión de RAM, térmica y ventilador/carga sostenida), el pico más grave con su hora y procesos involucrados, más la lista de anomalías recientes. Solo lectura.",
+            "description": "Resumen de las micro-anomalías registradas hoy (hora local): total, conteo por tipo (latencia SSD, CPU sostenida, presión de RAM, térmica, ventilador/carga sostenida y CPU limitada/throttling), el pico más grave con su hora y procesos involucrados, más la lista de anomalías recientes. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -269,6 +271,24 @@ pub fn tool_definitions() -> Value {
                 "additionalProperties": false
             },
             "annotations": read_only_annotations("Historial de sensores")
+        },
+        {
+            "name": TOOL_BATTERY_THERMAL,
+            "description": "Informe de salud de batería y térmica para auditar la laptop: salud/capacidad y degradación de batería (Wh/mWh, carga %, ventana), temperaturas y potencias de CPU (mín/avg/máx en la ventana, muestras calientes), carga/potencia GPU y clock, episodios de CPU limitada (throttling: MHz mínimos con carga) y de carga sostenida (fan_load), más serie horaria de temperatura/potencia/degradación (hasta 72 puntos por serie). Solo lectura.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "hours": {
+                        "type": "number",
+                        "minimum": 1,
+                        "maximum": 720,
+                        "default": 24,
+                        "description": "Ventana en horas (1-720, por defecto 24)."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": read_only_annotations("Salud de batería y térmica")
         }
     ])
 }
@@ -288,7 +308,7 @@ pub fn initialize_result(requested_protocol: Option<&str>) -> Value {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
         },
-        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia), get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado y get_sensor_history para sensores extra (potencia/temperatura CPU, GPU, batería, SSD) y sus tendencias horarias. Después de investigar una anomalía, registrá tu veredicto con record_alert_feedback (única herramienta de escritura: solo actualiza la tabla local de aprendizaje)."
+        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia), get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado, get_sensor_history para sensores extra (potencia/temperatura CPU, GPU, batería, SSD) y sus tendencias horarias y get_battery_thermal_report para el informe de salud de batería, térmica y episodios de throttling. Después de investigar una anomalía, registrá tu veredicto con record_alert_feedback (única herramienta de escritura: solo actualiza la tabla local de aprendizaje)."
     })
 }
 
@@ -309,10 +329,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_definitions_expose_read_only_tools_feedback_writer_and_sensor_history() {
+    fn tool_definitions_expose_read_only_tools_feedback_writer_and_reports() {
         let tools = tool_definitions();
         let list = tools.as_array().expect("array");
-        assert_eq!(list.len(), 9);
+        assert_eq!(list.len(), 10);
         let names: Vec<&str> = list.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names, TOOL_NAMES);
         assert!(names.contains(&"get_anomaly_detail"));
@@ -339,6 +359,11 @@ mod tests {
         assert_eq!(sensors["inputSchema"]["properties"]["hours"]["default"], 24);
         assert_eq!(sensors["inputSchema"]["properties"]["hours"]["maximum"], 720);
         assert_eq!(sensors["inputSchema"]["properties"]["hourly"]["default"], false);
+        let report = &list[9];
+        assert_eq!(report["name"], "get_battery_thermal_report");
+        assert_eq!(report["annotations"]["readOnlyHint"], true);
+        assert_eq!(report["inputSchema"]["properties"]["hours"]["default"], 24);
+        assert_eq!(report["inputSchema"]["properties"]["hours"]["maximum"], 720);
         // limits documented in the schemas
         assert_eq!(list[0]["inputSchema"]["properties"]["limit"]["maximum"], 100);
         assert_eq!(list[3]["inputSchema"]["properties"]["hours"]["default"], 24);

@@ -8,6 +8,7 @@ import type {
   Anomaly,
   AnomalyChange,
   AnomalyFilter,
+  BatteryThermalReport,
   Incident,
   IncidentDetail,
   LearnedRule,
@@ -49,6 +50,8 @@ export const api = {
   listSuppressions: (limit?: number) =>
     invoke<AlertSuppression[]>("list_suppressions", { limit: limit ?? null }),
   sensorSnapshot: () => invoke<SensorSnapshot>("get_sensor_snapshot"),
+  batteryThermalReport: (hours?: number) =>
+    invoke<BatteryThermalReport>("get_battery_thermal_report", { hours: hours ?? null }),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */

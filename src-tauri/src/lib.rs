@@ -8,6 +8,7 @@ pub mod learning;
 pub mod mcp;
 pub mod models;
 pub mod postmortem;
+pub mod reports;
 pub mod shutdown;
 pub mod state;
 pub mod storage;
@@ -392,6 +393,7 @@ pub fn run() {
             commands::delete_learned_rule,
             commands::list_suppressions,
             commands::get_sensor_snapshot,
+            commands::get_battery_thermal_report,
         ]);
 
     let app = builder

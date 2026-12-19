@@ -250,9 +250,10 @@ pub fn enqueue_anomaly_alerts(
             continue;
         }
         let anomaly = &change.anomaly;
-        // Fan-load episodes are informational (sustained CPU as a fan proxy):
-        // they are recorded in the feed but never wake Hermes over webhook.
-        if anomaly.kind == "fan_load" {
+        // Fan-load and CPU-throttle episodes are informational (sustained CPU
+        // or capped clock as a fan/performance proxy): recorded in the feed
+        // but never wake Hermes over webhook.
+        if anomaly.kind == "fan_load" || anomaly.kind == "cpu_throttle" {
             continue;
         }
         if severity_rank(&anomaly.severity) < min_rank {
@@ -964,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn fan_load_episodes_are_recorded_but_never_alerted_over_webhook() {
+    fn fan_load_and_throttle_episodes_are_recorded_but_never_alerted_over_webhook() {
         let conn = test_connection();
         let settings = test_settings();
         let mut change = anomaly_change(
@@ -978,10 +979,21 @@ mod tests {
         change.anomaly.threshold = 40.0;
         change.anomaly.unit = "%".to_string();
         change.anomaly.score = 1.8;
+        let mut throttle = anomaly_change(
+            AnomalyAction::Created,
+            302,
+            "cpu_throttle",
+            "warning",
+            Some("rustc.exe"),
+        );
+        throttle.anomaly.value = 1100.0;
+        throttle.anomaly.threshold = 1600.0;
+        throttle.anomaly.unit = "MHz".to_string();
+        throttle.anomaly.score = 0.6875;
         assert_eq!(
-            enqueue_anomaly_alerts(&conn, &settings, &[change], 10_000).unwrap(),
+            enqueue_anomaly_alerts(&conn, &settings, &[change, throttle], 10_000).unwrap(),
             0,
-            "fan_load stays out of the Hermes alert outbox"
+            "fan_load and cpu_throttle stay out of the Hermes alert outbox"
         );
         let outbox: i64 = conn
             .query_row("SELECT COUNT(*) FROM alert_outbox", [], |r| r.get(0))

@@ -4,6 +4,7 @@ import { CircleAlert, LoaderCircle } from "lucide-react";
 
 import { Sidebar, type ViewId } from "./components/layout/Sidebar";
 import { AnomaliesView } from "./views/AnomaliesView";
+import { HealthView } from "./views/HealthView";
 import { LiveMonitorView } from "./views/LiveMonitorView";
 import { PostMortemView } from "./views/PostMortemView";
 import { SettingsView } from "./views/SettingsView";
@@ -172,6 +173,7 @@ export default function App() {
           ) : null}
           {view === "postmortem" ? <PostMortemView /> : null}
           {view === "anomalies" ? <AnomaliesView settings={settings} /> : null}
+          {view === "health" ? <HealthView /> : null}
           {view === "settings" ? (
             <SettingsView settings={settings} runtime={runtime} onSaved={setSettings} />
           ) : null}

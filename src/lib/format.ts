@@ -84,6 +84,7 @@ export const ANOMALY_KIND_LABELS: Record<string, string> = {
   ram_pressure: "Presión de RAM",
   thermal: "Térmica",
   fan_load: "Ventilador",
+  cpu_throttle: "CPU limitada",
 };
 
 export function kindLabel(kind: string): string {

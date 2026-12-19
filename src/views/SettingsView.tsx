@@ -425,6 +425,41 @@ export function SettingsView({
               />
             </div>
           </div>
+          <div className="mt-4 border-t border-line-soft pt-3.5">
+            <div className="label mb-2">CPU limitada (throttling)</div>
+            <div className="grid grid-cols-4 items-start gap-x-6 gap-y-3">
+              <NumberField
+                label="Carga mínima"
+                unit="%"
+                value={draft.cpuThrottleLoadPct}
+                step={5}
+                min={1}
+                max={100}
+                onChange={(value) => update({ cpuThrottleLoadPct: value })}
+                hint="Carga de CPU a partir de la cual se evalúa la frecuencia (con el clock de LHM)."
+              />
+              <NumberField
+                label="Frecuencia máxima"
+                unit="MHz"
+                value={draft.cpuThrottleMaxMhz}
+                step={100}
+                min={200}
+                max={6000}
+                onChange={(value) => update({ cpuThrottleMaxMhz: value })}
+                hint="Si el clock baja de este valor con carga alta, se registra un episodio de CPU limitada."
+              />
+              <NumberField
+                label="Duración"
+                unit="s"
+                value={draft.cpuThrottleSeconds}
+                step={1}
+                min={1}
+                max={600}
+                onChange={(value) => update({ cpuThrottleSeconds: Math.round(value) })}
+                hint="Segundos consecutivos antes de registrar el episodio."
+              />
+            </div>
+          </div>
         </SettingsSection>
 
         <SettingsSection

@@ -276,6 +276,12 @@ fn classify_extra(
         ("Level", _, _, true, _, "Degradation Level") => {
             Some(("battery_degradation_pct", "Battery Degradation", "%"))
         }
+        ("Energy", _, _, true, _, "Designed Capacity") => {
+            Some(("battery_designed_mwh", "Battery Design Capacity", "mWh"))
+        }
+        ("Energy", _, _, true, _, "Fully-Charged Capacity") => {
+            Some(("battery_fully_charged_mwh", "Battery Full Capacity", "mWh"))
+        }
         ("Energy", _, _, true, _, "Remaining Capacity") => {
             Some(("battery_remaining_mwh", "Battery Remaining", "mWh"))
         }
@@ -432,6 +438,8 @@ mod tests {
             row_with_id("GPU Power", "Power", "/gpu-intel-integrated/abc/power/0", Variant::R4(0.085)),
             row_with_id("Charge Level", "Level", "/battery/DELL-PG8YJ21%00_1/level/0", Variant::R4(100.0)),
             row_with_id("Degradation Level", "Level", "/battery/DELL-PG8YJ21%00_1/level/1", Variant::R4(36.64)),
+            row_with_id("Designed Capacity", "Energy", "/battery/DELL-PG8YJ21%00_1/energy/0", Variant::R4(40466.0)),
+            row_with_id("Fully-Charged Capacity", "Energy", "/battery/DELL-PG8YJ21%00_1/energy/1", Variant::R4(25639.0)),
             row_with_id("Remaining Capacity", "Energy", "/battery/DELL-PG8YJ21%00_1/energy/2", Variant::R4(25639.0)),
             row_with_id("Charge/Discharge Rate", "Power", "/battery/DELL-PG8YJ21%00_1/power/0", Variant::R4(0.0)),
             row_with_id("Voltage", "Voltage", "/battery/DELL-PG8YJ21%00_1/voltage/0", Variant::R4(11.927)),
@@ -447,6 +455,8 @@ mod tests {
             vec![
                 "battery_charge_pct",
                 "battery_degradation_pct",
+                "battery_designed_mwh",
+                "battery_fully_charged_mwh",
                 "battery_power_w",
                 "battery_remaining_mwh",
                 "battery_voltage_v",
@@ -468,6 +478,8 @@ mod tests {
         assert_eq!(get("cpu_package_temp_c").value, 66.0);
         assert_eq!(get("gpu_power_w").value, 0.085);
         assert_eq!(get("battery_remaining_mwh").unit, "mWh");
+        assert_eq!(get("battery_designed_mwh").value, 40466.0);
+        assert_eq!(get("battery_fully_charged_mwh").value, 25639.0);
         assert_eq!(get("battery_degradation_pct").value, 36.64);
         assert_eq!(get("ssd_used_pct").value, 78.69);
         // CPU Package temperature also feeds the regular cpu_temp_c field.

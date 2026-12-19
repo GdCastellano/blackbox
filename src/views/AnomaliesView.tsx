@@ -30,6 +30,7 @@ const KIND_FILTERS = [
   { value: "ram_pressure", label: "RAM" },
   { value: "thermal", label: "Térmica" },
   { value: "fan_load", label: "Ventilador" },
+  { value: "cpu_throttle", label: "CPU limitada" },
 ];
 
 const SEVERITY_FILTERS = [
@@ -406,6 +407,11 @@ export function AnomaliesView({ settings }: { settings: Settings }) {
         <span className="text-faint">·</span>
         <span className="num text-muted">
           Ventilador: CPU &gt; {settings.fanLoadCpuPct} % en {settings.fanLoadWindowSeconds} s
+        </span>
+        <span className="text-faint">·</span>
+        <span className="num text-muted">
+          CPU limitada &lt; {settings.cpuThrottleMaxMhz} MHz con carga &gt; {settings.cpuThrottleLoadPct} % en{" "}
+          {settings.cpuThrottleSeconds} s
         </span>
       </div>
 

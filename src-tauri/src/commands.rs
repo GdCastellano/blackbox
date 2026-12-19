@@ -176,6 +176,15 @@ pub fn delete_learned_rule(state: State<'_, AppState>, id: i64) -> AppResult<boo
 }
 
 /// Latest persisted extra sensors from LibreHardwareMonitor (Live Monitor).
+/// Battery + thermal audit report for the UI "Salud" view (Phase 9).
+#[tauri::command]
+pub fn get_battery_thermal_report(
+    state: State<'_, AppState>,
+    hours: Option<f64>,
+) -> AppResult<serde_json::Value> {
+    crate::reports::battery_thermal_report(&state.db, hours.unwrap_or(24.0))
+}
+
 #[tauri::command]
 pub fn get_sensor_snapshot(state: State<'_, AppState>) -> AppResult<SensorSnapshot> {
     let (ts, values) = {

@@ -391,6 +391,9 @@ pub struct Settings {
     pub cpu_critical_pct: f64,
     pub fan_load_cpu_pct: f64,
     pub fan_load_window_seconds: u64,
+    pub cpu_throttle_load_pct: f64,
+    pub cpu_throttle_max_mhz: f64,
+    pub cpu_throttle_seconds: u64,
     pub ram_pressure_pct: f64,
     pub ram_critical_pct: f64,
     pub thermal_limit_c: f64,
@@ -423,6 +426,9 @@ impl Default for Settings {
             cpu_critical_pct: 98.0,
             fan_load_cpu_pct: 40.0,
             fan_load_window_seconds: 60,
+            cpu_throttle_load_pct: 50.0,
+            cpu_throttle_max_mhz: 1600.0,
+            cpu_throttle_seconds: 5,
             ram_pressure_pct: 90.0,
             ram_critical_pct: 97.0,
             thermal_limit_c: 90.0,
@@ -516,6 +522,21 @@ impl Settings {
                 "anomaly.fan_load.window_seconds" => {
                     if let Some(v) = parse_u64(raw) {
                         settings.fan_load_window_seconds = v;
+                    }
+                }
+                "anomaly.cpu_throttle.load_pct" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.cpu_throttle_load_pct = v;
+                    }
+                }
+                "anomaly.cpu_throttle.max_mhz" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.cpu_throttle_max_mhz = v;
+                    }
+                }
+                "anomaly.cpu_throttle.seconds" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.cpu_throttle_seconds = v;
                     }
                 }
                 "anomaly.ram.pressure_pct" => {
@@ -637,6 +658,18 @@ impl Settings {
                 "anomaly.fan_load.window_seconds",
                 self.fan_load_window_seconds.to_string(),
             ),
+            (
+                "anomaly.cpu_throttle.load_pct",
+                self.cpu_throttle_load_pct.to_string(),
+            ),
+            (
+                "anomaly.cpu_throttle.max_mhz",
+                self.cpu_throttle_max_mhz.to_string(),
+            ),
+            (
+                "anomaly.cpu_throttle.seconds",
+                self.cpu_throttle_seconds.to_string(),
+            ),
             ("anomaly.ram.pressure_pct", self.ram_pressure_pct.to_string()),
             ("anomaly.ram.critical_pct", self.ram_critical_pct.to_string()),
             ("anomaly.thermal.limit_c", self.thermal_limit_c.to_string()),
@@ -716,8 +749,17 @@ impl Settings {
         if !(self.fan_load_cpu_pct > 0.0 && self.fan_load_cpu_pct <= 100.0) {
             return Err("El umbral de carga sostenida (ventilador) debe estar entre 0 y 100 %.".into());
         }
-        if !(10..=600).contains(&self.fan_load_window_seconds) {
+        if !(self.fan_load_window_seconds >= 10 && self.fan_load_window_seconds <= 600) {
             return Err("La ventana de carga sostenida debe estar entre 10 y 600 segundos.".into());
+        }
+        if !(self.cpu_throttle_load_pct > 0.0 && self.cpu_throttle_load_pct <= 100.0) {
+            return Err("La carga mínima de CPU limitada debe estar entre 0 y 100 %.".into());
+        }
+        if !(200.0..=6000.0).contains(&self.cpu_throttle_max_mhz) {
+            return Err("La frecuencia máxima de CPU limitada debe estar entre 200 y 6000 MHz.".into());
+        }
+        if !(1..=600).contains(&self.cpu_throttle_seconds) {
+            return Err("La duración de CPU limitada debe estar entre 1 y 600 segundos.".into());
         }
         if !(self.ram_pressure_pct > 0.0 && self.ram_pressure_pct <= 100.0) {
             return Err("El umbral de presión de RAM debe estar entre 0 y 100 %.".into());

@@ -20,8 +20,8 @@ use crate::models::now_ms;
 use crate::storage::{repository, Db};
 
 use super::protocol::{
-    TOOL_ANOMALY_DETAIL, TOOL_HEALTH, TOOL_INSPECT_PROCESS, TOOL_OFFENDERS, TOOL_POSTMORTEM,
-    TOOL_PROCESS_ACTIVITY, TOOL_RECORD_FEEDBACK, TOOL_SENSORS, TOOL_TODAY,
+    TOOL_ANOMALY_DETAIL, TOOL_BATTERY_THERMAL, TOOL_HEALTH, TOOL_INSPECT_PROCESS, TOOL_OFFENDERS,
+    TOOL_POSTMORTEM, TOOL_PROCESS_ACTIVITY, TOOL_RECORD_FEEDBACK, TOOL_SENSORS, TOOL_TODAY,
 };
 
 const VALUES_MS_DIGITS: i32 = 0;
@@ -162,6 +162,7 @@ pub fn call(db: &Db, name: &str, arguments: Option<&Map<String, Value>>) -> AppR
         TOOL_PROCESS_ACTIVITY => super::forensics::process_activity(db.path(), args),
         TOOL_RECORD_FEEDBACK => crate::learning::record_feedback_tool(db, args),
         TOOL_SENSORS => get_sensor_history(db, args),
+        TOOL_BATTERY_THERMAL => battery_thermal_report_tool(db, args),
         other => Err(crate::error::AppError::InvalidInput(format!(
             "herramienta desconocida: {other}"
         ))),
@@ -189,6 +190,7 @@ fn get_today_anomalies(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
         "ram_pressure",
         "thermal",
         "fan_load",
+        "cpu_throttle",
     ] {
         by_kind.insert(kind.to_string(), json!(0));
     }
@@ -466,11 +468,30 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
             "thermalLimitC": settings.thermal_limit_c,
             "thermalCriticalC": settings.thermal_critical_c,
             "fanLoadCpuPct": settings.fan_load_cpu_pct,
-            "fanLoadWindowSeconds": settings.fan_load_window_seconds
+            "fanLoadWindowSeconds": settings.fan_load_window_seconds,
+            "cpuThrottleLoadPct": settings.cpu_throttle_load_pct,
+            "cpuThrottleMaxMhz": settings.cpu_throttle_max_mhz,
+            "cpuThrottleSeconds": settings.cpu_throttle_seconds
         }),
     );
 
     Ok(Value::Object(out))
+}
+
+fn battery_thermal_report_tool(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
+    let hours = match args.get("hours") {
+        None | Some(Value::Null) => 24.0,
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| crate::error::AppError::InvalidInput("hours inválido".into()))?,
+        Some(_) => {
+            return Err(crate::error::AppError::InvalidInput(
+                "hours debe ser un número".into(),
+            ))
+        }
+    };
+    crate::reports::battery_thermal_report(db, hours)
 }
 
 fn round_unit(unit: &str, value: f64) -> f64 {
@@ -1082,6 +1103,8 @@ fn get_latest_postmortem(db: &Db) -> AppResult<Value> {
 mod tests {
     use super::*;
     use crate::models::{Anomaly, EventLogEntry, ExtraSensor, Incident, Sample};
+    #[allow(unused_imports)]
+    use crate::mcp::protocol::TOOL_BATTERY_THERMAL;
     use crate::storage::repository as repo;
     use serde_json::json as j;
 
@@ -1542,6 +1565,19 @@ mod tests {
             .expect("cpu");
         assert_eq!(cpu["latest"], 20.0);
         assert_eq!(cpu["latestTime"], local_datetime(base + 5_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn battery_thermal_report_tool_validates_hours_and_returns_report() {
+        let (db, dir) = temp_db();
+        let report = call(&db, TOOL_BATTERY_THERMAL, None).expect("report tool");
+        assert_eq!(report["windowHours"], 24.0);
+        assert!(report["battery"].is_object());
+        assert!(report["thermal"].is_object());
+        assert!(report["throttle"].is_object());
+        assert!(report["fanLoad"].is_object());
+        assert!(call(&db, TOOL_BATTERY_THERMAL, Some(&args(json!({"hours": "bad"})))).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

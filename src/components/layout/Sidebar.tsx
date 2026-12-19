@@ -1,11 +1,19 @@
-import { Activity, History, Radar, Settings as SettingsIcon, type LucideIcon } from "lucide-react";
+import {
+  Activity,
+  BatteryCharging,
+  History,
+  Radar,
+  Settings as SettingsIcon,
+  type LucideIcon,
+} from "lucide-react";
 
-export type ViewId = "live" | "postmortem" | "anomalies" | "settings";
+export type ViewId = "live" | "postmortem" | "anomalies" | "health" | "settings";
 
 const NAV: { id: ViewId; label: string; icon: LucideIcon }[] = [
   { id: "live", label: "Live Monitor", icon: Activity },
   { id: "postmortem", label: "Post-Mortem", icon: History },
   { id: "anomalies", label: "Anomalías", icon: Radar },
+  { id: "health", label: "Batería y térmica", icon: BatteryCharging },
   { id: "settings", label: "Ajustes", icon: SettingsIcon },
 ];
 
