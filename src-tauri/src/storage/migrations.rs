@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
@@ -16,6 +16,8 @@ const SCHEMA_V3: &str = include_str!("../../migrations/003_learning.sql");
 const SCHEMA_V4: &str = include_str!("../../migrations/004_rule_corroborations.sql");
 /// v5: fan-load anomaly kind (sustained CPU load proxy) + settings.
 const SCHEMA_V5: &str = include_str!("../../migrations/005_fan_load.sql");
+/// v6: extra LHM sensor samples + hourly rollups.
+const SCHEMA_V6: &str = include_str!("../../migrations/006_sensor_audit.sql");
 
 /// Applies pending migrations inside a transaction. The SQL files themselves
 /// set `PRAGMA user_version`.
@@ -51,6 +53,11 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
         tx.execute_batch(SCHEMA_V5)?;
         tx.commit()?;
     }
+    if version < 6 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V6)?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -79,6 +86,8 @@ mod tests {
             "learned_alert_rules",
             "alert_suppressions",
             "learned_rule_corroborations",
+            "sensor_samples",
+            "sensor_hourly",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -206,6 +215,54 @@ mod tests {
             vec![(1, 1, 0), (2, 7, 1)],
             "non-user non-auto rules restart at tracked rows; user rules keep count"
         );
+    }
+
+    #[test]
+    fn v5_database_upgrades_to_v6_adding_sensor_tables() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(SCHEMA_V2).unwrap();
+        conn.execute_batch(SCHEMA_V3).unwrap();
+        conn.execute_batch(SCHEMA_V4).unwrap();
+        conn.execute_batch(SCHEMA_V5).unwrap();
+        let before: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, 5);
+        apply(&mut conn).unwrap();
+        let after: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, SCHEMA_VERSION);
+        conn.execute(
+            "INSERT INTO sensor_samples (ts, sensor_key, name, sensor_type, unit, value)
+             VALUES (1000, 'cpu_package_power_w', 'CPU Package Power', 'Power', 'W', 12.5)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sensor_hourly (hour_start, sensor_key, name, sensor_type, unit, min, avg, max, count)
+             VALUES (0, 'cpu_package_power_w', 'CPU Package Power', 'Power', 'W', 8.0, 11.2, 19.5, 240)",
+            [],
+        )
+        .unwrap();
+        let counts: (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM sensor_samples), (SELECT COUNT(*) FROM sensor_hourly)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1));
+        let index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_sensor_samples_ts'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
     }
 
     #[test]

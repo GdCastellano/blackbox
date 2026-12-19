@@ -391,6 +391,7 @@ pub fn run() {
             commands::set_learned_rule_enabled,
             commands::delete_learned_rule,
             commands::list_suppressions,
+            commands::get_sensor_snapshot,
         ]);
 
     let app = builder

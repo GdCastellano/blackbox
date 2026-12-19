@@ -55,6 +55,7 @@ fn round1(value: f64) -> f64 {
 struct TickSample {
     sample: Sample,
     top_processes: Vec<ProcessUsage>,
+    extras: Vec<ExtraSensor>,
 }
 
 /// Gathers one second of telemetry. Lives on the sampler thread because PDH
@@ -78,7 +79,7 @@ impl Sampler {
         })
     }
 
-    pub fn sample(&mut self, ts: i64) -> (Sample, Vec<ProcessUsage>) {
+    pub fn sample(&mut self, ts: i64) -> (Sample, Vec<ProcessUsage>, Vec<ExtraSensor>) {
         let sys = self.sysinfo.sample();
         let disk = self.disk.sample();
         let sensors = self.sensors.latest();
@@ -105,7 +106,7 @@ impl Sampler {
             ssd_temp_c: sensors.ssd_temp_c.map(round1),
             fan_rpm: sensors.fan_rpm.map(round1),
         };
-        (sample, sys.top_processes)
+        (sample, sys.top_processes, sensors.extras)
     }
 }
 
@@ -132,6 +133,7 @@ fn persist_tick(
     mut tick: TickSample,
     settings: &Settings,
     maintenance_counter: &mut u32,
+    sensor_counter: &mut u32,
 ) -> AppResult<(TickPayload, Vec<AnomalyChange>)> {
     let mut conn = db.lock()?;
     tick.sample.session_id = session_id;
@@ -144,6 +146,19 @@ fn persist_tick(
     let anomaly_changes = evaluator.evaluate(&conn, &tick.sample, &tick.top_processes, settings)?;
     let eval_ms = after_persist.elapsed().as_millis();
 
+    // Curated LHM extra sensors: one batch every 15 s is enough for trend
+    // audits and keeps the database small.
+    *sensor_counter += 1;
+    if *sensor_counter >= 15 {
+        *sensor_counter = 0;
+        if !tick.extras.is_empty() {
+            if let Err(err) = repository::insert_sensor_samples(&conn, tick.sample.ts, &tick.extras)
+            {
+                log::warn!("no se pudieron guardar los sensores extra: {err}");
+            }
+        }
+    }
+
     *maintenance_counter += 1;
     if *maintenance_counter >= MAINTENANCE_EVERY_PERSISTS {
         *maintenance_counter = 0;
@@ -151,17 +166,22 @@ fn persist_tick(
             Ok(report)
                 if report.samples_deleted > 0
                     || report.anomalies_deleted > 0
-                    || report.incidents_deleted > 0 =>
+                    || report.incidents_deleted > 0
+                    || report.sensor_samples_deleted > 0 =>
             {
                 log::info!(
-                    "retención: {} muestras, {} anomalías, {} incidentes eliminados",
+                    "retención: {} muestras, {} anomalías, {} incidentes, {} sensores eliminados",
                     report.samples_deleted,
                     report.anomalies_deleted,
-                    report.incidents_deleted
+                    report.incidents_deleted,
+                    report.sensor_samples_deleted
                 );
             }
             Ok(_) => {}
             Err(err) => log::warn!("la retención falló: {err}"),
+        }
+        if let Err(err) = repository::sync_sensor_hourly(&conn, tick.sample.ts) {
+            log::warn!("no se pudieron actualizar los resúmenes horarios de sensores: {err}");
         }
     }
     drop(conn);
@@ -189,6 +209,7 @@ fn writer_loop(
 ) {
     let mut evaluator = AnomalyEvaluator::new();
     let mut maintenance_counter: u32 = 0;
+    let mut sensor_counter: u32 = 0;
     log::info!("escritor de telemetría iniciado (sesión #{session_id})");
 
     while let Ok(tick) = receiver.recv() {
@@ -203,6 +224,7 @@ fn writer_loop(
             tick,
             &current,
             &mut maintenance_counter,
+            &mut sensor_counter,
         ) {
             Ok((payload, changes)) => {
                 emit_if_visible(&app, EVENT_TICK, &payload);
@@ -289,10 +311,11 @@ pub fn spawn_collector(
                 let ts = now_ms().max(last_ts + 1);
                 last_ts = ts;
 
-                let (sample, top_processes) = sampler.sample(ts);
+                let (sample, top_processes, extras) = sampler.sample(ts);
                 match sender.try_send(TickSample {
                     sample,
                     top_processes,
+                    extras,
                 }) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => log::warn!(

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use wmi::{Variant, WMIConnection};
 
-use crate::models::SensorReading;
+use crate::models::{ExtraSensor, SensorReading};
 
 const WMI_RETRY_AFTER: Duration = Duration::from_secs(30);
 
@@ -172,7 +172,7 @@ impl WmiProvider {
 
 fn read_lhm(conn: &WMIConnection) -> Option<SensorReading> {
     let rows: Vec<HashMap<String, Variant>> = conn
-        .raw_query("SELECT Name, SensorType, Value FROM Sensor")
+        .raw_query("SELECT Name, SensorType, Value, Identifier FROM Sensor")
         .ok()?;
     Some(parse_lhm_rows(&rows))
 }
@@ -240,12 +240,71 @@ fn max_temp(values: &[f64]) -> Option<f64> {
         .map(|v| (v * 10.0).round() / 10.0)
 }
 
-/// Maps LibreHardwareMonitor `Sensor` rows into CPU temp, SSD temp and fan RPM.
-/// Pure function so classification can be tested with fixtures.
+/// Curated extra sensors persisted for multi-day audits (key, label, unit).
+/// Matched by LibreHardwareMonitor identifier prefix, sensor type and name so
+/// they work across Intel/AMD CPUs, Intel/NVIDIA GPUs, batteries and disks.
+fn classify_extra(
+    identifier: &str,
+    name: &str,
+    sensor_type: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    let cpu = identifier.starts_with("/intelcpu/") || identifier.starts_with("/amdcpu/");
+    let gpu = identifier.starts_with("/gpu");
+    let battery = identifier.starts_with("/battery/");
+    let storage = identifier.starts_with("/hdd/") || identifier.starts_with("/nvme/");
+    match (sensor_type, cpu, gpu, battery, storage, name) {
+        ("Power", true, _, _, _, "CPU Package") => {
+            Some(("cpu_package_power_w", "CPU Package Power", "W"))
+        }
+        ("Power", true, _, _, _, "CPU Platform") => {
+            Some(("cpu_platform_power_w", "CPU Platform Power", "W"))
+        }
+        ("Temperature", true, _, _, _, "CPU Package") => {
+            Some(("cpu_package_temp_c", "CPU Package Temp", "°C"))
+        }
+        ("Clock", true, _, _, _, "CPU Core #1") => {
+            Some(("cpu_core_clock_mhz", "CPU Core #1 Clock", "MHz"))
+        }
+        ("Voltage", true, _, _, _, "CPU Core") => {
+            Some(("cpu_core_voltage_v", "CPU Core Voltage", "V"))
+        }
+        ("Load", _, true, _, _, "D3D 3D") => Some(("gpu_load_pct", "GPU D3D Load", "%")),
+        ("Power", _, true, _, _, "GPU Power") => Some(("gpu_power_w", "GPU Power", "W")),
+        ("Level", _, _, true, _, "Charge Level") => {
+            Some(("battery_charge_pct", "Battery Charge", "%"))
+        }
+        ("Level", _, _, true, _, "Degradation Level") => {
+            Some(("battery_degradation_pct", "Battery Degradation", "%"))
+        }
+        ("Energy", _, _, true, _, "Remaining Capacity") => {
+            Some(("battery_remaining_mwh", "Battery Remaining", "mWh"))
+        }
+        ("Power", _, _, true, _, "Charge/Discharge Rate") => {
+            Some(("battery_power_w", "Battery Power", "W"))
+        }
+        ("Voltage", _, _, true, _, "Voltage") => {
+            Some(("battery_voltage_v", "Battery Voltage", "V"))
+        }
+        ("Load", _, _, _, true, "Used Space") => Some(("ssd_used_pct", "SSD Used Space", "%")),
+        ("Load", _, _, _, true, "Total Activity") => {
+            Some(("ssd_activity_pct", "SSD Activity", "%"))
+        }
+        _ => None,
+    }
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// Maps LibreHardwareMonitor `Sensor` rows into CPU temp, SSD temp, fan RPM
+/// and the curated extra sensors. Pure function so classification can be
+/// tested with fixtures.
 pub fn parse_lhm_rows(rows: &[HashMap<String, Variant>]) -> SensorReading {
     let mut cpu_temps: Vec<f64> = Vec::new();
     let mut ssd_temps: Vec<f64> = Vec::new();
     let mut fans: Vec<f64> = Vec::new();
+    let mut extras: Vec<ExtraSensor> = Vec::new();
 
     for row in rows {
         let Some(sensor_type) = string_field(row, "SensorType") else {
@@ -254,9 +313,23 @@ pub fn parse_lhm_rows(rows: &[HashMap<String, Variant>]) -> SensorReading {
         let Some(value) = number_field(row, "Value") else {
             continue;
         };
-        let name = string_field(row, "Name")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let raw_name = string_field(row, "Name").unwrap_or_default();
+        let name = raw_name.to_ascii_lowercase();
+
+        if value.is_finite() {
+            let identifier = string_field(row, "Identifier").unwrap_or_default();
+            if let Some((key, label, unit)) = classify_extra(&identifier, &raw_name, &sensor_type) {
+                if !extras.iter().any(|existing| existing.key == key) {
+                    extras.push(ExtraSensor {
+                        key: key.to_string(),
+                        name: label.to_string(),
+                        sensor_type: sensor_type.clone(),
+                        unit: unit.to_string(),
+                        value: round3(value),
+                    });
+                }
+            }
+        }
 
         match sensor_type.as_str() {
             "Temperature" => {
@@ -281,6 +354,7 @@ pub fn parse_lhm_rows(rows: &[HashMap<String, Variant>]) -> SensorReading {
         }
     }
 
+    extras.sort_by(|a, b| a.key.cmp(&b.key));
     SensorReading {
         cpu_temp_c: max_temp(&cpu_temps),
         ssd_temp_c: max_temp(&ssd_temps),
@@ -288,6 +362,7 @@ pub fn parse_lhm_rows(rows: &[HashMap<String, Variant>]) -> SensorReading {
             Some(current) if current >= v => Some(current),
             _ => Some(v),
         }).map(|v| v.round()),
+        extras,
     }
 }
 
@@ -337,6 +412,66 @@ mod tests {
         let reading = parse_lhm_rows(&rows);
         assert_eq!(reading, SensorReading::default());
         assert!(!reading.is_available());
+    }
+
+    fn row_with_id(name: &str, sensor_type: &str, identifier: &str, value: Variant) -> HashMap<String, Variant> {
+        let mut map = row(name, sensor_type, value);
+        map.insert("Identifier".into(), Variant::String(identifier.into()));
+        map
+    }
+
+    #[test]
+    fn classifies_curated_extra_sensors_by_identifier() {
+        let rows = vec![
+            row_with_id("CPU Package", "Power", "/intelcpu/0/power/0", Variant::R4(10.456)),
+            row_with_id("CPU Platform", "Power", "/intelcpu/0/power/4", Variant::R4(20.2)),
+            row_with_id("CPU Package", "Temperature", "/intelcpu/0/temperature/6", Variant::R4(66.0)),
+            row_with_id("CPU Core #1", "Clock", "/intelcpu/0/clock/1", Variant::R4(3830.4)),
+            row_with_id("CPU Core", "Voltage", "/intelcpu/0/voltage/0", Variant::R4(0.985)),
+            row_with_id("D3D 3D", "Load", "/gpu-intel-integrated/abc/load/3", Variant::R4(1.7)),
+            row_with_id("GPU Power", "Power", "/gpu-intel-integrated/abc/power/0", Variant::R4(0.085)),
+            row_with_id("Charge Level", "Level", "/battery/DELL-PG8YJ21%00_1/level/0", Variant::R4(100.0)),
+            row_with_id("Degradation Level", "Level", "/battery/DELL-PG8YJ21%00_1/level/1", Variant::R4(36.64)),
+            row_with_id("Remaining Capacity", "Energy", "/battery/DELL-PG8YJ21%00_1/energy/2", Variant::R4(25639.0)),
+            row_with_id("Charge/Discharge Rate", "Power", "/battery/DELL-PG8YJ21%00_1/power/0", Variant::R4(0.0)),
+            row_with_id("Voltage", "Voltage", "/battery/DELL-PG8YJ21%00_1/voltage/0", Variant::R4(11.927)),
+            row_with_id("Used Space", "Load", "/hdd/0/load/0", Variant::R4(78.69)),
+            row_with_id("Total Activity", "Load", "/hdd/0/load/33", Variant::R4(1.39)),
+            row_with_id("Bus Speed", "Clock", "/intelcpu/0/clock/0", Variant::R4(100.8)),
+            row_with_id("Used Space", "Load", "/nic/x/load/0", Variant::R4(50.0)),
+        ];
+        let reading = parse_lhm_rows(&rows);
+        let keys: Vec<&str> = reading.extras.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "battery_charge_pct",
+                "battery_degradation_pct",
+                "battery_power_w",
+                "battery_remaining_mwh",
+                "battery_voltage_v",
+                "cpu_core_clock_mhz",
+                "cpu_core_voltage_v",
+                "cpu_package_power_w",
+                "cpu_package_temp_c",
+                "cpu_platform_power_w",
+                "gpu_load_pct",
+                "gpu_power_w",
+                "ssd_activity_pct",
+                "ssd_used_pct",
+            ],
+            "sorted curated keys; unrelated sensors excluded"
+        );
+        let get = |key: &str| reading.extras.iter().find(|s| s.key == key).expect(key);
+        assert_eq!(get("cpu_package_power_w").value, 10.456);
+        assert_eq!(get("cpu_package_power_w").unit, "W");
+        assert_eq!(get("cpu_package_temp_c").value, 66.0);
+        assert_eq!(get("gpu_power_w").value, 0.085);
+        assert_eq!(get("battery_remaining_mwh").unit, "mWh");
+        assert_eq!(get("battery_degradation_pct").value, 36.64);
+        assert_eq!(get("ssd_used_pct").value, 78.69);
+        // CPU Package temperature also feeds the regular cpu_temp_c field.
+        assert_eq!(reading.cpu_temp_c, Some(66.0));
     }
 
     #[test]

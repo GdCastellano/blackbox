@@ -14,6 +14,7 @@ import type {
   LiveSnapshot,
   McpStatus,
   RuntimeInfo,
+  SensorSnapshot,
   Settings,
   TickPayload,
 } from "./types";
@@ -47,6 +48,7 @@ export const api = {
   deleteLearnedRule: (id: number) => invoke<boolean>("delete_learned_rule", { id }),
   listSuppressions: (limit?: number) =>
     invoke<AlertSuppression[]>("list_suppressions", { limit: limit ?? null }),
+  sensorSnapshot: () => invoke<SensorSnapshot>("get_sensor_snapshot"),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */

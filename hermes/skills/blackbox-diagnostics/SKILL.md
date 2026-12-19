@@ -1,7 +1,7 @@
 ---
 name: blackbox-diagnostics
 description: Telemetría de la laptop y diagnóstico de cuelgues.
-version: 1.4.0
+version: 1.5.0
 author: Anabella A
 license: MIT
 metadata:
@@ -45,7 +45,8 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 
 | Pregunta del usuario | Herramienta | Qué devuelve |
 | --- | --- | --- |
-| ¿Cómo está la laptop ahora? | `mcp__blackbox__get_current_health` | Último segundo: CPU %, frecuencia, RAM %, commit, latencia de disco (ms), cola, MB/s de lectura/escritura, sensores si existen, Top 3 procesos y umbrales activos. Incluye `ageSeconds` y `stale`. |
+| ¿Cómo está la laptop ahora? | `mcp__blackbox__get_current_health` | Último segundo: CPU %, frecuencia, RAM %, commit, latencia de disco (ms), cola, MB/s de lectura/escritura, sensores (temperaturas, `fanRpm` y `extra` con potencia/temperatura CPU, GPU, batería y SSD si LHM está activo), Top 3 procesos y umbrales activos. Incluye `ageSeconds` y `stale`. |
+| ¿Cómo viene la temperatura, potencia o batería? | `mcp__blackbox__get_sensor_history` | Sensores extra LHM (`cpu_package_power_w`, `cpu_package_temp_c`, `gpu_load_pct`, `gpu_power_w`, `battery_charge_pct`, `battery_degradation_pct`, `battery_remaining_mwh`, `battery_power_w`, `battery_voltage_v`, `ssd_used_pct`, `ssd_activity_pct`, `cpu_core_clock_mhz`, `cpu_core_voltage_v`, `cpu_platform_power_w`): último valor y min/avg/max de la ventana (`hours` 1-720, por defecto 24); `hourly: true` agrega buckets horarios para tendencias de días; `keys` filtra sensores. |
 | ¿Qué anomalías hubo hoy? | `mcp__blackbox__get_today_anomalies` | Total del día (hora local), conteo por tipo (SSD, CPU, RAM, térmica, ventilador/carga sostenida `fan_load`) y severidad, pico más grave con hora y procesos involucrados, y lista reciente (`limit` 1-100, por defecto 20). |
 | ¿Se congeló o se apagó a la fuerza? | `mcp__blackbox__get_latest_postmortem` | Último incidente: tipo, picos, procesos top al último latido, línea de tiempo resumida de los 60 s previos y errores críticos del Visor de Eventos. |
 | ¿Qué proceso es el peor? | `mcp__blackbox__get_top_offenders` | Procesos que más aparecieron como top durante anomalías en las últimas N horas (`hours` 1-720, por defecto 24), con conteo, tipos, críticas, peor score y última aparición. |
@@ -61,13 +62,14 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 2. **Anomalías de hoy.** Llamá `mcp__blackbox__get_today_anomalies` (con `limit` 10-20 si querés detalle). Mirá `total`, `byKind`, `bySeverity`, `mostSevere` (hora `time`, `value`/`threshold`, `unit`, `message`, `topProcess`) e `involvedProcesses`.
 3. **Reincidentes.** Si hay anomalías, llamá `mcp__blackbox__get_top_offenders` (24 h por defecto; ampliá `hours` a 72-168 si el usuario habla de "esta semana").
 4. **Ventilador / carga sostenida.** Si el usuario dice que el ventilador está alto o la laptop calienta, llamá `mcp__blackbox__get_today_anomalies` y mirá `byKind.fan_load` y las anomalías `kind: "fan_load"` (mensaje con el proceso top y `value` = CPU promedio en la ventana). Sumá `mcp__blackbox__get_current_health` (`sensors.fanRpm` si existe; `thresholds.fanLoadCpuPct`/`fanLoadWindowSeconds`) y `mcp__blackbox__get_process_activity` del proceso dominante. Si `sensors.fanRpm` es null, aclará que esta laptop no expone RPM por WMI y que BlackBox usa la carga sostenida de CPU como proxy; no inventes revoluciones.
-5. **Post-mortem.** Si el usuario menciona un cuelgue, congelamiento, apagado forzado o reinicio inesperado, llamá `mcp__blackbox__get_latest_postmortem` y distinguí `incident.kind`:
+5. **Sensores extra y tendencias.** Si el usuario pregunta por temperatura, potencia, batería o SSD, o quiere ver cómo viene la laptop en días, llamá `mcp__blackbox__get_sensor_history` (`hours` 1-720; `hourly: true` para tendencias; `keys` para acotar) y mirá `sensors[].latest/min/avg/max` y los buckets `hourly`. `get_current_health.sensors.extra` trae la última lectura. Si no hay sensores, aclará que se necesita LibreHardwareMonitor v0.9.4 activo como administrador (WMI `ROOT\LibreHardwareMonitor`); el crudo se guarda 24 h y los resúmenes horarios 365 días.
+6. **Post-mortem.** Si el usuario menciona un cuelgue, congelamiento, apagado forzado o reinicio inesperado, llamá `mcp__blackbox__get_latest_postmortem` y distinguí `incident.kind`:
    - `sudden_shutdown`: Windows se reinició (congelamiento o corte real). Revisá `timeline` (segundos negativos respecto del último latido), `peaks.diskLatencyMs`, `peaks.cpuPct`, `topProcessAtHeartbeat` y `eventLogErrors` (por ejemplo Kernel-Power 41 o stornvme).
    - `app_terminated`: Windows siguió encendido; murió la app, no el sistema (sirve para descartar un freeze real).
    - `unknown`: no se pudo comparar el boot de Windows.
    Si `hasIncident` es `false`, decilo claramente y no inventes un incidente.
-6. **Correlacioná antes de concluir.** Compará los valores con `thresholds` (vienen en `get_current_health`) o con las reglas: SSD > 100 ms con transferencia < 25 MB/s; CPU > 90 % durante más de 10 s; RAM > 90 %; térmica > 90 °C; ventilador (`fan_load`) > CPU promedio configurada (`fanLoadCpuPct`) en `fanLoadWindowSeconds`. Un pico aislado no es un diagnóstico: cruzá la hora de la anomalía o del incidente con el proceso top y con los eventos del sistema.
-7. **Redactá un diagnóstico conciso** con el formato de abajo. No inventes datos ausentes (`sensorsUnavailable`, `eventLogErrors: []`, `stale`).
+7. **Correlacioná antes de concluir.** Compará los valores con `thresholds` (vienen en `get_current_health`) o con las reglas: SSD > 100 ms con transferencia < 25 MB/s; CPU > 90 % durante más de 10 s; RAM > 90 %; térmica > 90 °C; ventilador (`fan_load`) > CPU promedio configurada (`fanLoadCpuPct`) en `fanLoadWindowSeconds`. Un pico aislado no es un diagnóstico: cruzá la hora de la anomalía o del incidente con el proceso top y con los eventos del sistema.
+8. **Redactá un diagnóstico conciso** con el formato de abajo. No inventes datos ausentes (`sensorsUnavailable`, `eventLogErrors: []`, `stale`).
 
 ## Alertas automáticas (webhook)
 
@@ -121,7 +123,8 @@ Para Telegram, escribí como le contarías a un amigo: cercano, claro y al hueso
 
 - **No confundir `stale` con salud normal**: si `stale: true`, el colector no está grabando; informalo antes que cualquier métrica.
 - **`app_terminated` no es un congelamiento del sistema**: el `headline` ya lo aclara; explicitá que Windows siguió encendido.
-- **Sensores ausentes**: `sensorsUnavailable: true` significa que no hay proveedor WMI (por ejemplo, falta LibreHardwareMonitor); no inventes temperaturas ni RPM. En esta Dell Inspiron el WMI tampoco expone RPM/temperatura: los episodios `fan_load` (promedio de CPU en la ventana con proceso dominante) son el proxy del ventilador; los `fan_load` se registran en el feed pero no generan webhook.
+- **Sensores ausentes**: `sensorsUnavailable: true` significa que no hay proveedor WMI (por ejemplo, falta LibreHardwareMonitor); no inventes temperaturas ni RPM. En esta Dell Inspiron el WMI tampoco expone RPM/temperatura: los episodios `fan_load` (promedio de CPU en la ventana con proceso dominante) son el proxy del ventilador; los `fan_load` se registran en el feed pero no generan webhook. Con LHM 0.9.4 activo sí hay temperaturas de CPU en `sensors` y sensores extra en `get_sensor_history`; `fanRpm` sigue `null`.
+- **`get_sensor_history` vacío**: el histórico de sensores extra requiere LHM 0.9.4 como administrador; el crudo (`sensor_samples`) se retiene 24 h y los resúmenes horarios (`sensor_hourly`) 365 días. No confundas "sin muestras en la ventana" con un fallo de la herramienta.
 - **Event Log vacío**: `eventLogErrors: []` con `eventLogNote` significa que no hubo eventos críticos correlacionados en la ventana; no es un fallo de la herramienta.
 - **Ventanas resumidas**: la línea de tiempo del post-mortem muestrea cada ~5 s más los extremos (pico de latencia y de CPU); no todos los segundos están listados.
 - **WSL2**: `127.0.0.1` dentro de WSL2 no es el loopback de Windows salvo con networking espejado; no sugieras abrir el puerto en `0.0.0.0`.

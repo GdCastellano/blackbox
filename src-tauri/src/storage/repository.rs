@@ -656,6 +656,79 @@ pub fn get_incident_detail(conn: &Connection, incident_id: i64) -> AppResult<Opt
 }
 
 // ---------------------------------------------------------------------------
+// Extra sensors (Phase 8)
+// ---------------------------------------------------------------------------
+
+/// Inserts one batch of curated LHM sensor values sampled at `ts`.
+pub fn insert_sensor_samples(
+    conn: &Connection,
+    ts: i64,
+    extras: &[ExtraSensor],
+) -> AppResult<usize> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT OR REPLACE INTO sensor_samples (ts, sensor_key, name, sensor_type, unit, value)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    let mut inserted = 0usize;
+    for sensor in extras {
+        stmt.execute(params![
+            ts,
+            sensor.key,
+            sensor.name,
+            sensor.sensor_type,
+            sensor.unit,
+            sensor.value
+        ])?;
+        inserted += 1;
+    }
+    Ok(inserted)
+}
+
+/// Latest persisted batch of extra sensors (ts + values ordered by key).
+pub fn latest_sensor_samples(conn: &Connection) -> AppResult<(Option<i64>, Vec<ExtraSensor>)> {
+    let ts: Option<i64> = conn.query_row("SELECT MAX(ts) FROM sensor_samples", [], |row| row.get(0))?;
+    let Some(ts) = ts else {
+        return Ok((None, Vec::new()));
+    };
+    let mut stmt = conn.prepare(
+        "SELECT sensor_key, name, sensor_type, unit, value
+         FROM sensor_samples WHERE ts = ?1 ORDER BY sensor_key",
+    )?;
+    let rows = stmt
+        .query_map(params![ts], |row| {
+            Ok(ExtraSensor {
+                key: row.get(0)?,
+                name: row.get(1)?,
+                sensor_type: row.get(2)?,
+                unit: row.get(3)?,
+                value: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((Some(ts), rows))
+}
+
+/// Recomputes the hourly rollups for the last two completed hours (plus the
+/// current partial hour is excluded until it ends). Idempotent; called from
+/// the collector maintenance pass.
+pub fn sync_sensor_hourly(conn: &Connection, now_ms: i64) -> AppResult<usize> {
+    let current_hour = now_ms.div_euclid(3_600_000) * 3_600_000;
+    let since = current_hour - 2 * 3_600_000;
+    let changed = conn.execute(
+        "INSERT OR REPLACE INTO sensor_hourly
+            (hour_start, sensor_key, name, sensor_type, unit, min, avg, max, count)
+         SELECT (ts / 3600000) * 3600000 AS hour_start, sensor_key,
+                MAX(name), MAX(sensor_type), MAX(unit),
+                MIN(value), AVG(value), MAX(value), COUNT(*)
+         FROM sensor_samples
+         WHERE ts >= ?1 AND ts < ?2
+         GROUP BY hour_start, sensor_key",
+        params![since, current_hour],
+    )?;
+    Ok(changed)
+}
+
+// ---------------------------------------------------------------------------
 // Hermes alert outbox
 // ---------------------------------------------------------------------------
 

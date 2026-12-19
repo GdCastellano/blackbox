@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   ArrowDownUp,
   Cpu,
@@ -11,8 +12,16 @@ import type { LucideIcon } from "lucide-react";
 import { Sparkline } from "../components/charts/Sparkline";
 import { ViewHeader } from "../components/layout/ViewHeader";
 import { clock, fmtInt, fmtNum } from "../lib/format";
+import { api } from "../lib/ipc";
 import { toneColor, toneDotClass, type Tone } from "../lib/theme";
-import type { LiveSnapshot, ProcessUsage, Sample, Settings, TickPayload } from "../lib/types";
+import type {
+  ExtraSensor,
+  LiveSnapshot,
+  ProcessUsage,
+  Sample,
+  Settings,
+  TickPayload,
+} from "../lib/types";
 
 function levelTone(value: number | null | undefined, warn: number, critical: number): Tone {
   if (value == null) return "neutral";
@@ -110,6 +119,34 @@ function SensorsStrip({ latest, fallbackMessage }: { latest: TickPayload | null;
   );
 }
 
+function formatExtraValue(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1000) return Math.round(value).toString();
+  if (abs >= 10) return value.toFixed(1);
+  return value.toFixed(2);
+}
+
+function ExtraSensorsStrip({ sensors }: { sensors: ExtraSensor[] }) {
+  if (sensors.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px]">
+      <span className="label mr-1">Sensores LHM</span>
+      {sensors.map((sensor) => (
+        <span
+          key={sensor.key}
+          title={sensor.key}
+          className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-muted"
+        >
+          {sensor.name}{" "}
+          <span className="num text-ink">
+            {formatExtraValue(sensor.value)} {sensor.unit}
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function ProcessTable({ processes }: { processes: ProcessUsage[] }) {
   if (processes.length === 0) {
     return (
@@ -181,6 +218,29 @@ export function LiveMonitorView({
   settings: Settings;
   fallbackMessage: string;
 }) {
+  const [extras, setExtras] = useState<ExtraSensor[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => {
+      api
+        .sensorSnapshot()
+        .then((snapshot) => {
+          if (!cancelled) setExtras(snapshot.values);
+        })
+        .catch(() => {
+          /* extra sensors are optional */
+        });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 15_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+
   const latest = live?.latest ?? null;
   const sample = latest?.sample ?? null;
   const history = live?.history ?? [];
@@ -285,6 +345,7 @@ export function LiveMonitorView({
       </div>
 
       <SensorsStrip latest={latest} fallbackMessage={fallbackMessage} />
+      <ExtraSensorsStrip sensors={extras} />
 
       <section className="panel mt-4 overflow-hidden">
         <header className="flex h-10 items-center justify-between border-b border-line px-4">

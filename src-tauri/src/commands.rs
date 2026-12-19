@@ -175,6 +175,14 @@ pub fn delete_learned_rule(state: State<'_, AppState>, id: i64) -> AppResult<boo
     learning::delete_rule(&conn, id)
 }
 
+/// Latest persisted extra sensors from LibreHardwareMonitor (Live Monitor).
+#[tauri::command]
+pub fn get_sensor_snapshot(state: State<'_, AppState>) -> AppResult<SensorSnapshot> {
+    let conn = state.db.lock()?;
+    let (ts, values) = repository::latest_sensor_samples(&conn)?;
+    Ok(SensorSnapshot { ts, values })
+}
+
 #[tauri::command]
 pub fn list_suppressions(
     state: State<'_, AppState>,

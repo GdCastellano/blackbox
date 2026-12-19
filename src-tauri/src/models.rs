@@ -81,10 +81,22 @@ pub struct TickPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ExtraSensor {
+    pub key: String,
+    pub name: String,
+    pub sensor_type: String,
+    pub unit: String,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct SensorReading {
     pub cpu_temp_c: Option<f64>,
     pub ssd_temp_c: Option<f64>,
     pub fan_rpm: Option<f64>,
+    #[serde(default)]
+    pub extras: Vec<ExtraSensor>,
 }
 
 impl SensorReading {
@@ -252,6 +264,13 @@ pub struct LiveSnapshot {
     pub session: Session,
     pub latest: Option<TickPayload>,
     pub history: Vec<Sample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorSnapshot {
+    pub ts: Option<i64>,
+    pub values: Vec<ExtraSensor>,
 }
 
 /// Status of the read-only local MCP server (Settings view + diagnostics).

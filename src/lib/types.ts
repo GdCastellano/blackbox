@@ -232,6 +232,19 @@ export interface Settings {
   hermesAlertsMaxPerHour: number;
 }
 
+export interface SensorSnapshot {
+  ts: number | null;
+  values: ExtraSensor[];
+}
+
+export interface ExtraSensor {
+  key: string;
+  name: string;
+  sensorType: string;
+  unit: string;
+  value: number;
+}
+
 export interface AlertStatus {
   enabled: boolean;
   pending: number;

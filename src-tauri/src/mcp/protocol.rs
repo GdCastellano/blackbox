@@ -29,8 +29,9 @@ pub const TOOL_ANOMALY_DETAIL: &str = "get_anomaly_detail";
 pub const TOOL_INSPECT_PROCESS: &str = "inspect_process";
 pub const TOOL_PROCESS_ACTIVITY: &str = "get_process_activity";
 pub const TOOL_RECORD_FEEDBACK: &str = "record_alert_feedback";
+pub const TOOL_SENSORS: &str = "get_sensor_history";
 
-pub const TOOL_NAMES: [&str; 8] = [
+pub const TOOL_NAMES: [&str; 9] = [
     TOOL_TODAY,
     TOOL_POSTMORTEM,
     TOOL_HEALTH,
@@ -39,6 +40,7 @@ pub const TOOL_NAMES: [&str; 8] = [
     TOOL_INSPECT_PROCESS,
     TOOL_PROCESS_ACTIVITY,
     TOOL_RECORD_FEEDBACK,
+    TOOL_SENSORS,
 ];
 
 fn read_only_annotations(title: &str) -> Value {
@@ -239,6 +241,34 @@ pub fn tool_definitions() -> Value {
                 "additionalProperties": false
             },
             "annotations": learning_write_annotations("Registrar aprendizaje de alerta")
+        },
+        {
+            "name": TOOL_SENSORS,
+            "description": "Historial de sensores extra del equipo vía LibreHardwareMonitor: potencia y temperatura de CPU, carga y potencia de GPU, batería (carga, degradación, capacidad restante, consumo y voltaje) y SSD (uso y actividad). Devuelve por sensor el último valor y min/avg/max de la ventana; con hourly=true agrega los resúmenes horarios para tendencias de varios días. Solo lectura.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "hours": {
+                        "type": "number",
+                        "minimum": 1,
+                        "maximum": 720,
+                        "default": 24,
+                        "description": "Ventana en horas (1-720, por defecto 24)."
+                    },
+                    "keys": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Opcional: claves de sensor a incluir (p. ej. cpu_package_power_w, battery_degradation_pct)."
+                    },
+                    "hourly": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Si es true, incluye los buckets horarios (min/avg/max/count) por sensor."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": read_only_annotations("Historial de sensores")
         }
     ])
 }
@@ -258,7 +288,7 @@ pub fn initialize_result(requested_protocol: Option<&str>) -> Value {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
         },
-        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia) y get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado. Después de investigar una anomalía, registrá tu veredicto con record_alert_feedback (única herramienta de escritura: solo actualiza la tabla local de aprendizaje)."
+        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia), get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado y get_sensor_history para sensores extra (potencia/temperatura CPU, GPU, batería, SSD) y sus tendencias horarias. Después de investigar una anomalía, registrá tu veredicto con record_alert_feedback (única herramienta de escritura: solo actualiza la tabla local de aprendizaje)."
     })
 }
 
@@ -279,10 +309,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_definitions_expose_seven_read_only_tools_and_feedback_writer() {
+    fn tool_definitions_expose_read_only_tools_feedback_writer_and_sensor_history() {
         let tools = tool_definitions();
         let list = tools.as_array().expect("array");
-        assert_eq!(list.len(), 8);
+        assert_eq!(list.len(), 9);
         let names: Vec<&str> = list.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names, TOOL_NAMES);
         assert!(names.contains(&"get_anomaly_detail"));
@@ -303,6 +333,12 @@ mod tests {
             feedback["inputSchema"]["properties"]["verdict"]["enum"],
             json!(["benign", "expected", "suspicious", "malicious"])
         );
+        let sensors = &list[8];
+        assert_eq!(sensors["name"], "get_sensor_history");
+        assert_eq!(sensors["annotations"]["readOnlyHint"], true);
+        assert_eq!(sensors["inputSchema"]["properties"]["hours"]["default"], 24);
+        assert_eq!(sensors["inputSchema"]["properties"]["hours"]["maximum"], 720);
+        assert_eq!(sensors["inputSchema"]["properties"]["hourly"]["default"], false);
         // limits documented in the schemas
         assert_eq!(list[0]["inputSchema"]["properties"]["limit"]["maximum"], 100);
         assert_eq!(list[3]["inputSchema"]["properties"]["hours"]["default"], 24);

@@ -10,6 +10,7 @@ pub struct RetentionReport {
     pub samples_deleted: usize,
     pub anomalies_deleted: usize,
     pub incidents_deleted: usize,
+    pub sensor_samples_deleted: usize,
 }
 
 const TELEMETRY_BATCH: i64 = 2_000;
@@ -19,6 +20,8 @@ const TELEMETRY_BATCH: i64 = 2_000;
 /// * `samples` older than `retention.telemetry_hours` are removed in bounded
 ///   batches (FK cascade removes their `top_processes`; anomaly references are
 ///   set to NULL). Frozen `incident_*` copies are never touched.
+/// * `sensor_samples` follow the same telemetry retention; `sensor_hourly`
+///   rollups are kept for one year.
 /// * `anomalies` older than `retention.anomalies_days` are removed (0 = keep).
 /// * `incidents` older than `retention.incidents_days` are removed (0 = never).
 pub fn run(conn: &mut Connection, settings: &Settings, now_ms: i64) -> AppResult<RetentionReport> {
@@ -35,6 +38,15 @@ pub fn run(conn: &mut Connection, settings: &Settings, now_ms: i64) -> AppResult
             break;
         }
     }
+    report.sensor_samples_deleted = conn.execute(
+        "DELETE FROM sensor_samples WHERE ts < ?1",
+        params![telemetry_cutoff],
+    )?;
+    let hourly_cutoff = now_ms - 365 * 86_400_000;
+    conn.execute(
+        "DELETE FROM sensor_hourly WHERE hour_start < ?1",
+        params![hourly_cutoff],
+    )?;
 
     if settings.retention_anomalies_days > 0 {
         let cutoff = now_ms - (settings.retention_anomalies_days as i64) * 86_400_000;
@@ -52,7 +64,11 @@ pub fn run(conn: &mut Connection, settings: &Settings, now_ms: i64) -> AppResult
         )?;
     }
 
-    if report.samples_deleted > 0 || report.anomalies_deleted > 0 || report.incidents_deleted > 0 {
+    if report.samples_deleted > 0
+        || report.anomalies_deleted > 0
+        || report.incidents_deleted > 0
+        || report.sensor_samples_deleted > 0
+    {
         // Best effort: reclaim free pages incrementally and checkpoint the WAL
         // without ever failing the retention pass.
         let _ = conn.execute_batch("PRAGMA incremental_vacuum(512);");
@@ -137,10 +153,30 @@ mod tests {
         let fresh_anomaly = Anomaly { started_at: new_ts, peak_at: new_ts, ..old_anomaly };
         repo::insert_anomaly(&conn, &fresh_anomaly).unwrap();
 
+        let old_sensor = crate::models::ExtraSensor {
+            key: "cpu_package_power_w".into(),
+            name: "CPU Package Power".into(),
+            sensor_type: "Power".into(),
+            unit: "W".into(),
+            value: 12.0,
+        };
+        repo::insert_sensor_samples(&conn, old_ts, &[old_sensor.clone()]).unwrap();
+        repo::insert_sensor_samples(&conn, new_ts, &[old_sensor]).unwrap();
+        repo::sync_sensor_hourly(&conn, now).unwrap();
+
         let report = run(&mut conn, &Settings::default(), now).unwrap();
         assert_eq!(report.samples_deleted, 1);
         assert_eq!(report.anomalies_deleted, 1);
         assert_eq!(report.incidents_deleted, 0);
+        assert_eq!(report.sensor_samples_deleted, 1, "old extra sensor sample purged");
+        let sensor_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sensor_samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sensor_left, 1);
+        let hourly_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sensor_hourly", [], |r| r.get(0))
+            .unwrap();
+        assert!(hourly_left >= 1, "hourly rollups survive raw retention");
 
         let remaining: i64 = conn
             .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))

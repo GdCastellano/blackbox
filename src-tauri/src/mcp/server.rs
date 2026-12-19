@@ -7,8 +7,9 @@
 //!   server-side sessions; Hermes' preflight treats 405 as "POST-only MCP").
 //! * Everything else — `404`.
 //!
-//! The router serves seven read-only telemetry tools plus one feedback writer
-//! (`record_alert_feedback`) that only updates BlackBox' local learning table.
+//! The router serves eight read-only telemetry/forensics/sensor tools plus one
+//! feedback writer (`record_alert_feedback`) that only updates BlackBox' local
+//! learning table.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -237,10 +238,10 @@ mod tests {
         let ping = rpc(addr, json!({"jsonrpc":"2.0","id":2,"method":"ping"})).await;
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list -> 7 read-only tools + 1 learning feedback writer
+        // tools/list -> 8 read-only tools + 1 learning feedback writer
         let list = rpc(addr, json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
         let tools = list["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -252,7 +253,8 @@ mod tests {
                 "get_anomaly_detail",
                 "inspect_process",
                 "get_process_activity",
-                "record_alert_feedback"
+                "record_alert_feedback",
+                "get_sensor_history"
             ]
         );
         for tool in &tools[..7] {
@@ -260,6 +262,7 @@ mod tests {
         }
         assert_eq!(tools[7]["annotations"]["readOnlyHint"], false);
         assert_eq!(tools[7]["annotations"]["destructiveHint"], false);
+        assert_eq!(tools[8]["annotations"]["readOnlyHint"], true);
 
         // tools/call record_alert_feedback with missing args -> tool error, not a crash
         let bad_feedback = rpc(
