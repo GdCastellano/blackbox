@@ -302,6 +302,50 @@ pub struct AlertOutboxRow {
     pub last_error: Option<String>,
 }
 
+/// Learned alert rule (Phase 6): reputation for one `kind + process_name`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LearnedRule {
+    pub id: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub kind: String,
+    pub process_name: String,
+    pub verdict: String,
+    pub source: String,
+    pub confidence: Option<f64>,
+    pub note: Option<String>,
+    pub signature_valid: Option<bool>,
+    pub exe_path: Option<String>,
+    pub sha256: Option<String>,
+    pub corroborations: i64,
+    pub auto_suppress: bool,
+    pub enabled: bool,
+    pub max_benign_value: Option<f64>,
+    pub max_benign_score: Option<f64>,
+    pub last_anomaly_id: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub hits: i64,
+    pub last_hit_at: Option<i64>,
+    pub last_seen_at: i64,
+}
+
+/// One anomaly alert suppressed by a learned rule (Phase 6).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertSuppression {
+    pub id: i64,
+    pub anomaly_id: i64,
+    pub created_at: i64,
+    pub rule_id: Option<i64>,
+    pub kind: String,
+    pub process_name: Option<String>,
+    pub severity: String,
+    pub value: f64,
+    pub unit: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeInfo {

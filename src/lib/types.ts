@@ -242,3 +242,41 @@ export interface AlertTestResult {
   statusCode: number | null;
   error: string | null;
 }
+
+export interface LearnedRule {
+  id: number;
+  createdAt: number;
+  updatedAt: number;
+  kind: string;
+  processName: string;
+  verdict: "benign" | "expected" | "suspicious" | "malicious" | string;
+  source: "user" | "hermes" | string;
+  confidence: number | null;
+  note: string | null;
+  signatureValid: boolean | null;
+  exePath: string | null;
+  sha256: string | null;
+  corroborations: number;
+  autoSuppress: boolean;
+  enabled: boolean;
+  maxBenignValue: number | null;
+  maxBenignScore: number | null;
+  lastAnomalyId: number | null;
+  expiresAt: number | null;
+  hits: number;
+  lastHitAt: number | null;
+  lastSeenAt: number;
+}
+
+export interface AlertSuppression {
+  id: number;
+  anomalyId: number;
+  createdAt: number;
+  ruleId: number | null;
+  kind: string;
+  processName: string | null;
+  severity: string;
+  value: number;
+  unit: string;
+  reason: string;
+}

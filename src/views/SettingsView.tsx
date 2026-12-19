@@ -1,14 +1,38 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { FileJson, FileText, LoaderCircle, RotateCcw, Save, Send } from "lucide-react";
+import { FileJson, FileText, LoaderCircle, RotateCcw, Save, Send, Trash2 } from "lucide-react";
 
 import { ViewHeader } from "../components/layout/ViewHeader";
+import { Badge, type BadgeTone } from "../components/ui/Badge";
 import { FieldRow, NumberField } from "../components/ui/NumberField";
 import { Toast, useToast } from "../components/ui/Toast";
 import { Toggle } from "../components/ui/Toggle";
-import { dateTime, incidentKindLabel, smartTime } from "../lib/format";
+import { dateTime, fmtNum, incidentKindLabel, kindLabel, smartTime } from "../lib/format";
 import { api, errorMessage } from "../lib/ipc";
-import type { AlertStatus, Incident, McpStatus, RuntimeInfo, Settings } from "../lib/types";
+import type {
+  AlertStatus,
+  AlertSuppression,
+  Incident,
+  LearnedRule,
+  McpStatus,
+  RuntimeInfo,
+  Settings,
+} from "../lib/types";
+
+const VERDICT_META: Record<string, { label: string; tone: BadgeTone }> = {
+  benign: { label: "Normal", tone: "healthy" },
+  expected: { label: "Esperada", tone: "healthy" },
+  suspicious: { label: "Sospechosa", tone: "warning" },
+  malicious: { label: "Maliciosa", tone: "critical" },
+};
+
+function verdictMeta(verdict: string): { label: string; tone: BadgeTone } {
+  return VERDICT_META[verdict] ?? { label: verdict, tone: "neutral" };
+}
+
+function sourceLabel(source: string): string {
+  return source === "user" ? "Vos" : source === "hermes" ? "Hermes" : source;
+}
 
 function SettingsSection({
   title,
@@ -51,12 +75,30 @@ export function SettingsView({
   const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
   const [alertStatus, setAlertStatus] = useState<AlertStatus | null>(null);
   const [testingAlert, setTestingAlert] = useState(false);
+  const [rules, setRules] = useState<LearnedRule[]>([]);
+  const [suppressions, setSuppressions] = useState<AlertSuppression[]>([]);
+  const [ruleBusyId, setRuleBusyId] = useState<number | null>(null);
   const [exporting, setExporting] = useState<"json" | "markdown" | null>(null);
   const { toast, showToast, dismiss } = useToast();
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  const refreshLearning = () => {
+    api
+      .listLearnedRules()
+      .then((list) => setRules(list))
+      .catch(() => {
+        /* the learning panel simply shows its empty state */
+      });
+    api
+      .listSuppressions(10)
+      .then((list) => setSuppressions(list))
+      .catch(() => {
+        /* the recent-suppressions list stays hidden */
+      });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -102,9 +144,11 @@ export function SettingsView({
     };
     refreshMcpStatus();
     refreshAlertStatus();
+    refreshLearning();
     const onFocus = () => {
       refreshMcpStatus();
       refreshAlertStatus();
+      refreshLearning();
     };
     window.addEventListener("focus", onFocus);
     return () => {
@@ -179,6 +223,41 @@ export function SettingsView({
       showToast(`No se pudo probar la alerta: ${errorMessage(err)}`, "error");
     } finally {
       setTestingAlert(false);
+    }
+  };
+
+  const handleToggleRule = async (rule: LearnedRule) => {
+    setRuleBusyId(rule.id);
+    try {
+      const next = !rule.enabled;
+      await api.setLearnedRuleEnabled(rule.id, next);
+      refreshLearning();
+      showToast(
+        next
+          ? `Regla reactivada: ${kindLabel(rule.kind)} · ${rule.processName}`
+          : `Regla pausada: ${kindLabel(rule.kind)} · ${rule.processName}`,
+        "success",
+      );
+    } catch (err) {
+      showToast(`No se pudo cambiar la regla: ${errorMessage(err)}`, "error");
+    } finally {
+      setRuleBusyId(null);
+    }
+  };
+
+  const handleDeleteRule = async (rule: LearnedRule) => {
+    setRuleBusyId(rule.id);
+    try {
+      await api.deleteLearnedRule(rule.id);
+      refreshLearning();
+      showToast(
+        `Regla eliminada: ${kindLabel(rule.kind)} · ${rule.processName} (el historial de supresiones se conserva)`,
+        "success",
+      );
+    } catch (err) {
+      showToast(`No se pudo eliminar la regla: ${errorMessage(err)}`, "error");
+    } finally {
+      setRuleBusyId(null);
     }
   };
 
@@ -408,12 +487,12 @@ export function SettingsView({
 
         <SettingsSection
           title="Servidor MCP local"
-          description="Endpoint HTTP de solo lectura para Hermes Agent, escuchando únicamente en loopback."
+          description="Endpoint HTTP en loopback para Hermes Agent: 7 herramientas de solo lectura sobre telemetría y 1 herramienta de feedback que solo escribe la tabla local de reglas aprendidas."
         >
           <div className="grid grid-cols-[minmax(0,1fr)_190px] items-start gap-6">
             <FieldRow
               label="Activar servidor MCP"
-              description="Las herramientas get_today_anomalies, get_latest_postmortem, get_current_health, get_top_offenders, get_anomaly_detail, inspect_process y get_process_activity leen SQLite en modo read-only."
+              description="get_today_anomalies, get_latest_postmortem, get_current_health, get_top_offenders, get_anomaly_detail, inspect_process y get_process_activity leen SQLite en modo read-only; record_alert_feedback solo registra veredictos de aprendizaje (nunca modifica telemetría ni el sistema)."
             >
               <Toggle
                 checked={draft.mcpEnabled}
@@ -448,8 +527,8 @@ export function SettingsView({
                 <>
                   Estado: <span className="text-zinc-200">activo</span> en{" "}
                   <span className="num text-healthy">{mcpStatus.address}</span> — solo loopback,
-                  solo lectura, sin sesiones. Reiniciá Hermes o recargá su configuración MCP si lo
-                  agregaste recién.
+                  7 herramientas de lectura + feedback de aprendizaje. Reiniciá Hermes o recargá su
+                  configuración MCP si lo agregaste recién.
                 </>
               ) : mcpStatus.enabled ? (
                 <>
@@ -607,6 +686,129 @@ export function SettingsView({
               )}
             </span>
           </div>
+        </SettingsSection>
+
+        <SettingsSection
+          title="Aprendizaje y reglas aprendidas"
+          description="Hermes (al investigar cada alerta) o vos (desde Anomalías o respondiendo en Telegram) marcan qué es normal. Una regla benigna confirmada silencia las alertas repetidas del mismo tipo y proceso; las críticas y las que empeoran más de 2× el máximo benigno siempre avisan."
+        >
+          {rules.length === 0 ? (
+            <div className="text-[12px] leading-relaxed text-faint">
+              Todavía no hay reglas aprendidas. Expandí una anomalía en la vista Anomalías y marcá
+              “Es normal” o “Sospechosa”; Hermes también registra su veredicto con
+              record_alert_feedback después de investigar cada alerta.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[11.5px]">
+                <thead>
+                  <tr className="border-b border-line-soft text-[10px] uppercase tracking-wider text-faint">
+                    <th className="py-1.5 pr-3 font-medium">Activa</th>
+                    <th className="py-1.5 pr-3 font-medium">Tipo</th>
+                    <th className="py-1.5 pr-3 font-medium">Proceso</th>
+                    <th className="py-1.5 pr-3 font-medium">Veredicto</th>
+                    <th className="py-1.5 pr-3 font-medium">Origen</th>
+                    <th className="py-1.5 pr-3 font-medium">Conf.</th>
+                    <th className="py-1.5 pr-3 font-medium">Suprimidas</th>
+                    <th className="py-1.5 pr-3 font-medium">Máx. benigno</th>
+                    <th className="py-1.5 pr-3 font-medium">Vence</th>
+                    <th className="py-1.5 font-medium" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rules.map((rule) => {
+                    const meta = verdictMeta(rule.verdict);
+                    const busy = ruleBusyId === rule.id;
+                    return (
+                      <tr key={rule.id} className="border-b border-line-soft/60 last:border-b-0">
+                        <td className="py-2 pr-3">
+                          <Toggle
+                            checked={rule.enabled}
+                            onChange={() => void handleToggleRule(rule)}
+                            disabled={busy}
+                            label={`Regla ${rule.id} activa`}
+                          />
+                        </td>
+                        <td className="py-2 pr-3 text-zinc-200">{kindLabel(rule.kind)}</td>
+                        <td className="num py-2 pr-3 text-zinc-200">{rule.processName}</td>
+                        <td className="py-2 pr-3">
+                          <Badge tone={meta.tone}>{meta.label}</Badge>
+                          {rule.autoSuppress ? (
+                            <span className="ml-1.5 text-[10px] text-faint">auto</span>
+                          ) : null}
+                        </td>
+                        <td className="py-2 pr-3 text-muted">{sourceLabel(rule.source)}</td>
+                        <td className="num py-2 pr-3 text-muted">
+                          {rule.confidence != null ? `${Math.round(rule.confidence * 100)} %` : "—"}
+                          {rule.source === "hermes" ? ` · ${rule.corroborations}/2` : ""}
+                        </td>
+                        <td className="num py-2 pr-3 text-muted">{rule.hits}</td>
+                        <td className="num py-2 pr-3 text-muted">
+                          {rule.maxBenignValue != null ? fmtNum(rule.maxBenignValue, 1) : "—"}
+                        </td>
+                        <td className="num py-2 pr-3 text-muted">
+                          {rule.expiresAt != null ? smartTime(rule.expiresAt) : "—"}
+                        </td>
+                        <td className="py-2">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleToggleRule(rule)}
+                              className="h-7 rounded-md border border-line bg-white/[0.02] px-2 text-[11px] text-zinc-200 transition-colors hover:bg-white/[0.05] disabled:opacity-40"
+                            >
+                              {rule.enabled ? "Pausar" : "Activar"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleDeleteRule(rule)}
+                              title="Eliminar regla"
+                              aria-label={`Eliminar regla de ${rule.processName}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-white/[0.02] text-muted transition-colors hover:bg-critical/10 hover:text-critical disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {rules.some((rule) => rule.note) ? (
+                <div className="mt-2.5 flex flex-col gap-1 text-[10.5px] text-faint">
+                  {rules
+                    .filter((rule) => rule.note)
+                    .slice(0, 4)
+                    .map((rule) => (
+                      <div key={`note-${rule.id}`} className="truncate">
+                        #{rule.id} · {rule.processName}: {rule.note}
+                      </div>
+                    ))}
+                </div>
+              ) : null}
+            </div>
+          )}
+          {suppressions.length > 0 ? (
+            <div className="mt-4 border-t border-line-soft pt-3">
+              <div className="label mb-1.5">Suprimidas recientemente</div>
+              <div className="flex flex-col gap-1 text-[11px] text-muted">
+                {suppressions.map((item) => (
+                  <div key={item.id} className="flex flex-wrap items-center gap-x-2.5">
+                    <span className="num text-faint">{smartTime(item.createdAt)}</span>
+                    <span className="text-zinc-200">
+                      {kindLabel(item.kind)} · {item.processName ?? "—"}
+                    </span>
+                    <span className="num">
+                      {fmtNum(item.value, item.unit === "ms" ? 0 : 1)} {item.unit}
+                    </span>
+                    <span className="text-faint">{item.reason}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </SettingsSection>
 
         <SettingsSection

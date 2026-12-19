@@ -1,8 +1,10 @@
-//! Read-only MCP tools.
+//! MCP tools.
 //!
-//! Every tool opens its own SQLite connection through `Db::open_read_only`
-//! (SQLITE_OPEN_READ_ONLY + `PRAGMA query_only = ON`) and only runs SELECTs.
-//! Nothing in this module can write to the database. Results are plain
+//! The seven read-only tools each open their own SQLite connection through
+//! `Db::open_read_only` (SQLITE_OPEN_READ_ONLY + `PRAGMA query_only = ON`) and
+//! only run SELECTs. The single write-capable tool, `record_alert_feedback`,
+//! is handled by `learning::record_feedback_tool` and only ever touches the
+//! local learning tables (`learned_alert_rules`). Results are plain
 //! `serde_json::Value` objects; the server serializes them compactly (one
 //! line, no whitespace) to save tokens.
 
@@ -19,7 +21,7 @@ use crate::storage::{repository, Db};
 
 use super::protocol::{
     TOOL_ANOMALY_DETAIL, TOOL_HEALTH, TOOL_INSPECT_PROCESS, TOOL_OFFENDERS, TOOL_POSTMORTEM,
-    TOOL_PROCESS_ACTIVITY, TOOL_TODAY,
+    TOOL_PROCESS_ACTIVITY, TOOL_RECORD_FEEDBACK, TOOL_TODAY,
 };
 
 const VALUES_MS_DIGITS: i32 = 0;
@@ -145,8 +147,8 @@ struct TimelinePointSample {
 }
 
 /// Dispatches a `tools/call` by raw tool name. Unknown names are rejected by
-/// the server before reaching here; this function is the read-only gateway to
-/// SQLite.
+/// the server before reaching here; this function is the gateway to SQLite
+/// (read-only for telemetry tools, learning-table writes for feedback).
 pub fn call(db: &Db, name: &str, arguments: Option<&Map<String, Value>>) -> AppResult<Value> {
     let empty = Map::new();
     let args = arguments.unwrap_or(&empty);
@@ -158,6 +160,7 @@ pub fn call(db: &Db, name: &str, arguments: Option<&Map<String, Value>>) -> AppR
         TOOL_ANOMALY_DETAIL => super::forensics::anomaly_detail(db.path(), args),
         TOOL_INSPECT_PROCESS => super::forensics::inspect_process(db.path(), args),
         TOOL_PROCESS_ACTIVITY => super::forensics::process_activity(db.path(), args),
+        TOOL_RECORD_FEEDBACK => crate::learning::record_feedback_tool(db, args),
         other => Err(crate::error::AppError::InvalidInput(format!(
             "herramienta desconocida: {other}"
         ))),

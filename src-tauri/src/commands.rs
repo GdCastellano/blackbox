@@ -8,6 +8,7 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::alerts;
 use crate::error::{AppError, AppResult};
 use crate::export::{self, ExportFormat};
+use crate::learning;
 use crate::models::*;
 use crate::state::AppState;
 use crate::storage::repository;
@@ -123,6 +124,65 @@ pub async fn send_test_alert(settings: Settings) -> AlertTestResult {
             error: Some(format!("no se pudo ejecutar la prueba: {err}")),
         },
     }
+}
+
+/// Records direct user feedback ("es normal" / "sospechosa") for an anomaly
+/// (Phase 6). A benign verdict from the user suppresses repeats immediately.
+#[tauri::command]
+pub fn record_feedback(
+    state: State<'_, AppState>,
+    anomaly_id: i64,
+    verdict: String,
+    reason: Option<String>,
+) -> AppResult<LearnedRule> {
+    let conn = state.db.lock()?;
+    let rule = learning::record_feedback_user(
+        &conn,
+        anomaly_id,
+        verdict.trim(),
+        reason.as_deref(),
+        now_ms(),
+    )?;
+    log::info!(
+        "feedback de usuario registrado: anomalía #{} -> {} (regla #{} auto_suppress={})",
+        anomaly_id,
+        rule.verdict,
+        rule.id,
+        rule.auto_suppress
+    );
+    Ok(rule)
+}
+
+#[tauri::command]
+pub fn list_learned_rules(state: State<'_, AppState>) -> AppResult<Vec<LearnedRule>> {
+    let conn = state.db.lock()?;
+    learning::list_rules(&conn)
+}
+
+#[tauri::command]
+pub fn set_learned_rule_enabled(
+    state: State<'_, AppState>,
+    id: i64,
+    enabled: bool,
+) -> AppResult<bool> {
+    let conn = state.db.lock()?;
+    learning::set_rule_enabled(&conn, id, enabled)
+}
+
+#[tauri::command]
+pub fn delete_learned_rule(state: State<'_, AppState>, id: i64) -> AppResult<bool> {
+    let conn = state.db.lock()?;
+    learning::delete_rule(&conn, id)
+}
+
+#[tauri::command]
+pub fn list_suppressions(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+) -> AppResult<Vec<AlertSuppression>> {
+    let limit = limit.unwrap_or(200).clamp(1, 1000);
+    let conn = state.db.lock()?;
+    learning::list_suppressions(&conn, limit)
 }
 
 #[tauri::command]

@@ -1,4 +1,4 @@
-# BlackBox — monitor de telemetría local (solo lectura, solo loopback).
+# BlackBox — monitor de telemetría local (solo loopback; 7 tools de lectura + 1 feedback de aprendizaje acotado).
 #
 # Insertá este bloque DENTRO de la sección `mcp_servers:` que ya existe en
 # ~/.hermes/config.yaml (con la misma indentación de 2 espacios que las otras

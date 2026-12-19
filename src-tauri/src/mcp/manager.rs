@@ -135,7 +135,7 @@ impl McpManager {
                 }
                 let status = self.status();
                 log::info!(
-                    "servidor MCP de solo lectura escuchando en {}",
+                    "servidor MCP escuchando en {}",
                     status.address.clone().unwrap_or_default()
                 );
                 status

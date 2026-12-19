@@ -1,4 +1,4 @@
-# BlackBox — alertas automáticas por webhook (Fase 5).
+# BlackBox — alertas automáticas por webhook (Fase 5 + aprendizaje Fase 6).
 #
 # 1) En ~/.hermes/.env agregá las variables de hermes/env.alerts.fragment
 #    (WEBHOOK_ENABLED, WEBHOOK_PORT y WEBHOOK_SECRET; el secreto debe coincidir
@@ -9,6 +9,9 @@
 #
 # El adaptador escucha SOLO en loopback (127.0.0.1:8644) y valida la firma
 # X-Webhook-Signature-V2 = hex HMAC-SHA256(secret, "<timestamp>.<body>").
+# `mirror_to_session: true` copia el mensaje entregado a la sesión de Telegram
+# para que, si el usuario responde "es normal" o "eso fue raro", Hermes tenga
+# contexto y pueda registrar el feedback con userConfirmed=true.
 platforms:
   webhook:
     enabled: true
@@ -21,6 +24,7 @@ platforms:
             - blackbox.anomaly
             - blackbox.incident
             - blackbox.test
+          mirror_to_session: true
           prompt: |
             BlackBox (monitor de vuelo local de esta laptop) envió un evento nuevo.
             Evento JSON:
@@ -29,16 +33,19 @@ platforms:
             Cargá el skill blackbox-diagnostics y usá las herramientas MCP mcp__blackbox__* antes de concluir.
 
             Reglas por tipo de evento:
-            - Si event_type es "blackbox.test": respondé en español (voseo), en 1-2 líneas, confirmando que la conexión de alertas BlackBox -> Hermes -> Telegram funciona. No investigues procesos.
+            - Si event_type es "blackbox.test": respondé en español (voseo), en 1-2 líneas, confirmando que la conexión de alertas BlackBox -> Hermes -> Telegram funciona. No investigues procesos ni registres feedback.
             - Si event_type es "blackbox.anomaly": llamá mcp__blackbox__get_anomaly_detail con el id de la anomalía; inspeccioná el proceso top con mcp__blackbox__inspect_process (pid o nombre) y mcp__blackbox__get_process_activity para ver si es un pico aislado o reincidente. Podés apoyarte en mcp__blackbox__get_current_health y mcp__blackbox__get_today_anomalies.
-            - Si event_type es "blackbox.incident": llamá mcp__blackbox__get_latest_postmortem y mcp__blackbox__get_current_health; revisá el proceso top del último latido y los errores críticos del Visor de Eventos.
+              Después de llegar a tu veredicto, llamá mcp__blackbox__record_alert_feedback con: anomalyId, verdict ("benign" o "expected" si es normal/esperado; "suspicious" o "malicious" si es raro), reason breve con la evidencia observada, confidence (0 a 1), signatureValid (true solo si inspect_process confirmó firma Authenticode válida; false si no tiene; omitilo si no se pudo verificar) y exePath/sha256 si los tenés. En este flujo automático no uses userConfirmed.
+            - Si event_type es "blackbox.incident": llamá mcp__blackbox__get_latest_postmortem y mcp__blackbox__get_current_health; revisá el proceso top del último latido y los errores críticos del Visor de Eventos. No hay una anomalía puntual: no llames a record_alert_feedback.
+
+            Si el usuario responde en Telegram a un mensaje de alerta ya entregado (lo tenés en la sesión porque la ruta usa mirror_to_session) diciendo que eso es normal/esperado o que fue raro/sospechoso, llamá mcp__blackbox__record_alert_feedback con el anomalyId de esa alerta, verdict "benign" o "suspicious" según el usuario, reason citando su respuesta y userConfirmed: true. Solo cuando el usuario lo haya dicho explícitamente.
 
             Escribí el mensaje final para Telegram en español rioplatense (voseo), breve y claro:
             1. Qué pasó (hora local, tipo, valor vs umbral o datos del incidente).
             2. Qué encontraste (proceso, ruta, firma digital, hash SHA-256, padre, conexiones TCP/UDP, prevalencia). Solo evidencia observada; si falta un dato, decilo.
             3. Veredicto y confianza: normal / sospechoso / indicios de proceso malicioso. Las banderas heurísticas no prueban malware: explicá la evidencia y evitá afirmar "malicioso" sin sustento.
             4. Qué podés hacer: 2-3 acciones concretas para el usuario.
-            No ejecutes acciones sobre el sistema, no mates procesos y no modifiques archivos: solo lectura e investigación. Respondé únicamente con el mensaje final para Telegram.
+            No ejecutes acciones sobre el sistema, no mates procesos y no modifiques archivos: solo lectura e investigación (la única escritura permitida es record_alert_feedback sobre la tabla local de aprendizaje de BlackBox). Respondé únicamente con el mensaje final para Telegram.
           skills:
             - blackbox-diagnostics
           deliver: telegram

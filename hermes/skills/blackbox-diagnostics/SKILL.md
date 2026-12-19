@@ -1,7 +1,7 @@
 ---
 name: blackbox-diagnostics
 description: Telemetría de la laptop y diagnóstico de cuelgues.
-version: 1.1.0
+version: 1.2.0
 author: Anabella A
 license: MIT
 metadata:
@@ -11,7 +11,7 @@ metadata:
 
 # BlackBox Diagnostics Skill
 
-BlackBox es un grabador de vuelo (flight recorder) local para esta laptop Windows: muestrea CPU, RAM, disco (latencia, cola, MB/s), procesos y sensores cada segundo en SQLite, detecta micro-anomalías y congela los minutos previos cuando una sesión no se cierra limpiamente. Este skill indica cuándo y cómo consultar sus herramientas MCP de solo lectura (`mcp__blackbox__*`) para diagnosticar lentitud, congelamientos, procesos problemáticos y alertas automáticas de anomalías o incidentes, y cómo redactar una respuesta breve. No modifica nada: la telemetría es de solo lectura y vive solo en esta máquina (`127.0.0.1`).
+BlackBox es un grabador de vuelo (flight recorder) local para esta laptop Windows: muestrea CPU, RAM, disco (latencia, cola, MB/s), procesos y sensores cada segundo en SQLite, detecta micro-anomalías y congela los minutos previos cuando una sesión no se cierra limpiamente. Este skill indica cuándo y cómo consultar sus herramientas MCP (`mcp__blackbox__*`) para diagnosticar lentitud, congelamientos, procesos problemáticos y alertas automáticas de anomalías o incidentes, cómo redactar una respuesta breve y cómo registrar el aprendizaje de falsas alarmas. Siete herramientas son de solo lectura; `mcp__blackbox__record_alert_feedback` es la única de escritura y solo actualiza la tabla local de reglas aprendidas (nunca la telemetría ni el sistema). Todo vive solo en esta máquina (`127.0.0.1`).
 
 ## When to Use
 
@@ -38,8 +38,8 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 ```
 
 - La URL es solo loopback (`127.0.0.1:47821`). Si Hermes corre en WSL2, hace falta networking espejado de WSL (`networkingMode=mirrored`) o la IP del host; nunca sugieras exponer el puerto en `0.0.0.0`.
-- Hermes expone las herramientas con el prefijo `mcp__blackbox__`; todas son de solo lectura y anuncian `readOnlyHint: true`.
-- **Alertas automáticas** (opcional): BlackBox puede enviar un webhook HMAC firmado a `http://127.0.0.1:8644/webhooks/blackbox` (ruta `blackbox` del adaptador webhook de Hermes, configurada en `~/.hermes/config.yaml` con `deliver: telegram`) cuando aparece una anomalía nueva o un incidente post-mortem. El evento llega como JSON con `event_type` (`blackbox.anomaly`, `blackbox.incident` o `blackbox.test`) y el id correspondiente.
+- Hermes expone las herramientas con el prefijo `mcp__blackbox__`. Siete son de solo lectura y anuncian `readOnlyHint: true`; `mcp__blackbox__record_alert_feedback` es la única de escritura (`readOnlyHint: false`, `destructiveHint: false`) y solo escribe la tabla local `learned_alert_rules`.
+- **Alertas automáticas** (opcional): BlackBox puede enviar un webhook HMAC firmado a `http://127.0.0.1:8644/webhooks/blackbox` (ruta `blackbox` del adaptador webhook de Hermes, configurada en `~/.hermes/config.yaml` con `deliver: telegram` y `mirror_to_session: true`) cuando aparece una anomalía nueva o un incidente post-mortem. El evento llega como JSON con `event_type` (`blackbox.anomaly`, `blackbox.incident` o `blackbox.test`) y el id correspondiente.
 
 ## Quick Reference
 
@@ -49,9 +49,10 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 | ¿Qué anomalías hubo hoy? | `mcp__blackbox__get_today_anomalies` | Total del día (hora local), conteo por tipo (SSD, CPU, RAM, térmica) y severidad, pico más grave con hora y procesos involucrados, y lista reciente (`limit` 1-100, por defecto 20). |
 | ¿Se congeló o se apagó a la fuerza? | `mcp__blackbox__get_latest_postmortem` | Último incidente: tipo, picos, procesos top al último latido, línea de tiempo resumida de los 60 s previos y errores críticos del Visor de Eventos. |
 | ¿Qué proceso es el peor? | `mcp__blackbox__get_top_offenders` | Procesos que más aparecieron como top durante anomalías en las últimas N horas (`hours` 1-720, por defecto 24), con conteo, tipos, críticas, peor score y última aparición. |
-| Detalle de una anomalía | `mcp__blackbox__get_anomaly_detail` | Por `anomalyId`: tipo, severidad, inicio/pico/fin (hora local), valor vs umbral, score, mensaje, proceso top y snapshot de contexto del segundo pico (métricas y procesos top). |
+| Detalle de una anomalía | `mcp__blackbox__get_anomaly_detail` | Por `anomalyId`: tipo, severidad, inicio/pico/fin (hora local), valor vs umbral, score, mensaje, proceso top, snapshot de contexto del segundo pico, si fue suprimida (`suppression`) y la regla aprendida vigente (`learnedRule`) si existe. |
 | ¿Es sospechoso ese proceso? | `mcp__blackbox__inspect_process` | Evidencia forense de solo lectura por `pid` o `name`: ruta, línea de comando, inicio, padre y cadena de padres, SHA-256, firma Authenticode y firmante, versión, conexiones TCP/UDP, prevalencia en BlackBox y banderas heurísticas. Si no está corriendo, devuelve actividad histórica. |
 | ¿Es un pico aislado o reincidente? | `mcp__blackbox__get_process_activity` | Últimas N horas (`hours` 1-720): veces como proceso top, primera/última vez, picos de CPU/RAM/lectura/escritura y anomalías atribuidas (total, críticas, por tipo e ids recientes). |
+| Registrar aprendizaje de una alerta | `mcp__blackbox__record_alert_feedback` | Única herramienta de escritura: guarda el veredicto (`benign`/`expected`/`suspicious`/`malicious`) para `anomalyId` en la tabla local de reglas aprendidas. Con `signatureValid: true` y 2 corroboraciones de Hermes, o con `userConfirmed: true`, una regla benigna suprime las próximas alertas iguales. |
 
 ## Procedure
 
@@ -70,16 +71,32 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 
 Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__raw__}`. Seguí este flujo antes de escribir la respuesta:
 
-1. **Mirá `event_type`.** Si es `blackbox.test`, confirmá en 1-2 líneas que la conexión de alertas BlackBox -> Hermes -> Telegram funciona; no investigues procesos. Si es `blackbox.anomaly`, seguí con el id de `anomaly.id`; si es `blackbox.incident`, con `incident.id`.
-2. **Anomalía.** Llamá `mcp__blackbox__get_anomaly_detail` con `anomalyId`. Después inspeccioná el proceso top del payload/contexto con `mcp__blackbox__inspect_process` (`pid` o nombre exacto) y `mcp__blackbox__get_process_activity` (24 h). Si hace falta contexto, sumá `mcp__blackbox__get_current_health` y `mcp__blackbox__get_today_anomalies`.
-3. **Incidente.** Llamá `mcp__blackbox__get_latest_postmortem` y `mcp__blackbox__get_current_health`; revisá el proceso top del último latido y los errores críticos correlacionados del Event Log.
-4. **Interpretá la evidencia con prudencia.** Las banderas de `inspect_process` (`unsigned_file`, `user_writable_path`, `system_name_outside_system_dir`, `signature_not_valid`) son señales heurísticas, no un veredicto de malware. Un proceso legítimo sin firma en AppData puede ser normal; un binario de sistema en una ruta de usuario sí es fuerte. Usá el historial (`prevalence`, `get_process_activity`) para distinguir un pico nuevo de un reincidente, y `notes` cuando la ruta o la firma no se pudieron leer.
-5. **Respondé para Telegram** con este formato exacto (breve, en español rioplatense):
+1. **Mirá `event_type`.** Si es `blackbox.test`, confirmá en 1-2 líneas que la conexión de alertas BlackBox -> Hermes -> Telegram funciona; no investigues procesos ni registres feedback. Si es `blackbox.anomaly`, seguí con el id de `anomaly.id`; si es `blackbox.incident`, con `incident.id`.
+2. **Anomalía.** Llamá `mcp__blackbox__get_anomaly_detail` con `anomalyId` (mirá también `learnedRule`/`suppression` si vienen). Después inspeccioná el proceso top del payload/contexto con `mcp__blackbox__inspect_process` (`pid` o nombre exacto) y `mcp__blackbox__get_process_activity` (24 h). Si hace falta contexto, sumá `mcp__blackbox__get_current_health` y `mcp__blackbox__get_today_anomalies`.
+3. **Incidente.** Llamá `mcp__blackbox__get_latest_postmortem` y `mcp__blackbox__get_current_health`; revisá el proceso top del último latido y los errores críticos correlacionados del Event Log. Los incidentes no tienen anomalía puntual: no llames a `record_alert_feedback`.
+4. **Aprendizaje (solo anomalías).** Después de tu veredicto, llamá `mcp__blackbox__record_alert_feedback` con:
+   - `anomalyId`: el id investigado.
+   - `verdict`: `benign` o `expected` si es normal/esperado (por ejemplo, un pico recurrente de un proceso firmado y conocido); `suspicious` o `malicious` si es raro o hay indicios serios.
+   - `reason`: motivo breve con evidencia observada.
+   - `confidence`: 0 a 1.
+   - `signatureValid`: `true` solo si `inspect_process` confirmó firma Authenticode válida; `false` si no tiene firma válida; omitilo si no se pudo verificar.
+   - `exePath` y `sha256` si los observaste.
+   - No uses `userConfirmed` en el flujo automático.
+   La regla benigna de Hermes requiere 2 corroboraciones con firma válida para empezar a suprimir; el usuario puede confirmarla antes (ver abajo). Un veredicto sospechoso/malicioso anula una regla benigna previa y nunca suprime.
+5. **Respuesta del usuario a una alerta entregada.** La ruta tiene `mirror_to_session: true`, así que el mensaje que enviaste queda en la sesión de Telegram. Si el usuario responde "es normal", "ignoralo" o "eso fue raro", llamá `mcp__blackbox__record_alert_feedback` con el `anomalyId` de esa alerta, el `verdict` correspondiente (`benign`/`expected` o `suspicious`) y `userConfirmed: true`, citando su respuesta en `reason`. Solo cuando el usuario lo haya dicho explícitamente.
+6. **Interpretá la evidencia con prudencia.** Las banderas de `inspect_process` (`unsigned_file`, `user_writable_path`, `system_name_outside_system_dir`, `signature_not_valid`) son señales heurísticas, no un veredicto de malware. Un proceso legítimo sin firma en AppData puede ser normal; un binario de sistema en una ruta de usuario sí es fuerte. Usá el historial (`prevalence`, `get_process_activity`) para distinguir un pico nuevo de un reincidente, y `notes` cuando la ruta o la firma no se pudieron leer.
+7. **Respondé para Telegram** con este formato exacto (breve, en español rioplatense):
    - **Qué pasó**: hora local, tipo de anomalía/incidente y valor vs umbral (o datos del incidente).
    - **Qué encontré**: proceso, ruta, firma, SHA-256, padre, conexiones TCP/UDP y prevalencia; aclarando lo ausente.
    - **Veredicto y confianza**: normal / sospechoso / indicios de proceso malicioso, con el motivo y la evidencia. No afirmes "malicioso" sin sustento; si no alcanza la evidencia, decilo.
    - **Qué podés hacer**: 2-3 acciones concretas para el usuario.
-6. **Solo lectura.** Desde una alerta no ejecutes acciones sobre el sistema, no mates procesos ni escribas archivos; si el usuario decide actuar, lo hace él (o lo autoriza explícitamente en el chat).
+8. **Límites.** Desde una alerta no ejecutes acciones sobre el sistema, no mates procesos ni escribas archivos; si el usuario decide actuar, lo hace él (o lo autoriza explícitamente en el chat). La única escritura permitida es `record_alert_feedback` sobre la tabla local de aprendizaje.
+
+## Aprendizaje de falsas alarmas
+
+- **Qué hace.** BlackBox guarda una regla por `tipo + proceso normalizado` con veredicto, origen (`hermes` o `user`), confianza, firma, máximo benigno y vencimiento (30 días para Hermes, 90 días para el usuario). Podés revisarlas, pausarlas o borrarlas en BlackBox > Ajustes > Aprendizaje y reglas aprendidas.
+- **Supresión.** Una regla benigna activa suprime las anomalías `warning` repetidas del mismo tipo y proceso: BlackBox las registra en el feed con la marca "suprimida" y no envía webhook ni Telegram. Las **críticas** siempre alertan, y las que **empeoran más de 2×** el máximo benigno aprendido (valor o score) vuelven a alertar sin cooldown.
+- **Cuándo marcar benigno.** Solo con evidencia: proceso firmado con Authenticode válido o ruta de sistema esperada, sin banderas heurísticas, con historial reincidente y de impacto bajo. Ante duda, `suspicious` o no registres veredicto.
 
 ### Formato de respuesta recomendado
 
@@ -96,7 +113,10 @@ Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__r
 - **Event Log vacío**: `eventLogErrors: []` con `eventLogNote` significa que no hubo eventos críticos correlacionados en la ventana; no es un fallo de la herramienta.
 - **Ventanas resumidas**: la línea de tiempo del post-mortem muestrea cada ~5 s más los extremos (pico de latencia y de CPU); no todos los segundos están listados.
 - **WSL2**: `127.0.0.1` dentro de WSL2 no es el loopback de Windows salvo con networking espejado; no sugieras abrir el puerto en `0.0.0.0`.
-- **Solo lectura**: ninguna herramienta escribe en la base ni en el sistema; no intentes "arreglar" nada con ellas.
+- **Solo lectura salvo el aprendizaje**: las siete herramientas de lectura no escriben en la base ni en el sistema; `record_alert_feedback` solo escribe la tabla local `learned_alert_rules`. No intentes "arreglar" nada con ellas.
+- **No marques benigno sin evidencia**: un proceso sin firma, en ruta de usuario o con banderas heurísticas no debería recibir `benign`/`expected`; ante duda usá `suspicious` o no registres feedback.
+- **`userConfirmed` no se inventa**: solo `true` cuando el usuario dijo explícitamente que la anomalía es normal/esperada o rara/sospechosa; una regla confirmada por el usuario suprime de inmediato.
+- **Incidentes sin feedback**: `record_alert_feedback` requiere `anomalyId`; los incidentes post-mortem no tienen anomalía puntual y nunca se suprimen.
 - **Banderas heurísticas ≠ malware**: `unsigned_file`, `user_writable_path` o `system_name_outside_system_dir` son indicios; combinalos con firma, ruta, padre, red y prevalencia antes de un veredicto.
 - **`inspect_process` sin ruta**: si `file` es `null` o `notes` dice que no se pudo leer la ruta/firma (proceso protegido o ya terminado), informalo como limitación y no inventes la firma ni el hash.
 
@@ -105,3 +125,4 @@ Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__r
 - Antes de responder, confirmá que cada número citado salió de una herramienta y que `stale` fue chequeado.
 - Si el usuario dice que BlackBox no está corriendo, pedile que lo abra (o que lo inicie con Windows) y volvé a consultar `mcp__blackbox__get_current_health` para confirmar que `stale` pasa a `false`.
 - En una alerta, verificá que citaste solo datos observados de `get_anomaly_detail`/`inspect_process`/`get_process_activity`/`get_latest_postmortem` y que el veredicto tiene el nivel de confianza explícito.
+- Si registraste feedback, confirmá que `mcp__blackbox__record_alert_feedback` respondió `"ok":true` y que el veredicto coincide con el mensaje enviado (no reportes al usuario un veredicto distinto del aprendido).

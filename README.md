@@ -2,7 +2,7 @@
 
 Ultra-lightweight Windows telemetry monitor and **flight recorder** built with Tauri v2 (Rust + React/TypeScript/Tailwind).
 
-BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `synchronous = FULL`) so the last seconds before a hard freeze survive a power cut, flags micro-anomalies (SSD latency, sustained CPU, RAM pressure, thermals), freezes a post-mortem snapshot when the previous session died uncleanly (plus correlated Windows Event Log records), and exposes a local read-only MCP server for Hermes Agent at `http://127.0.0.1:47821/mcp`. On new anomalies or post-mortem incidents it also sends a signed loopback webhook to Hermes Agent, which investigates with the read-only forensics tools (`get_anomaly_detail`, `inspect_process`, `get_process_activity`) and reports to Telegram.
+BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `synchronous = FULL`) so the last seconds before a hard freeze survive a power cut, flags micro-anomalies (SSD latency, sustained CPU, RAM pressure, thermals), freezes a post-mortem snapshot when the previous session died uncleanly (plus correlated Windows Event Log records), and exposes a local MCP server for Hermes Agent at `http://127.0.0.1:47821/mcp` (seven read-only telemetry/forensics tools plus one feedback writer that only updates the local learning rules). On new anomalies or post-mortem incidents it sends a signed loopback webhook to Hermes Agent, which investigates with the forensics tools, reports to Telegram, and records what is normal; corroborated benign rules (from Hermes or the user) suppress repeated false alarms while critical or worsening anomalies always alert.
 
 ## Status (phase plan)
 
@@ -13,8 +13,9 @@ BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `sy
 | 3 | React UI: Live Monitor, Post-Mortem scrubber, Anomalies, Settings | **Done** |
 | 4 | Read-only MCP server, Hermes config snippet, `SKILL.md` | **Done** |
 | 5 | Hermes alert webhook (outbox + retries), process forensics MCP tools, Settings panel | **Done** |
+| 6 | Learned alert rules (schema v3), `record_alert_feedback` MCP tool, false-alarm suppression, Anomalies feedback buttons + Settings rules panel | **Done** |
 
-Feature specification and task logs: [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md) (phases 1–4 and T9) and [`odd/tasks/blackbox-hermes-alerts.md`](odd/tasks/blackbox-hermes-alerts.md) (phase 5).
+Feature specification and task logs: [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md) (phases 1–4 and T9), [`odd/tasks/blackbox-hermes-alerts.md`](odd/tasks/blackbox-hermes-alerts.md) (phase 5) and [`odd/tasks/blackbox-learning.md`](odd/tasks/blackbox-learning.md) (phase 6).
 
 ## Requirements
 
@@ -49,8 +50,8 @@ The 10-minute CSV log is not committed; the numbers above and the baseline compa
 
 - SQLite database: `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (WAL mode, written with `synchronous = FULL`)
 - Logs: Tauri log directory for `com.blackbox.desktop`
-- Local MCP endpoint (read-only): `http://127.0.0.1:47821/mcp` (loopback only; toggle + port under Settings → Servidor MCP local)
-- Alert outbox: `alert_outbox` table inside the same SQLite DB; delivery goes to Hermes' loopback webhook (`http://127.0.0.1:8644/webhooks/blackbox`) when enabled in Settings → Alertas Hermes
+- Local MCP endpoint: `http://127.0.0.1:47821/mcp` (loopback only; toggle + port under Settings → Servidor MCP local). Seven read-only telemetry/forensics tools plus `record_alert_feedback`, the only write-capable tool, restricted to the local learning tables.
+- Alert outbox (`alert_outbox`) and learned rules (`learned_alert_rules`, `alert_suppressions`): tables inside the same SQLite DB (schema v3); delivery goes to Hermes' loopback webhook (`http://127.0.0.1:8644/webhooks/blackbox`) when enabled in Settings → Alertas Hermes
 
 ## Hermes Agent integration (MCP)
 
@@ -64,12 +65,19 @@ The 10-minute CSV log is not committed; the numbers above and the baseline compa
   ```
 
 - Install the skill at `~/.hermes/skills/blackbox-diagnostics/SKILL.md` (source: `hermes/skills/blackbox-diagnostics/SKILL.md`).
-- Tools exposed (Hermes prefixes them with `mcp__blackbox__`): `get_current_health`, `get_today_anomalies`, `get_top_offenders`, `get_latest_postmortem`, `get_anomaly_detail`, `inspect_process`, `get_process_activity`. All read-only (`readOnlyHint: true`) with compact JSON output; `inspect_process` covers executable path, SHA-256, Authenticode signature/signer, parent chain, TCP/UDP endpoints, prevalence and heuristic indicators (not a malware verdict).
+- Tools exposed (Hermes prefixes them with `mcp__blackbox__`): read-only (`readOnlyHint: true`) `get_current_health`, `get_today_anomalies`, `get_top_offenders`, `get_latest_postmortem`, `get_anomaly_detail`, `inspect_process`, `get_process_activity`, plus `record_alert_feedback` (`readOnlyHint: false`, `destructiveHint: false`), which only upserts a learned rule for an anomaly and never modifies telemetry or the OS. Compact JSON output; `inspect_process` covers executable path, SHA-256, Authenticode signature/signer, parent chain, TCP/UDP endpoints, prevalence and heuristic indicators (not a malware verdict).
 - From WSL2, `127.0.0.1` only reaches Windows with mirrored networking (`networkingMode=mirrored`); the server itself never binds beyond loopback.
 
 ### Automatic alerts (Phase 5)
 
-- Enable the Hermes webhook adapter in `~/.hermes/.env` with `hermes/env.alerts.fragment` (`WEBHOOK_ENABLED=true`, `WEBHOOK_PORT=8644`, `WEBHOOK_SECRET=<64-hex secret>`) and add the `platforms.webhook` block from `hermes/webhook.config.yaml.fragment` to `~/.hermes/config.yaml`. The adapter binds **only** `127.0.0.1:8644`; the route `blackbox` validates `X-Webhook-Signature-V2 = hex HMAC-SHA256(secret, "<timestamp>.<body>")`, loads the `blackbox-diagnostics` skill and delivers the agent's final answer to Telegram (`deliver: telegram`).
+- Enable the Hermes webhook adapter in `~/.hermes/.env` with `hermes/env.alerts.fragment` (`WEBHOOK_ENABLED=true`, `WEBHOOK_PORT=8644`, `WEBHOOK_SECRET=<64-hex secret>`) and add the `platforms.webhook` block from `hermes/webhook.config.yaml.fragment` to `~/.hermes/config.yaml`. The adapter binds **only** `127.0.0.1:8644`; the route `blackbox` validates `X-Webhook-Signature-V2 = hex HMAC-SHA256(secret, "<timestamp>.<body>")`, loads the `blackbox-diagnostics` skill and delivers the agent's final answer to Telegram (`deliver: telegram`, `mirror_to_session: true` so Telegram replies keep the alert in context).
 - In BlackBox → **Ajustes → Alertas Hermes (Telegram)** enable alerts, paste the same secret (stored locally in the BlackBox SQLite DB, never logged), pick minimum severity (`warning`/`critical`), cooldown per anomaly kind + top process (default 900 s) and hourly cap (default 12), and use **Probar alerta** to send a signed `blackbox.test` event through the current form values. `get_alert_status` feeds the delivery pill (pending/failed/last sent/last error).
 - Events (`event_type`): `blackbox.anomaly` on a new qualifying anomaly episode (a warning that later turns critical alerts once), `blackbox.incident` when a post-mortem incident is created at startup, `blackbox.test` from the Test button. Alerts are queued in the `alert_outbox` table (schema v2) and retried with backoff up to 5 attempts; non-2xx or Hermes `{"status":"ignored"}` responses count as failures. Request IDs are stable per outbox row (`blackbox-<kind>-<id>-<createdAt>`), so replays are deduplicated while database resets do not collide.
-- Restart the gateway after changing Hermes config: `hermes gateway restart` (verify `GET http://127.0.0.1:8644/health` → `{"status":"ok","platform":"webhook"}` and `hermes mcp test blackbox` → 7 tools).
+- Restart the gateway after changing Hermes config: `hermes gateway restart` (verify `GET http://127.0.0.1:8644/health` → `{"status":"ok","platform":"webhook"}` and `hermes mcp test blackbox` → 8 tools).
+
+### Learned alert suppression (Phase 6)
+
+- Schema v3 adds `learned_alert_rules` (one rule per anomaly `kind` + normalized top process) and `alert_suppressions` (audit log of anomalies silenced by a rule). Migration `003_learning.sql` upgrades v1/v2 databases in place.
+- Feedback comes from Hermes via `mcp__blackbox__record_alert_feedback` (after investigating a `blackbox.anomaly`) or directly from the user: **Anomalías → expandir → “Es normal” / “Sospechosa”**, or a Telegram reply to a delivered alert (`userConfirmed: true`). User confirmations suppress immediately (90-day TTL); Hermes-sourced benign rules need 2 corroborations with a valid Authenticode signature (30-day TTL). `suspicious`/`malicious` never suppress and override a previous benign rule.
+- Before enqueueing a webhook, `enqueue_anomaly_alerts` consults the active rule: repeated `warning` anomalies covered by a benign rule are recorded in `alert_suppressions` and in the feed with a **suprimida** badge, and no outbox row/Telegram message is produced. Critical anomalies ignore learned rules; warnings whose value or score exceeds 2× the learned benign maximum re-alert (skipping cooldown; hourly cap still applies). Incidents are never suppressed.
+- **Ajustes → Aprendizaje y reglas aprendidas** lists rules (verdict, source, corroborations, hits, max benign value, expiry, note), allows pausing/reactivating or deleting them, and shows recently suppressed anomalies. `get_anomaly_detail` exposes `suppression` and `learnedRule` when present.

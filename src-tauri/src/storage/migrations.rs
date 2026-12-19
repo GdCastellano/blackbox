@@ -3,13 +3,15 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
 const SCHEMA_V1: &str = include_str!("../../migrations/001_init.sql");
 /// v2: Hermes alert outbox + alert settings.
 const SCHEMA_V2: &str = include_str!("../../migrations/002_hermes_alerts.sql");
+/// v3: learned alert rules + suppression log.
+const SCHEMA_V3: &str = include_str!("../../migrations/003_learning.sql");
 
 /// Applies pending migrations inside a transaction. The SQL files themselves
 /// set `PRAGMA user_version`.
@@ -30,6 +32,11 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
         tx.execute_batch(SCHEMA_V2)?;
         tx.commit()?;
     }
+    if version < 3 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V3)?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -47,16 +54,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_schema_reaches_version_2_with_alert_outbox() {
+    fn fresh_schema_reaches_current_version_with_alert_and_learning_tables() {
         let conn = test_connection();
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM alert_outbox", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(count, 0);
+        for table in ["alert_outbox", "learned_alert_rules", "alert_suppressions"] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing table {table}");
+        }
         let settings: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM settings WHERE key LIKE 'hermes.alerts.%'",
@@ -80,7 +93,7 @@ mod tests {
         let after: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(after, 2);
+        assert_eq!(after, SCHEMA_VERSION);
         let rows: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM settings WHERE key = 'hermes.alerts.url'",
@@ -89,5 +102,30 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rows, 1);
+        let rules: i64 = conn
+            .query_row("SELECT COUNT(*) FROM learned_alert_rules", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rules, 0);
+    }
+
+    #[test]
+    fn v2_database_is_upgraded_to_v3() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(SCHEMA_V2).unwrap();
+        let before: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, 2);
+        apply(&mut conn).unwrap();
+        let after: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, 3);
+        let rules: i64 = conn
+            .query_row("SELECT COUNT(*) FROM learned_alert_rules", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rules, 0);
     }
 }

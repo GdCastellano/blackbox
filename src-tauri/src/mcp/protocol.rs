@@ -28,8 +28,9 @@ pub const TOOL_OFFENDERS: &str = "get_top_offenders";
 pub const TOOL_ANOMALY_DETAIL: &str = "get_anomaly_detail";
 pub const TOOL_INSPECT_PROCESS: &str = "inspect_process";
 pub const TOOL_PROCESS_ACTIVITY: &str = "get_process_activity";
+pub const TOOL_RECORD_FEEDBACK: &str = "record_alert_feedback";
 
-pub const TOOL_NAMES: [&str; 7] = [
+pub const TOOL_NAMES: [&str; 8] = [
     TOOL_TODAY,
     TOOL_POSTMORTEM,
     TOOL_HEALTH,
@@ -37,6 +38,7 @@ pub const TOOL_NAMES: [&str; 7] = [
     TOOL_ANOMALY_DETAIL,
     TOOL_INSPECT_PROCESS,
     TOOL_PROCESS_ACTIVITY,
+    TOOL_RECORD_FEEDBACK,
 ];
 
 fn read_only_annotations(title: &str) -> Value {
@@ -45,6 +47,18 @@ fn read_only_annotations(title: &str) -> Value {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
+        "openWorldHint": false
+    })
+}
+
+/// Annotations for the only write-capable tool: it only upserts a learned
+/// rule in BlackBox' local learning table (never telemetry or the OS).
+fn learning_write_annotations(title: &str) -> Value {
+    json!({
+        "title": title,
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
         "openWorldHint": false
     })
 }
@@ -112,7 +126,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_ANOMALY_DETAIL,
-            "description": "Detalle completo de una anomalía por id: tipo, severidad, inicio/pico/fin (hora local), valor vs umbral, score, mensaje, proceso top y el snapshot de contexto del segundo pico (métricas y procesos top). Solo lectura.",
+            "description": "Detalle completo de una anomalía por id: tipo, severidad, inicio/pico/fin (hora local), valor vs umbral, score, mensaje, proceso top, el snapshot de contexto del segundo pico (métricas y procesos top), si fue suprimida por una regla aprendida (suppression) y la regla vigente para ese tipo y proceso (learnedRule), si existe. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -173,6 +187,58 @@ pub fn tool_definitions() -> Value {
                 "additionalProperties": false
             },
             "annotations": read_only_annotations("Actividad de proceso")
+        },
+        {
+            "name": TOOL_RECORD_FEEDBACK,
+            "description": "Registra el aprendizaje de una alerta investigada (solo escribe la tabla local de reglas aprendidas; nunca modifica telemetría ni el sistema). Tras investigar una anomalía, usala para que BlackBox deje de alertar por falsos positivos recurrentes: verdict benign/expected con signatureValid=true y 2 corroboraciones de Hermes activa la supresión automática; el usuario confirmándolo (userConfirmed=true) la activa de inmediato. verdict suspicious/malicious anula una regla benigna previa y nunca suprime. Las anomalías críticas y las que empeoran más de 2x el máximo benigno siempre alertan.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "anomalyId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Id de la anomalía investigada (campo anomaly.id de la alerta o id de get_today_anomalies)."
+                    },
+                    "verdict": {
+                        "type": "string",
+                        "enum": ["benign", "expected", "suspicious", "malicious"],
+                        "description": "benign/expected = normal o esperado; suspicious/malicious = raro o malicioso."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "maxLength": 500,
+                        "description": "Motivo breve del veredicto (evidencia observada)."
+                    },
+                    "confidence": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "Confianza del veredicto (0 a 1)."
+                    },
+                    "signatureValid": {
+                        "type": "boolean",
+                        "description": "true solo si inspect_process confirmó firma Authenticode válida; false si no tiene firma válida; omitir si no se pudo verificar."
+                    },
+                    "exePath": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "Ruta del ejecutable observada por inspect_process, si se conoce."
+                    },
+                    "sha256": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "description": "SHA-256 del ejecutable observado por inspect_process, si se conoce."
+                    },
+                    "userConfirmed": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "true solo si el usuario confirmó explícitamente (por ejemplo respondiendo al mensaje de Telegram) que la anomalía es normal o esperada."
+                    }
+                },
+                "required": ["anomalyId", "verdict"],
+                "additionalProperties": false
+            },
+            "annotations": learning_write_annotations("Registrar aprendizaje de alerta")
         }
     ])
 }
@@ -192,7 +258,7 @@ pub fn initialize_result(requested_protocol: Option<&str>) -> Value {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
         },
-        "instructions": "BlackBox expone telemetría de solo lectura de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día, get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia) y get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado."
+        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día, get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia) y get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado. Después de investigar una anomalía, registrá tu veredicto con record_alert_feedback (única herramienta de escritura: solo actualiza la tabla local de aprendizaje)."
     })
 }
 
@@ -213,20 +279,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_definitions_expose_seven_read_only_tools() {
+    fn tool_definitions_expose_seven_read_only_tools_and_feedback_writer() {
         let tools = tool_definitions();
         let list = tools.as_array().expect("array");
-        assert_eq!(list.len(), 7);
+        assert_eq!(list.len(), 8);
         let names: Vec<&str> = list.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names, TOOL_NAMES);
         assert!(names.contains(&"get_anomaly_detail"));
         assert!(names.contains(&"inspect_process"));
         assert!(names.contains(&"get_process_activity"));
-        for tool in list {
+        for tool in &list[..7] {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
             assert_eq!(tool["inputSchema"]["type"], "object");
         }
+        let feedback = &list[7];
+        assert_eq!(feedback["name"], "record_alert_feedback");
+        assert_eq!(feedback["annotations"]["readOnlyHint"], false);
+        assert_eq!(feedback["annotations"]["destructiveHint"], false);
+        assert_eq!(feedback["annotations"]["openWorldHint"], false);
+        assert_eq!(feedback["inputSchema"]["required"], json!(["anomalyId", "verdict"]));
+        assert_eq!(
+            feedback["inputSchema"]["properties"]["verdict"]["enum"],
+            json!(["benign", "expected", "suspicious", "malicious"])
+        );
         // limits documented in the schemas
         assert_eq!(list[0]["inputSchema"]["properties"]["limit"]["maximum"], 100);
         assert_eq!(list[3]["inputSchema"]["properties"]["hours"]["default"], 24);

@@ -4,6 +4,7 @@ pub mod commands;
 pub mod error;
 pub mod eventlog;
 pub mod export;
+pub mod learning;
 pub mod mcp;
 pub mod models;
 pub mod postmortem;
@@ -385,6 +386,11 @@ pub fn run() {
             commands::get_mcp_status,
             commands::get_alert_status,
             commands::send_test_alert,
+            commands::record_feedback,
+            commands::list_learned_rules,
+            commands::set_learned_rule_enabled,
+            commands::delete_learned_rule,
+            commands::list_suppressions,
         ]);
 
     let app = builder

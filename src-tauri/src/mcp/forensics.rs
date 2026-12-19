@@ -146,6 +146,23 @@ pub fn anomaly_detail(db_path: &Path, args: &Map<String, Value>) -> AppResult<Va
     };
 
     let context: Value = serde_json::from_str(&context_json).unwrap_or(Value::Null);
+    let suppression = crate::learning::suppression_for_anomaly(&conn, id)?;
+    let rule_key = crate::learning::normalize_process(top_process_name.as_deref());
+    let learned_rule = crate::learning::find_rule(&conn, &kind, &rule_key)?.map(|rule| {
+        json!({
+            "ruleId": rule.id,
+            "verdict": rule.verdict,
+            "source": rule.source,
+            "corroborations": rule.corroborations,
+            "autoSuppress": rule.auto_suppress,
+            "enabled": rule.enabled,
+            "hits": rule.hits,
+            "expiresAt": rule.expires_at,
+            "maxBenignValue": rule.max_benign_value,
+            "maxBenignScore": rule.max_benign_score,
+            "note": rule.note,
+        })
+    });
     let mut out = Map::new();
     out.insert("found".into(), json!(true));
     out.insert("id".into(), json!(id));
@@ -180,6 +197,12 @@ pub fn anomaly_detail(db_path: &Path, args: &Map<String, Value>) -> AppResult<Va
         },
     );
     out.insert("context".into(), context);
+    if let Some(suppression) = suppression {
+        out.insert("suppression".into(), suppression);
+    }
+    if let Some(rule) = learned_rule {
+        out.insert("learnedRule".into(), rule);
+    }
     Ok(Value::Object(out))
 }
 
@@ -931,6 +954,52 @@ mod tests {
         assert_eq!(missing["found"], false);
         let invalid = anomaly_detail(db.path(), &args(json!({})));
         assert!(invalid.is_err());
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn anomaly_detail_exposes_suppression_and_learned_rule() {
+        let (db, dir) = temp_db("detail-learning");
+        let anomaly_id = {
+            let mut conn = db.lock().unwrap();
+            seed_process_history(&mut conn)
+        };
+        let rule = {
+            let conn = db.lock().unwrap();
+            let rule = crate::learning::record_feedback_user(
+                &conn,
+                anomaly_id,
+                "benign",
+                Some("pico normal"),
+                5_000,
+            )
+            .unwrap();
+            let anomaly = Anomaly {
+                id: anomaly_id,
+                kind: "ssd_latency".into(),
+                severity: "warning".into(),
+                value: 150.0,
+                unit: "ms".into(),
+                top_process_name: Some("SearchIndexer.exe".into()),
+                ..Anomaly::default()
+            };
+            assert!(crate::learning::record_suppression(
+                &conn,
+                &anomaly,
+                rule.id,
+                "regla de prueba",
+                5_100
+            )
+            .unwrap());
+            rule
+        };
+        let detail = anomaly_detail(db.path(), &args(json!({"anomalyId": anomaly_id}))).unwrap();
+        assert_eq!(detail["learnedRule"]["ruleId"], rule.id);
+        assert_eq!(detail["learnedRule"]["verdict"], "benign");
+        assert_eq!(detail["learnedRule"]["autoSuppress"], true);
+        assert_eq!(detail["learnedRule"]["hits"], 1);
+        assert_eq!(detail["suppression"]["reason"], "regla de prueba");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -3,12 +3,14 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   AlertStatus,
+  AlertSuppression,
   AlertTestResult,
   Anomaly,
   AnomalyChange,
   AnomalyFilter,
   Incident,
   IncidentDetail,
+  LearnedRule,
   LiveSnapshot,
   McpStatus,
   RuntimeInfo,
@@ -37,6 +39,14 @@ export const api = {
   mcpStatus: () => invoke<McpStatus>("get_mcp_status"),
   alertStatus: () => invoke<AlertStatus>("get_alert_status"),
   sendTestAlert: (settings: Settings) => invoke<AlertTestResult>("send_test_alert", { settings }),
+  recordFeedback: (anomalyId: number, verdict: "benign" | "suspicious", reason?: string | null) =>
+    invoke<LearnedRule>("record_feedback", { anomalyId, verdict, reason: reason ?? null }),
+  listLearnedRules: () => invoke<LearnedRule[]>("list_learned_rules"),
+  setLearnedRuleEnabled: (id: number, enabled: boolean) =>
+    invoke<boolean>("set_learned_rule_enabled", { id, enabled }),
+  deleteLearnedRule: (id: number) => invoke<boolean>("delete_learned_rule", { id }),
+  listSuppressions: (limit?: number) =>
+    invoke<AlertSuppression[]>("list_suppressions", { limit: limit ?? null }),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */

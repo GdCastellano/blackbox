@@ -1,9 +1,17 @@
-import { useState } from "react";
-import { ChevronDown, LoaderCircle, Radar, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  LoaderCircle,
+  Radar,
+  RefreshCw,
+  ShieldAlert,
+} from "lucide-react";
 
 import { ViewHeader } from "../components/layout/ViewHeader";
 import { Badge, type BadgeTone } from "../components/ui/Badge";
 import { EmptyState } from "../components/ui/EmptyState";
+import { Toast, useToast } from "../components/ui/Toast";
 import { useAnomalies } from "../hooks/useAnomalies";
 import {
   episodeDurationLabel,
@@ -12,7 +20,8 @@ import {
   severityLabel,
   smartTime,
 } from "../lib/format";
-import type { Anomaly, AnomalyContext, Settings } from "../lib/types";
+import { api, errorMessage, onAnomaly } from "../lib/ipc";
+import type { AlertSuppression, Anomaly, AnomalyContext, Settings } from "../lib/types";
 
 const KIND_FILTERS = [
   { value: "all", label: "Todas" },
@@ -64,7 +73,17 @@ function Segmented({
   );
 }
 
-function AnomalyDetails({ anomaly }: { anomaly: Anomaly }) {
+function AnomalyDetails({
+  anomaly,
+  suppression,
+  onFeedback,
+  feedbackBusy,
+}: {
+  anomaly: Anomaly;
+  suppression: AlertSuppression | undefined;
+  onFeedback: (anomaly: Anomaly, verdict: "benign" | "suspicious") => void;
+  feedbackBusy: boolean;
+}) {
   const context: AnomalyContext = anomaly.context ?? {};
   const chips: { label: string; value: string }[] = [
     { label: "CPU", value: context.cpuPct != null ? `${context.cpuPct.toFixed(1)} %` : "—" },
@@ -126,18 +145,61 @@ function AnomalyDetails({ anomaly }: { anomaly: Anomaly }) {
           </div>
         </div>
       ) : null}
+      {suppression ? (
+        <div className="mt-3 flex items-start gap-2 rounded-md border border-line-soft bg-white/[0.015] px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+          <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full bg-healthy" />
+          <span>
+            Supresión por aprendizaje: no se envió alerta a Hermes. {suppression.reason} ·{" "}
+            {smartTime(suppression.createdAt)}
+          </span>
+        </div>
+      ) : null}
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line-soft pt-3">
+        <span className="label">¿Es una falsa alarma?</span>
+        <button
+          type="button"
+          disabled={feedbackBusy}
+          onClick={() => onFeedback(anomaly, "benign")}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-healthy/30 bg-healthy/10 px-2.5 text-[11.5px] font-medium text-healthy transition-colors hover:bg-healthy/20 disabled:opacity-40"
+        >
+          {feedbackBusy ? (
+            <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Check className="h-3.5 w-3.5" />
+          )}
+          Es normal
+        </button>
+        <button
+          type="button"
+          disabled={feedbackBusy}
+          onClick={() => onFeedback(anomaly, "suspicious")}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2.5 text-[11.5px] font-medium text-warning transition-colors hover:bg-warning/20 disabled:opacity-40"
+        >
+          <ShieldAlert className="h-3.5 w-3.5" />
+          Sospechosa
+        </button>
+        <span className="text-[10.5px] text-faint">
+          Normal aprende a suprimir las próximas iguales; sospechosa anula una regla benigna previa.
+        </span>
+      </div>
     </div>
   );
 }
 
 function AnomalyRow({
   anomaly,
+  suppression,
   expanded,
   onToggle,
+  onFeedback,
+  feedbackBusy,
 }: {
   anomaly: Anomaly;
+  suppression: AlertSuppression | undefined;
   expanded: boolean;
   onToggle: () => void;
+  onFeedback: (anomaly: Anomaly, verdict: "benign" | "suspicious") => void;
+  feedbackBusy: boolean;
 }) {
   const critical = anomaly.severity === "critical";
   const ongoing = anomaly.endedAt == null;
@@ -165,6 +227,7 @@ function AnomalyRow({
             </Badge>
             <Badge tone={tone}>{severityLabel(anomaly.severity)}</Badge>
             {ongoing ? <Badge tone="warning">en curso</Badge> : null}
+            {suppression ? <Badge tone="neutral">suprimida</Badge> : null}
             {anomaly.topProcessName ? (
               <span className="num text-[10.5px] text-faint">top: {anomaly.topProcessName}</span>
             ) : null}
@@ -189,7 +252,14 @@ function AnomalyRow({
           }`}
         />
       </button>
-      {expanded ? <AnomalyDetails anomaly={anomaly} /> : null}
+      {expanded ? (
+        <AnomalyDetails
+          anomaly={anomaly}
+          suppression={suppression}
+          onFeedback={onFeedback}
+          feedbackBusy={feedbackBusy}
+        />
+      ) : null}
     </div>
   );
 }
@@ -198,7 +268,76 @@ export function AnomaliesView({ settings }: { settings: Settings }) {
   const [kind, setKind] = useState("all");
   const [severity, setSeverity] = useState("all");
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [suppressions, setSuppressions] = useState<Map<number, AlertSuppression>>(new Map());
+  const [feedbackBusyId, setFeedbackBusyId] = useState<number | null>(null);
   const { items, loading, error, reload } = useAnomalies(kind, severity);
+  const { toast, showToast, dismiss } = useToast();
+
+  const refreshSuppressions = useCallback(() => {
+    api
+      .listSuppressions(1000)
+      .then((list) => {
+        setSuppressions(new Map(list.map((item) => [item.anomalyId, item])));
+      })
+      .catch(() => {
+        /* the badge simply stays hidden if the lookup fails */
+      });
+  }, []);
+
+  useEffect(() => {
+    refreshSuppressions();
+    const timer = window.setInterval(refreshSuppressions, 15_000);
+    window.addEventListener("focus", refreshSuppressions);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    // The suppression row is written right after the anomaly event in the
+    // collector writer, so refresh shortly after a new episode appears.
+    void onAnomaly((change) => {
+      if (change.action === "created") {
+        window.setTimeout(refreshSuppressions, 1200);
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshSuppressions);
+    };
+  }, [refreshSuppressions]);
+
+  const handleFeedback = async (anomaly: Anomaly, verdict: "benign" | "suspicious") => {
+    setFeedbackBusyId(anomaly.id);
+    try {
+      const reason =
+        verdict === "benign"
+          ? "Marcada como normal por el usuario"
+          : "Marcada como sospechosa por el usuario";
+      const rule = await api.recordFeedback(anomaly.id, verdict, reason);
+      if (verdict === "benign") {
+        showToast(
+          `Aprendido: ${kindLabel(rule.kind)} en ${rule.processName}. ` +
+            (rule.autoSuppress
+              ? "Las próximas alertas iguales se suprimirán."
+              : "Hace falta otra confirmación para suprimir automáticamente."),
+          "success",
+        );
+      } else {
+        showToast(
+          `Marcada como sospechosa: ${rule.processName}. Las próximas alertas iguales te seguirán avisando.`,
+          "info",
+        );
+      }
+      refreshSuppressions();
+      reload();
+    } catch (err) {
+      showToast(`No se pudo registrar el feedback: ${errorMessage(err)}`, "error");
+    } finally {
+      setFeedbackBusyId(null);
+    }
+  };
 
   return (
     <div>
@@ -212,7 +351,10 @@ export function AnomaliesView({ settings }: { settings: Settings }) {
             </span>
             <button
               type="button"
-              onClick={reload}
+              onClick={() => {
+                reload();
+                refreshSuppressions();
+              }}
               title="Actualizar"
               aria-label="Actualizar feed de anomalías"
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-white/[0.02] text-muted transition-colors hover:bg-white/[0.05] hover:text-ink"
@@ -280,12 +422,17 @@ export function AnomaliesView({ settings }: { settings: Settings }) {
             <AnomalyRow
               key={anomaly.id}
               anomaly={anomaly}
+              suppression={suppressions.get(anomaly.id)}
               expanded={expandedId === anomaly.id}
               onToggle={() => setExpandedId((current) => (current === anomaly.id ? null : anomaly.id))}
+              onFeedback={(target, verdict) => void handleFeedback(target, verdict)}
+              feedbackBusy={feedbackBusyId === anomaly.id}
             />
           ))}
         </div>
       )}
+
+      <Toast toast={toast} onDismiss={dismiss} />
     </div>
   );
 }

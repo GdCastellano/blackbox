@@ -262,7 +262,40 @@ pub fn enqueue_anomaly_alerts(
             .unwrap_or("-")
             .to_ascii_lowercase();
         let dedupe_key = format!("anomaly:{}:{}", anomaly.kind, process);
-        if repository::alert_created_since(conn, &dedupe_key, now - cooldown_ms)? {
+        // Phase 6: a corroborated benign rule silences repeated false alarms but
+        // never critical anomalies, and a worsening beyond twice the learned
+        // envelope alerts again (skipping cooldown; hourly cap still applies).
+        let mut escalated = false;
+        let decision = match crate::learning::evaluate_existing_suppression(conn, anomaly, now)? {
+            Some(decision) => decision,
+            None => crate::learning::evaluate_learned_rule(conn, anomaly, now)?,
+        };
+        match decision {
+            crate::learning::LearnedDecision::Suppress { rule_id, reason } => {
+                let first = crate::learning::record_suppression(conn, anomaly, rule_id, &reason, now)?;
+                if first {
+                    log::info!(
+                        "{COOLDOWN_LOG_PREFIX} suprimida por regla aprendida #{rule_id}: anomalía #{} ({dedupe_key}) — {reason}",
+                        anomaly.id
+                    );
+                } else {
+                    log::debug!(
+                        "{COOLDOWN_LOG_PREFIX} sigue suprimida por regla #{rule_id}: anomalía #{}",
+                        anomaly.id
+                    );
+                }
+                continue;
+            }
+            crate::learning::LearnedDecision::Escalated { rule_id } => {
+                escalated = true;
+                log::info!(
+                    "{COOLDOWN_LOG_PREFIX} empeoró respecto de la regla aprendida #{rule_id}: anomalía #{} ({dedupe_key})",
+                    anomaly.id
+                );
+            }
+            crate::learning::LearnedDecision::None => {}
+        }
+        if !escalated && repository::alert_created_since(conn, &dedupe_key, now - cooldown_ms)? {
             log::info!(
                 "{COOLDOWN_LOG_PREFIX} omitida por cooldown: anomalía #{} ({dedupe_key})",
                 anomaly.id
@@ -879,6 +912,109 @@ mod tests {
         settings.hermes_alerts_enabled = false;
         let another = anomaly_change(AnomalyAction::Created, 2, "ram_pressure", "critical", Some("b.exe"));
         assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[another], 12_000).unwrap(), 0);
+    }
+
+    #[test]
+    fn suppressed_episode_stays_suppressed_when_top_process_changes_until_it_worsens() {
+        let conn = test_connection();
+        let settings = test_settings();
+        let now = 70_000_000;
+        conn.execute(
+            "INSERT INTO sessions (started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+             VALUES (201, 1, 'ssd_latency', 'warning', 1000, 1000, 120.0, 100.0, 'ms', 1.2, 'prueba', 'Demo.exe', '{}')",
+            [],
+        )
+        .unwrap();
+        crate::learning::record_feedback_user(&conn, 201, "benign", None, now).unwrap();
+
+        // Created tick: suppressed under the Demo.exe rule.
+        let created = anomaly_change(AnomalyAction::Created, 202, "ssd_latency", "warning", Some("demo.exe"));
+        assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[created], now + 1_000).unwrap(), 0);
+        // Updated tick: the episode's top process flipped to another process
+        // without a rule of its own; the episode must stay suppressed.
+        let mut updated = anomaly_change(AnomalyAction::Updated, 202, "ssd_latency", "warning", Some("other.exe"));
+        updated.anomaly.value = 130.0;
+        assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[updated.clone()], now + 2_000).unwrap(), 0);
+        let outbox: i64 = conn.query_row("SELECT COUNT(*) FROM alert_outbox", [], |r| r.get(0)).unwrap();
+        assert_eq!(outbox, 0);
+        let (suppressions, hits): (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM alert_suppressions), (SELECT hits FROM learned_alert_rules)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((suppressions, hits), (1, 1), "no duplicate suppression, hits counted once");
+
+        // A critical update ignores the suppression and alerts.
+        let mut critical = updated.clone();
+        critical.anomaly.severity = "critical".into();
+        assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[critical], now + 3_000).unwrap(), 1);
+    }
+
+    #[test]
+    fn learned_rule_suppresses_repeats_but_escalates_worsening_and_critical() {
+        let conn = test_connection();
+        let settings = test_settings();
+        let now = 60_000_000;
+
+        // Seed the anomalies that feedback will point at.
+        conn.execute(
+            "INSERT INTO sessions (started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        for (id, value) in [(101i64, 120.0f64), (102, 150.0), (103, 160.0), (104, 400.0), (105, 120.0)] {
+            conn.execute(
+                "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+                 VALUES (?1, 1, 'ssd_latency', 'warning', 1000, 1000, ?2, 100.0, 'ms', ?3, 'prueba', 'Demo.exe', '{}')",
+                rusqlite::params![id, value, value / 100.0],
+            )
+            .unwrap();
+        }
+        // User confirms the first episode as normal -> immediate auto-suppression.
+        crate::learning::record_feedback_user(&conn, 101, "benign", Some("pico normal"), now).unwrap();
+
+        // 1) Repeat under the 2x envelope -> suppressed, no outbox row, suppression logged.
+        let repeat = anomaly_change(AnomalyAction::Created, 102, "ssd_latency", "warning", Some("DEMO.EXE"));
+        assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[repeat.clone()], now + 1_000).unwrap(), 0);
+        // The same anomaly updated again does not double-count hits.
+        assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[repeat], now + 1_500).unwrap(), 0);
+        let outbox: i64 = conn.query_row("SELECT COUNT(*) FROM alert_outbox", [], |r| r.get(0)).unwrap();
+        assert_eq!(outbox, 0);
+        let (suppressions, hits, last_anomaly): (i64, i64, Option<i64>) = conn
+            .query_row("SELECT COUNT(*), (SELECT hits FROM learned_alert_rules), (SELECT last_hit_at IS NOT NULL FROM learned_alert_rules)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(suppressions, 1);
+        assert_eq!(hits, 1);
+        assert_eq!(last_anomaly, Some(1));
+
+        // 2) Critical bypasses the learned rule and still alerts.
+        let critical = anomaly_change(AnomalyAction::Created, 103, "ssd_latency", "critical", Some("Demo.exe"));
+        assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[critical], now + 2_000).unwrap(), 1);
+
+        // 3) Worsening beyond 2x the learned benign max (120 -> 250 > 2*120) alerts even within cooldown.
+        let mut worse = anomaly_change(AnomalyAction::Created, 104, "ssd_latency", "warning", Some("Demo.exe"));
+        worse.anomaly.value = 250.0;
+        worse.anomaly.score = 2.5;
+        assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[worse], now + 3_000).unwrap(), 1);
+
+        // 4) A different process is unaffected by the rule (and cooldown key differs).
+        let other = anomaly_change(AnomalyAction::Created, 106, "ssd_latency", "warning", Some("other.exe"));
+        assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[other], now + 4_000).unwrap(), 1);
+
+        // The escalated outbox row payload still points at anomaly 104.
+        let payload: String = conn
+            .query_row("SELECT payload_json FROM alert_outbox WHERE ref_id = 104", [], |r| r.get(0))
+            .unwrap();
+        assert!(payload.contains("\"id\":104"));
     }
 
     #[test]
