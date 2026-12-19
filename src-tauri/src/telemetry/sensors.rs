@@ -81,10 +81,22 @@ fn worker_loop(interval: Duration, latest: Arc<Mutex<SensorReading>>, stop: Arc<
             return;
         }
 
-        if provider.is_none() && Instant::now() >= next_probe {
-            provider = WmiProvider::connect();
-            if provider.is_none() {
-                next_probe = Instant::now() + WMI_RETRY_AFTER;
+        if Instant::now() >= next_probe {
+            match &provider {
+                None => {
+                    provider = WmiProvider::connect();
+                    next_probe = Instant::now() + WMI_RETRY_AFTER;
+                }
+                Some(active) if !active.is_lhm() => {
+                    // BlackBox may start before LibreHardwareMonitor: keep
+                    // retrying the richer provider instead of staying on the
+                    // ACPI fallback forever.
+                    if let Some(lhm) = WmiProvider::connect_lhm() {
+                        provider = Some(lhm);
+                    }
+                    next_probe = Instant::now() + WMI_RETRY_AFTER;
+                }
+                Some(_) => {}
             }
         }
 
@@ -112,24 +124,42 @@ enum WmiProvider {
 }
 
 impl WmiProvider {
-    fn connect() -> Option<Self> {
+    fn is_lhm(&self) -> bool {
+        matches!(self, Self::LibreHardwareMonitor(_))
+    }
+
+    fn connect_lhm() -> Option<Self> {
         match WMIConnection::with_namespace_path("ROOT\\LibreHardwareMonitor") {
             Ok(conn) => {
                 log::info!("sensores: proveedor WMI LibreHardwareMonitor detectado");
-                return Some(Self::LibreHardwareMonitor(conn));
+                Some(Self::LibreHardwareMonitor(conn))
             }
-            Err(err) => log::debug!("sensores: LibreHardwareMonitor no disponible: {err}"),
+            Err(err) => {
+                log::debug!("sensores: LibreHardwareMonitor no disponible: {err}");
+                None
+            }
         }
+    }
+
+    fn connect_acpi() -> Option<Self> {
         match WMIConnection::with_namespace_path("ROOT\\WMI") {
-            Ok(conn) => {
-                log::info!("sensores: sin LHM; se intentará ACPI (MSAcpi_ThermalZoneTemperature)");
-                Some(Self::AcpiThermalZone(conn))
-            }
+            Ok(conn) => Some(Self::AcpiThermalZone(conn)),
             Err(err) => {
                 log::debug!("sensores: namespace ROOT\\WMI no disponible: {err}");
                 None
             }
         }
+    }
+
+    fn connect() -> Option<Self> {
+        if let Some(lhm) = Self::connect_lhm() {
+            return Some(lhm);
+        }
+        let acpi = Self::connect_acpi();
+        if acpi.is_some() {
+            log::info!("sensores: sin LHM; se intentará ACPI (MSAcpi_ThermalZoneTemperature)");
+        }
+        acpi
     }
 
     fn read(&self) -> SensorReading {
