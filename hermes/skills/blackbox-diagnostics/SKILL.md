@@ -1,7 +1,7 @@
 ---
 name: blackbox-diagnostics
 description: Telemetría de la laptop y diagnóstico de cuelgues.
-version: 1.3.0
+version: 1.4.0
 author: Anabella A
 license: MIT
 metadata:
@@ -46,19 +46,21 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 | Pregunta del usuario | Herramienta | Qué devuelve |
 | --- | --- | --- |
 | ¿Cómo está la laptop ahora? | `mcp__blackbox__get_current_health` | Último segundo: CPU %, frecuencia, RAM %, commit, latencia de disco (ms), cola, MB/s de lectura/escritura, sensores si existen, Top 3 procesos y umbrales activos. Incluye `ageSeconds` y `stale`. |
-| ¿Qué anomalías hubo hoy? | `mcp__blackbox__get_today_anomalies` | Total del día (hora local), conteo por tipo (SSD, CPU, RAM, térmica) y severidad, pico más grave con hora y procesos involucrados, y lista reciente (`limit` 1-100, por defecto 20). |
+| ¿Qué anomalías hubo hoy? | `mcp__blackbox__get_today_anomalies` | Total del día (hora local), conteo por tipo (SSD, CPU, RAM, térmica, ventilador/carga sostenida `fan_load`) y severidad, pico más grave con hora y procesos involucrados, y lista reciente (`limit` 1-100, por defecto 20). |
 | ¿Se congeló o se apagó a la fuerza? | `mcp__blackbox__get_latest_postmortem` | Último incidente: tipo, picos, procesos top al último latido, línea de tiempo resumida de los 60 s previos y errores críticos del Visor de Eventos. |
 | ¿Qué proceso es el peor? | `mcp__blackbox__get_top_offenders` | Procesos que más aparecieron como top durante anomalías en las últimas N horas (`hours` 1-720, por defecto 24), con conteo, tipos, críticas, peor score y última aparición. |
 | Detalle de una anomalía | `mcp__blackbox__get_anomaly_detail` | Por `anomalyId`: tipo, severidad, inicio/pico/fin (hora local), valor vs umbral, score, mensaje, proceso top, snapshot de contexto del segundo pico, si fue suprimida (`suppression`) y la regla aprendida vigente (`learnedRule`) si existe. |
 | ¿Es sospechoso ese proceso? | `mcp__blackbox__inspect_process` | Evidencia forense de solo lectura por `pid` o `name`: ruta, línea de comando, inicio, padre y cadena de padres, SHA-256, firma Authenticode y firmante, versión, conexiones TCP/UDP, prevalencia en BlackBox y banderas heurísticas. Si no está corriendo, devuelve actividad histórica. |
 | ¿Es un pico aislado o reincidente? | `mcp__blackbox__get_process_activity` | Últimas N horas (`hours` 1-720): veces como proceso top, primera/última vez, picos de CPU/RAM/lectura/escritura y anomalías atribuidas (total, críticas, por tipo e ids recientes). |
 | Registrar aprendizaje de una alerta | `mcp__blackbox__record_alert_feedback` | Única herramienta de escritura: guarda el veredicto (`benign`/`expected`/`suspicious`/`malicious`) para `anomalyId` en la tabla local de reglas aprendidas. Con `signatureValid: true` y 2 corroboraciones de Hermes (o 3 si la firma no es válida o no se pudo verificar), o con `userConfirmed: true`, una regla benigna suprime las próximas alertas iguales. |
+| ¿Por qué está alto el ventilador? | `mcp__blackbox__get_today_anomalies` + `mcp__blackbox__get_current_health` + `mcp__blackbox__get_process_activity` | Episodios `fan_load` (carga sostenida de CPU con `topProcess` dominante; `value` = CPU promedio %, `threshold`/ventana en `thresholds.fanLoad*`); `sensors.fanRpm` solo si hay proveedor (LHM WMI). En laptops sin sensor de RPM, `fan_load` es el proxy: no inventes rpm. |
 
 ## Procedure
 
 1. **Estado actual primero.** Llamá `mcp__blackbox__get_current_health`. Revisá `stale` y `ageSeconds`: si `stale` es `true` (más de 5 s sin muestras nuevas), aclará que BlackBox no está corriendo o está bloqueado y que los datos son los últimos disponibles; no los presentes como el estado actual.
 2. **Anomalías de hoy.** Llamá `mcp__blackbox__get_today_anomalies` (con `limit` 10-20 si querés detalle). Mirá `total`, `byKind`, `bySeverity`, `mostSevere` (hora `time`, `value`/`threshold`, `unit`, `message`, `topProcess`) e `involvedProcesses`.
 3. **Reincidentes.** Si hay anomalías, llamá `mcp__blackbox__get_top_offenders` (24 h por defecto; ampliá `hours` a 72-168 si el usuario habla de "esta semana").
+4. **Ventilador / carga sostenida.** Si el usuario dice que el ventilador está alto o la laptop calienta, llamá `mcp__blackbox__get_today_anomalies` y mirá `byKind.fan_load` y las anomalías `kind: "fan_load"` (mensaje con el proceso top y `value` = CPU promedio en la ventana). Sumá `mcp__blackbox__get_current_health` (`sensors.fanRpm` si existe; `thresholds.fanLoadCpuPct`/`fanLoadWindowSeconds`) y `mcp__blackbox__get_process_activity` del proceso dominante. Si `sensors.fanRpm` es null, aclará que esta laptop no expone RPM por WMI y que BlackBox usa la carga sostenida de CPU como proxy; no inventes revoluciones.
 4. **Post-mortem.** Si el usuario menciona un cuelgue, congelamiento, apagado forzado o reinicio inesperado, llamá `mcp__blackbox__get_latest_postmortem` y distinguí `incident.kind`:
    - `sudden_shutdown`: Windows se reinició (congelamiento o corte real). Revisá `timeline` (segundos negativos respecto del último latido), `peaks.diskLatencyMs`, `peaks.cpuPct`, `topProcessAtHeartbeat` y `eventLogErrors` (por ejemplo Kernel-Power 41 o stornvme).
    - `app_terminated`: Windows siguió encendido; murió la app, no el sistema (sirve para descartar un freeze real).
@@ -119,7 +121,7 @@ Para Telegram, escribí como le contarías a un amigo: cercano, claro y al hueso
 
 - **No confundir `stale` con salud normal**: si `stale: true`, el colector no está grabando; informalo antes que cualquier métrica.
 - **`app_terminated` no es un congelamiento del sistema**: el `headline` ya lo aclara; explicitá que Windows siguió encendido.
-- **Sensores ausentes**: `sensorsUnavailable: true` significa que no hay proveedor WMI (por ejemplo, falta LibreHardwareMonitor); no inventes temperaturas ni RPM.
+- **Sensores ausentes**: `sensorsUnavailable: true` significa que no hay proveedor WMI (por ejemplo, falta LibreHardwareMonitor); no inventes temperaturas ni RPM. En esta Dell Inspiron el WMI tampoco expone RPM/temperatura: los episodios `fan_load` (promedio de CPU en la ventana con proceso dominante) son el proxy del ventilador; los `fan_load` se registran en el feed pero no generan webhook.
 - **Event Log vacío**: `eventLogErrors: []` con `eventLogNote` significa que no hubo eventos críticos correlacionados en la ventana; no es un fallo de la herramienta.
 - **Ventanas resumidas**: la línea de tiempo del post-mortem muestrea cada ~5 s más los extremos (pico de latencia y de CPU); no todos los segundos están listados.
 - **WSL2**: `127.0.0.1` dentro de WSL2 no es el loopback de Windows salvo con networking espejado; no sugieras abrir el puerto en `0.0.0.0`.

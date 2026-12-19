@@ -29,6 +29,7 @@ const KIND_FILTERS = [
   { value: "cpu_sustained", label: "CPU" },
   { value: "ram_pressure", label: "RAM" },
   { value: "thermal", label: "Térmica" },
+  { value: "fan_load", label: "Ventilador" },
 ];
 
 const SEVERITY_FILTERS = [
@@ -111,6 +112,9 @@ function AnomalyDetails({
     },
     { label: "Pico", value: smartTime(anomaly.peakAt) },
   ];
+  if (context.fanRpm != null) {
+    chips.push({ label: "Ventilador", value: `${Math.round(context.fanRpm)} rpm` });
+  }
 
   const processes = context.topProcesses ?? (context.topProcess ? [context.topProcess] : []);
 
@@ -399,6 +403,10 @@ export function AnomaliesView({ settings }: { settings: Settings }) {
         <span className="num text-muted">RAM &gt; {settings.ramPressurePct} %</span>
         <span className="text-faint">·</span>
         <span className="num text-muted">Térmica &gt; {settings.thermalLimitC} °C</span>
+        <span className="text-faint">·</span>
+        <span className="num text-muted">
+          Ventilador: CPU &gt; {settings.fanLoadCpuPct} % en {settings.fanLoadWindowSeconds} s
+        </span>
       </div>
 
       {error ? (

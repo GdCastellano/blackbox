@@ -182,7 +182,13 @@ fn get_today_anomalies(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
     let (day_start, day) = local_day_start(now);
 
     let mut by_kind = Map::new();
-    for kind in ["ssd_latency", "cpu_sustained", "ram_pressure", "thermal"] {
+    for kind in [
+        "ssd_latency",
+        "cpu_sustained",
+        "ram_pressure",
+        "thermal",
+        "fan_load",
+    ] {
         by_kind.insert(kind.to_string(), json!(0));
     }
     let mut total: i64 = 0;
@@ -438,7 +444,9 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
             "ssdThroughputCeilingMbS": settings.ssd_throughput_ceiling_mb_s,
             "ssdLatencyCriticalMs": settings.ssd_latency_critical_ms,
             "thermalLimitC": settings.thermal_limit_c,
-            "thermalCriticalC": settings.thermal_critical_c
+            "thermalCriticalC": settings.thermal_critical_c,
+            "fanLoadCpuPct": settings.fan_load_cpu_pct,
+            "fanLoadWindowSeconds": settings.fan_load_window_seconds
         }),
     );
 

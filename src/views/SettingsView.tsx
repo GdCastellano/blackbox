@@ -400,6 +400,31 @@ export function SettingsView({
               </div>
             </div>
           </div>
+          <div className="mt-4 border-t border-line-soft pt-3.5">
+            <div className="label mb-2">Ventilador (carga sostenida)</div>
+            <div className="grid grid-cols-4 items-start gap-x-6 gap-y-3">
+              <NumberField
+                label="CPU promedio"
+                unit="%"
+                value={draft.fanLoadCpuPct}
+                step={5}
+                min={1}
+                max={100}
+                onChange={(value) => update({ fanLoadCpuPct: value })}
+                hint="Si el promedio de CPU supera este valor, se registra un episodio de ventilador con el proceso dominante."
+              />
+              <NumberField
+                label="Ventana"
+                unit="s"
+                value={draft.fanLoadWindowSeconds}
+                step={10}
+                min={10}
+                max={600}
+                onChange={(value) => update({ fanLoadWindowSeconds: Math.round(value) })}
+                hint="Segundos de promedio móvil. Es un proxy: en laptops sin sensor de RPM se usa la carga sostenida."
+              />
+            </div>
+          </div>
         </SettingsSection>
 
         <SettingsSection

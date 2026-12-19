@@ -250,6 +250,11 @@ pub fn enqueue_anomaly_alerts(
             continue;
         }
         let anomaly = &change.anomaly;
+        // Fan-load episodes are informational (sustained CPU as a fan proxy):
+        // they are recorded in the feed but never wake Hermes over webhook.
+        if anomaly.kind == "fan_load" {
+            continue;
+        }
         if severity_rank(&anomaly.severity) < min_rank {
             continue;
         }
@@ -956,6 +961,32 @@ mod tests {
         let mut critical = updated.clone();
         critical.anomaly.severity = "critical".into();
         assert_eq!(enqueue_anomaly_alerts(&conn, &settings, &[critical], now + 3_000).unwrap(), 1);
+    }
+
+    #[test]
+    fn fan_load_episodes_are_recorded_but_never_alerted_over_webhook() {
+        let conn = test_connection();
+        let settings = test_settings();
+        let mut change = anomaly_change(
+            AnomalyAction::Created,
+            301,
+            "fan_load",
+            "warning",
+            Some("rustc.exe"),
+        );
+        change.anomaly.value = 72.0;
+        change.anomaly.threshold = 40.0;
+        change.anomaly.unit = "%".to_string();
+        change.anomaly.score = 1.8;
+        assert_eq!(
+            enqueue_anomaly_alerts(&conn, &settings, &[change], 10_000).unwrap(),
+            0,
+            "fan_load stays out of the Hermes alert outbox"
+        );
+        let outbox: i64 = conn
+            .query_row("SELECT COUNT(*) FROM alert_outbox", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(outbox, 0);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
@@ -14,6 +14,8 @@ const SCHEMA_V2: &str = include_str!("../../migrations/002_hermes_alerts.sql");
 const SCHEMA_V3: &str = include_str!("../../migrations/003_learning.sql");
 /// v4: per-anomaly corroboration tracking for learned rules.
 const SCHEMA_V4: &str = include_str!("../../migrations/004_rule_corroborations.sql");
+/// v5: fan-load anomaly kind (sustained CPU load proxy) + settings.
+const SCHEMA_V5: &str = include_str!("../../migrations/005_fan_load.sql");
 
 /// Applies pending migrations inside a transaction. The SQL files themselves
 /// set `PRAGMA user_version`.
@@ -42,6 +44,11 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
     if version < 4 {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V4)?;
+        tx.commit()?;
+    }
+    if version < 5 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V5)?;
         tx.commit()?;
     }
     Ok(())
@@ -176,7 +183,7 @@ mod tests {
         let after: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(after, 4);
+        assert_eq!(after, SCHEMA_VERSION);
         let rows: Vec<(i64, i64)> = conn
             .prepare("SELECT rule_id, anomaly_id FROM learned_rule_corroborations ORDER BY rule_id")
             .unwrap()
@@ -199,5 +206,80 @@ mod tests {
             vec![(1, 1, 0), (2, 7, 1)],
             "non-user non-auto rules restart at tracked rows; user rules keep count"
         );
+    }
+
+    #[test]
+    fn v4_database_upgrades_to_v5_preserving_anomalies_and_adds_fan_load_kind() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(SCHEMA_V2).unwrap();
+        conn.execute_batch(SCHEMA_V3).unwrap();
+        conn.execute_batch(SCHEMA_V4).unwrap();
+        let before: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, 4);
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1000, 1000, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+             VALUES (7, 1, 'ssd_latency', 'warning', 1000, 1000, 150.0, 100.0, 'ms', 1.5, 'pico', 'python.exe', '{}')",
+            [],
+        )
+        .unwrap();
+        apply(&mut conn).unwrap();
+        let after: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, SCHEMA_VERSION);
+        let preserved: (i64, String, f64) = conn
+            .query_row(
+                "SELECT id, kind, value FROM anomalies WHERE id = 7",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(preserved, (7, "ssd_latency".to_string(), 150.0));
+        conn.execute(
+            "INSERT INTO anomalies (session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+             VALUES (1, 'fan_load', 'warning', 2000, 2000, 52.0, 40.0, '%', 1.3, 'carga', 'rustc.exe', '{}')",
+            [],
+        )
+        .unwrap();
+        let fan_id: i64 = conn.query_row("SELECT MAX(id) FROM anomalies", [], |row| row.get(0)).unwrap();
+        assert!(fan_id > 7, "new fan_load anomaly id continues after preserved rows");
+        let settings: Vec<(String, String)> = conn
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'anomaly.fan_load.%' ORDER BY key")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            settings,
+            vec![
+                ("anomaly.fan_load.cpu_pct".to_string(), "40".to_string()),
+                ("anomaly.fan_load.window_seconds".to_string(), "60".to_string()),
+            ]
+        );
+        for index in [
+            "idx_anomalies_started",
+            "idx_anomalies_kind_started",
+            "idx_anomalies_top_process",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
     }
 }

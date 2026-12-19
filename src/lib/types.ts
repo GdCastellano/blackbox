@@ -77,6 +77,7 @@ export interface AnomalyContext {
   throughputMbS?: number;
   cpuTempC?: number | null;
   ssdTempC?: number | null;
+  fanRpm?: number | null;
   topProcess?: ContextProcess | null;
   topProcesses?: ContextProcess[];
 }
@@ -213,6 +214,8 @@ export interface Settings {
   ramCriticalPct: number;
   thermalLimitC: number;
   thermalCriticalC: number;
+  fanLoadCpuPct: number;
+  fanLoadWindowSeconds: number;
   retentionTelemetryHours: number;
   retentionAnomaliesDays: number;
   retentionIncidentsDays: number;

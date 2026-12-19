@@ -12,9 +12,12 @@
 //!   * CPU sustained: CPU > 90 % for >= 10 s continuously            (critical >= 98 %)
 //!   * RAM pressure : RAM > 90 %                                      (critical >= 97 %)
 //!   * Thermal      : max(cpu, ssd) temperature > 90 °C               (critical >= 95 °C)
+//!   * Fan load     : average CPU over the last 60 s >= 40 % (sustained
+//!                    load; proxy for a high fan when the laptop exposes no
+//!                    RPM sensor), attributed to the dominant process
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use rusqlite::Connection;
 use serde_json::{json, Value as JsonValue};
@@ -29,6 +32,7 @@ enum RuleKind {
     CpuSustained,
     RamPressure,
     Thermal,
+    FanLoad,
 }
 
 impl RuleKind {
@@ -38,6 +42,7 @@ impl RuleKind {
             RuleKind::CpuSustained => "cpu_sustained",
             RuleKind::RamPressure => "ram_pressure",
             RuleKind::Thermal => "thermal",
+            RuleKind::FanLoad => "fan_load",
         }
     }
 }
@@ -71,10 +76,18 @@ struct CpuRun {
     episode: Option<Anomaly>,
 }
 
+#[derive(Debug, Clone)]
+struct FanWindowPoint {
+    ts: i64,
+    cpu_pct: f64,
+    processes: Vec<(u32, String, f64)>,
+}
+
 #[derive(Debug, Default)]
 pub struct AnomalyEvaluator {
     active: HashMap<RuleKind, ActiveEpisode>,
     cpu_run: Option<CpuRun>,
+    fan_window: VecDeque<FanWindowPoint>,
 }
 
 fn score(value: f64, threshold: f64) -> f64 {
@@ -158,6 +171,7 @@ fn snapshot_context(sample: &Sample, processes: &[ProcessUsage], top: Option<&Pr
         "throughputMbS": sample.throughput_mb_s(),
         "cpuTempC": sample.cpu_temp_c,
         "ssdTempC": sample.ssd_temp_c,
+        "fanRpm": sample.fan_rpm,
         "topProcess": top.map(process_json),
         "topProcesses": by_cpu.iter().map(|p| process_json(p)).collect::<Vec<_>>(),
     })
@@ -182,6 +196,7 @@ impl AnomalyEvaluator {
         self.eval_cpu(conn, sample, processes, settings, &mut changes)?;
         self.eval_ram(conn, sample, processes, settings, &mut changes)?;
         self.eval_thermal(conn, sample, processes, settings, &mut changes)?;
+        self.eval_fan_load(conn, sample, processes, settings, &mut changes)?;
         Ok(changes)
     }
 
@@ -384,6 +399,88 @@ impl AnomalyEvaluator {
         Ok(())
     }
 
+    // -- Sustained fan load --------------------------------------------------
+
+    /// Fan-load episodes: the average CPU over the configured rolling window
+    /// at or above the threshold. Used as a proxy for a high fan on machines
+    /// that expose no RPM sensor, attributed to the process that accumulated
+    /// the most CPU during the window.
+    fn eval_fan_load(
+        &mut self,
+        conn: &Connection,
+        sample: &Sample,
+        processes: &[ProcessUsage],
+        settings: &Settings,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        let window_seconds = settings.fan_load_window_seconds.max(1);
+        let window_ms = (window_seconds as i64) * 1_000;
+        let cutoff = sample.ts - window_ms;
+        self.fan_window.push_back(FanWindowPoint {
+            ts: sample.ts,
+            cpu_pct: sample.cpu_pct,
+            processes: processes
+                .iter()
+                .map(|p| (p.pid, p.name.clone(), p.cpu_pct))
+                .collect(),
+        });
+        while self
+            .fan_window
+            .front()
+            .map(|point| point.ts <= cutoff)
+            .unwrap_or(false)
+        {
+            self.fan_window.pop_front();
+        }
+
+        let newest = self.fan_window.back().map(|p| p.ts).unwrap_or(sample.ts);
+        let oldest = self.fan_window.front().map(|p| p.ts).unwrap_or(sample.ts);
+        // A full window (~1 Hz samples; tolerate up to 1.5 s of dropped ticks).
+        let covered = newest - oldest >= window_ms.saturating_sub(1_500);
+        let avg_cpu = if self.fan_window.is_empty() {
+            0.0
+        } else {
+            self.fan_window.iter().map(|point| point.cpu_pct).sum::<f64>()
+                / self.fan_window.len() as f64
+        };
+
+        let active = self.active.contains_key(&RuleKind::FanLoad);
+        // Hysteresis once an episode exists: close only when the average drops
+        // 20 % below the threshold, so oscillating around it does not flap.
+        let trigger = if active {
+            settings.fan_load_cpu_pct * 0.8
+        } else {
+            settings.fan_load_cpu_pct
+        };
+        let draft = if covered && avg_cpu >= trigger {
+            let top = dominant_process(&self.fan_window);
+            let suffix = top
+                .as_ref()
+                .map(|(_, name)| format!(" — Proceso top: {name}"))
+                .unwrap_or_default();
+            let fan_suffix = sample
+                .fan_rpm
+                .map(|rpm| format!(" · Ventilador: {:.0} rpm", rpm))
+                .unwrap_or_default();
+            Some(RuleDraft {
+                value: (avg_cpu * 10.0).round() / 10.0,
+                threshold: settings.fan_load_cpu_pct,
+                unit: "%",
+                critical: false,
+                message: format!(
+                    "Carga sostenida de CPU: {:.1}% promedio en {:.0} s{} (posible ventilador alto){}",
+                    avg_cpu, window_seconds as f64, suffix, fan_suffix
+                ),
+                top: top.map(|(pid, name)| (pid, name)),
+                context: snapshot_context(sample, processes, top_by_cpu(processes)),
+                peak_at: sample.ts,
+            })
+        } else {
+            None
+        };
+        self.apply_hit_rule(conn, RuleKind::FanLoad, draft, sample, changes)
+    }
+
     // -- Shared episode lifecycle (SSD, RAM, thermal) -----------------------
 
     fn apply_hit_rule(
@@ -466,6 +563,47 @@ impl AnomalyEvaluator {
         anomaly.id = repository::insert_anomaly(conn, &anomaly)?;
         Ok(anomaly)
     }
+}
+
+/// Dominant process across the fan-load window: the one that accumulated the
+/// most CPU (by summed per-second CPU %), with the pid of its peak second.
+fn dominant_process(window: &VecDeque<FanWindowPoint>) -> Option<(u32, String)> {
+    struct Accum {
+        peak_pid: u32,
+        display_name: String,
+        total_cpu: f64,
+        peak_cpu: f64,
+    }
+    let mut totals: HashMap<String, Accum> = HashMap::new();
+    for point in window {
+        for (pid, name, cpu) in &point.processes {
+            if *cpu <= 0.0 {
+                continue;
+            }
+            let entry = totals
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| Accum {
+                    peak_pid: *pid,
+                    display_name: name.clone(),
+                    total_cpu: 0.0,
+                    peak_cpu: *cpu,
+                });
+            entry.total_cpu += *cpu;
+            if *cpu > entry.peak_cpu {
+                entry.peak_cpu = *cpu;
+                entry.peak_pid = *pid;
+            }
+        }
+    }
+    totals
+        .into_values()
+        .max_by(|a, b| {
+            a.total_cpu
+                .partial_cmp(&b.total_cpu)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| b.peak_pid.cmp(&a.peak_pid))
+        })
+        .map(|acc| (acc.peak_pid, acc.display_name))
 }
 
 fn apply_draft_to_peak(anomaly: &mut Anomaly, draft: &RuleDraft, sample: &Sample) {
@@ -858,5 +996,98 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM anomalies", params![], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn fan_load_episode_needs_full_window_attributes_top_process_and_closes_with_hysteresis() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let mut settings = Settings::default();
+        settings.fan_load_window_seconds = 5;
+        settings.fan_load_cpu_pct = 40.0;
+        let warm_procs = vec![
+            proc(10, "explorer.exe", 15.0, 120.0, 0.0),
+            proc(11, "rustc.exe", 5.0, 300.0, 0.0),
+        ];
+        let hot_procs = vec![
+            proc(12, "rustc.exe", 55.0, 500.0, 0.0),
+            proc(10, "explorer.exe", 5.0, 120.0, 0.0),
+        ];
+        let start = fx.ts;
+        // 4 warm samples (20 % CPU): not enough data for a full window yet.
+        for i in 0..4i64 {
+            fx.ts = start + i * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.cpu_pct = 20.0;
+            let s = fx.persist(s, &warm_procs);
+            let changes = eval.evaluate(&fx.conn, &s, &warm_procs, &settings).unwrap();
+            assert!(changes.is_empty(), "tick {i} must not fire");
+        }
+        // 5th sample at 70 %: window avg = (20*4 + 70) / 5 = 30 % -> below 40.
+        fx.ts = start + 4_000;
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 70.0;
+        let s = fx.persist(s, &hot_procs);
+        assert!(eval.evaluate(&fx.conn, &s, &hot_procs, &settings).unwrap().is_empty());
+        // 6th sample at 70 %: window [20,20,20,70,70] avg 40 -> Created.
+        fx.ts = start + 5_000;
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 70.0;
+        let s = fx.persist(s, &hot_procs);
+        let changes = eval.evaluate(&fx.conn, &s, &hot_procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Created);
+        let a = &changes[0].anomaly;
+        assert_eq!(a.kind, "fan_load");
+        assert_eq!(a.severity, "warning");
+        assert_eq!(a.unit, "%");
+        assert_eq!(a.value, 40.0);
+        assert_eq!(a.threshold, 40.0);
+        assert_eq!(
+            a.top_process_name.as_deref(),
+            Some("rustc.exe"),
+            "dominant CPU process over the window"
+        );
+        assert!(a.message.contains("Carga sostenida"));
+        assert!(a.message.contains("rustc.exe"));
+        assert!(a.message.contains("ventilador"));
+        assert!(a.context["fanRpm"].is_null());
+        let id = a.id;
+
+        // 7th sample at 90 %: window [20,20,70,70,90] avg 54 -> Updated peak.
+        fx.ts = start + 6_000;
+        let mut s = base_sample(fx.ts);
+        s.cpu_pct = 90.0;
+        let s = fx.persist(s, &hot_procs);
+        let changes = eval.evaluate(&fx.conn, &s, &hot_procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Updated);
+        assert_eq!(changes[0].anomaly.id, id);
+        assert_eq!(changes[0].anomaly.value, 54.0);
+
+        // Cooling: average falls below the 0.8 hysteresis band and closes.
+        let cool_procs = vec![proc(10, "explorer.exe", 3.0, 120.0, 0.0)];
+        let mut closed_at = None;
+        for i in 7..12i64 {
+            fx.ts = start + i * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.cpu_pct = 5.0;
+            let s = fx.persist(s, &cool_procs);
+            let changes = eval.evaluate(&fx.conn, &s, &cool_procs, &settings).unwrap();
+            if let Some(close) = changes.iter().find(|c| c.action == AnomalyAction::Closed) {
+                closed_at = close.anomaly.ended_at;
+                break;
+            }
+            assert!(
+                changes.is_empty(),
+                "no update while cooling below peak (tick {i})"
+            );
+        }
+        assert!(closed_at.is_some(), "episode must close below the hysteresis band");
+        assert_eq!(fx.anomalies().len(), 1, "single folded fan_load row");
+        let stored = &fx.anomalies()[0];
+        assert_eq!(stored.ended_at, closed_at);
+        assert_eq!(stored.value, 54.0);
+        assert_eq!(stored.top_process_name.as_deref(), Some("rustc.exe"));
     }
 }

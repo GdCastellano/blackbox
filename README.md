@@ -14,8 +14,9 @@ BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `sy
 | 4 | Read-only MCP server, Hermes config snippet, `SKILL.md` | **Done** |
 | 5 | Hermes alert webhook (outbox + retries), process forensics MCP tools, Settings panel | **Done** |
 | 6 | Learned alert rules (schema v3), `record_alert_feedback` MCP tool, false-alarm suppression, Anomalies feedback buttons + Settings rules panel | **Done** |
+| 7 | Fan-load episodes (`fan_load` kind, schema v5): sustained CPU-load proxy with dominant-process attribution, settings, MCP/UI exposure | **Done** |
 
-Feature specification and task logs: [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md) (phases 1–4 and T9), [`odd/tasks/blackbox-hermes-alerts.md`](odd/tasks/blackbox-hermes-alerts.md) (phase 5) and [`odd/tasks/blackbox-learning.md`](odd/tasks/blackbox-learning.md) (phase 6).
+Feature specification and task logs: [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md) (phases 1–4 and T9), [`odd/tasks/blackbox-hermes-alerts.md`](odd/tasks/blackbox-hermes-alerts.md) (phase 5), [`odd/tasks/blackbox-learning.md`](odd/tasks/blackbox-learning.md) (phase 6) and [`odd/tasks/blackbox-fan-load.md`](odd/tasks/blackbox-fan-load.md) (phase 7).
 
 ## Requirements
 
@@ -81,3 +82,10 @@ The 10-minute CSV log is not committed; the numbers above and the baseline compa
 - Feedback comes from Hermes via `mcp__blackbox__record_alert_feedback` (after investigating a `blackbox.anomaly`) or directly from the user: **Anomalías → expandir → “Es normal” / “Sospechosa”**, or a Telegram reply to a delivered alert (`userConfirmed: true`). User confirmations suppress immediately (90-day TTL); Hermes-sourced benign rules need 2 corroborations from distinct anomalies when the Authenticode signature is valid, or 3 when it is invalid or could not be verified (30-day TTL). `suspicious`/`malicious` never suppress and override a previous benign rule.
 - Before enqueueing a webhook, `enqueue_anomaly_alerts` consults the active rule: repeated `warning` anomalies covered by a benign rule are recorded in `alert_suppressions` and in the feed with a **suprimida** badge, and no outbox row/Telegram message is produced. Critical anomalies ignore learned rules; warnings whose value or score exceeds 2× the learned benign maximum re-alert (skipping cooldown; hourly cap still applies). Incidents are never suppressed.
 - **Ajustes → Aprendizaje y reglas aprendidas** lists rules (verdict, source, corroborations, hits, max benign value, expiry, note), allows pausing/reactivating or deleting them, and shows recently suppressed anomalies. `get_anomaly_detail` exposes `suppression` and `learnedRule` when present.
+
+### Fan-load episodes (Phase 7)
+
+- Schema v5 extends the `anomalies.kind` CHECK with `fan_load` and seeds `anomaly.fan_load.cpu_pct` (default 40 %) and `anomaly.fan_load.window_seconds` (default 60 s).
+- The evaluator keeps a rolling window of 1 Hz CPU samples; when the window average reaches the threshold it records/updates one folded `fan_load` episode (`value` = average CPU %, `message` = "Carga sostenida de CPU: … (posible ventilador alto) — Proceso top: …"), attributed to the process with the highest accumulated CPU across the window (pid of its peak second). It stays open until the average drops 20 % below the threshold (hysteresis) and snapshots `fanRpm` when a sensor provider exposes it.
+- `fan_load` episodes are informational: they appear in the Anomalías feed (Ventilador filter), `get_today_anomalies.byKind.fan_load`, `get_top_offenders` and `get_anomaly_detail`, and **never** enqueue a Hermes webhook. Settings shows both thresholds; `get_current_health.thresholds` includes `fanLoadCpuPct`/`fanLoadWindowSeconds`.
+- Hardware note (Dell Inspiron 15 3511): Windows WMI exposes no fan RPM or temperature on this laptop (`Win32_Fan.DesiredSpeed` is null, `MSAcpi_ThermalZoneTemperature` is unsupported, thermal perf counters are absent); even Dell TechHub's own logging fails reading EC fans. Real `fanRpm`/temperatures are captured whenever a provider exists (LibreHardwareMonitor WMI `ROOT\LibreHardwareMonitor`); otherwise the sustained-CPU episode is the fan proxy and the cause attribution.

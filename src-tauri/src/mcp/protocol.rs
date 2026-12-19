@@ -70,7 +70,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": TOOL_TODAY,
-            "description": "Resumen de las micro-anomalías registradas hoy (hora local): total, conteo por tipo (latencia SSD, CPU sostenida, presión de RAM, térmica), el pico más grave con su hora y procesos involucrados, más la lista de anomalías recientes. Solo lectura.",
+            "description": "Resumen de las micro-anomalías registradas hoy (hora local): total, conteo por tipo (latencia SSD, CPU sostenida, presión de RAM, térmica y ventilador/carga sostenida), el pico más grave con su hora y procesos involucrados, más la lista de anomalías recientes. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -98,7 +98,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_HEALTH,
-            "description": "Último segundo capturado de telemetría: CPU %, frecuencia, RAM %, latencia de disco en ms, cola, MB/s de lectura/escritura, sensores disponibles, Top 3 procesos y umbrales activos. Incluye ageSeconds y stale para saber si el dato está fresco. Solo lectura.",
+            "description": "Último segundo capturado de telemetría: CPU %, frecuencia, RAM %, latencia de disco en ms, cola, MB/s de lectura/escritura, sensores disponibles (temperaturas y RPM del ventilador si hay proveedor WMI; pueden faltar en algunas laptops), Top 3 procesos y umbrales activos (incluye el umbral de fan_load: CPU promedio y ventana). Incluye ageSeconds y stale para saber si el dato está fresco. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -258,7 +258,7 @@ pub fn initialize_result(requested_protocol: Option<&str>) -> Value {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
         },
-        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día, get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia) y get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado. Después de investigar una anomalía, registrá tu veredicto con record_alert_feedback (única herramienta de escritura: solo actualiza la tabla local de aprendizaje)."
+        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia) y get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado. Después de investigar una anomalía, registrá tu veredicto con record_alert_feedback (única herramienta de escritura: solo actualiza la tabla local de aprendizaje)."
     })
 }
 
