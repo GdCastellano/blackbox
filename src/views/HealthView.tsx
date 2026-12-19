@@ -85,16 +85,18 @@ function TrendCard({
 }
 
 function StatRow({ label, stat, unit }: { label: string; stat: StatBlock | undefined; unit: string }) {
-  if (!stat || stat.max == null) return null;
+  if (!stat || (stat.max == null && stat.latest == null)) return null;
   return (
     <div className="flex items-baseline justify-between gap-3 border-b border-line-soft/60 py-1.5 last:border-b-0">
       <span className="text-[11.5px] text-muted">{label}</span>
       <span className="num text-[11.5px] text-zinc-200">
         {stat.latest != null ? `${fmtNum(stat.latest, 1)} ${unit}` : "—"}
-        <span className="text-faint">
-          {" "}
-          · mín {fmtNum(stat.min, 1)} / prom {fmtNum(stat.avg, 1)} / máx {fmtNum(stat.max, 1)} {unit}
-        </span>
+        {stat.max != null ? (
+          <span className="text-faint">
+            {" "}
+            · mín {fmtNum(stat.min, 1)} / prom {fmtNum(stat.avg, 1)} / máx {fmtNum(stat.max, 1)} {unit}
+          </span>
+        ) : null}
       </span>
     </div>
   );

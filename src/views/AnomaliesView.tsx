@@ -410,7 +410,7 @@ export function AnomaliesView({ settings }: { settings: Settings }) {
         </span>
         <span className="text-faint">·</span>
         <span className="num text-muted">
-          CPU limitada &lt; {settings.cpuThrottleMaxMhz} MHz con carga &gt; {settings.cpuThrottleLoadPct} % en{" "}
+          CPU limitada ≤ {settings.cpuThrottleMaxMhz} MHz con carga ≥ {settings.cpuThrottleLoadPct} % en{" "}
           {settings.cpuThrottleSeconds} s
         </span>
       </div>

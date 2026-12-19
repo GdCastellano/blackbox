@@ -16,7 +16,7 @@ Branch: `feat/blackbox-flight-recorder` · Test runner: `cargo test --lib`, `npx
 
 ## Tasks
 
-- T1 [S1, S2] — migration v7 + settings + battery capacity sensors + evaluator throttle rule + collector wiring + alerts skip + tests — status: done — evidence: `007_cpu_throttle.sql`, `cpu_throttle_load_pct/max_mhz/seconds`, `observe_sensor_extras`, `eval_throttle`, `ThrottleRun`, `battery_designed_mwh`/`battery_fully_charged_mwh`, alarms skip + tests; `cargo test --lib` 116 passed / 0 failed / 2 ignored — route: inline.
+- T1 [S1, S2] — migration v7 + settings + battery capacity sensors + evaluator throttle rule + collector wiring + alerts skip + tests — status: done — evidence: `007_cpu_throttle.sql`, `cpu_throttle_load_pct/max_mhz/seconds`, `observe_sensor_extras`, `eval_throttle`, `ThrottleRun`, `battery_designed_mwh`/`battery_fully_charged_mwh`, alerts skip + tests; `cargo test --lib` 116 passed / 0 failed / 2 ignored — route: inline.
 - T2 [S3] — reports module + MCP `get_battery_thermal_report` (10 tools) + Tauri command + HealthView + Settings/Anomalies/format/types/ipc + skill v1.6.0 + README — status: done — evidence: `reports.rs` (+ test), protocol/server 10-tool assertions, tools report tool test, `HealthView.tsx`, `Sidebar`/`App` view, Settings throttle fields, skill/README; `npx tsc --noEmit` clean; `npm run build` OK (370.01 KB JS / 118.35 KB gzip + 42.25 KB CSS) — route: inline.
 - T3 [S4] — full checks, verifier, release rebuild, live drill, docs/cleanup — status: in progress — inline.
 

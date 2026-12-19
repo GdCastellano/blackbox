@@ -446,7 +446,7 @@ export function SettingsView({
                 min={200}
                 max={6000}
                 onChange={(value) => update({ cpuThrottleMaxMhz: value })}
-                hint="Si el clock baja de este valor con carga alta, se registra un episodio de CPU limitada."
+                hint="Si el clock es igual o menor a este valor con carga alta, se registra un episodio de CPU limitada."
               />
               <NumberField
                 label="Duración"
