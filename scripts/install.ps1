@@ -5,7 +5,7 @@
 #   $env:BLACKBOX_REPO = "owner/blackbox"; irm .../install.ps1 | iex
 
 param(
-  [string]$Repo = $(if ($env:BLACKBOX_REPO) { $env:BLACKBOX_REPO } else { "gabrielinnovares/blackbox" }),
+  [string]$Repo = $(if ($env:BLACKBOX_REPO) { $env:BLACKBOX_REPO } else { "GdCastellano/blackbox" }),
   [int]$McpPort = 47821,
   [switch]$Silent
 )

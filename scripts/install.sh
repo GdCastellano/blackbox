@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-REPO="${BLACKBOX_REPO:-gabrielinnovares/blackbox}"
+REPO="${BLACKBOX_REPO:-GdCastellano/blackbox}"
 MCP_PORT="${BLACKBOX_MCP_PORT:-47821}"
 INSTALL_DIR="${BLACKBOX_INSTALL_DIR:-/usr/local/bin}"
 DATA_DIR="${BLACKBOX_DATA_DIR:-$HOME/.local/share/blackbox}"

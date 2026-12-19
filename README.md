@@ -109,7 +109,7 @@ The 10-minute CSV log is not committed; the numbers above and the baseline compa
 `blackboxd/` is a standalone ultra-lightweight Rust daemon (no GUI/Tokio) that samples CPU, RAM, load average and disk I/O from `/proc` at 1 Hz into SQLite WAL (`synchronous = FULL`), exposes local MCP at `http://127.0.0.1:47821/mcp`, and can optionally push heartbeats/anomalies to your own private Fleet Hub (`hub/`).
 
 ```bash
-git clone https://github.com/gabrielinnovares/blackbox.git
+git clone https://github.com/GdCastellano/blackbox.git
 cd blackbox/blackboxd
 cargo build --release
 ./target/release/blackboxd
