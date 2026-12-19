@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ArrowDownUp,
+  ChevronDown,
   Cpu,
   HardDrive,
   LoaderCircle,
   MemoryStick,
+  Search,
   Thermometer,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import { Sparkline } from "../components/charts/Sparkline";
+import { DvrBar, type DvrSelection } from "../components/dvr/DvrBar";
 import { ViewHeader } from "../components/layout/ViewHeader";
 import { clock, fmtInt, fmtNum } from "../lib/format";
 import { api } from "../lib/ipc";
@@ -17,11 +20,20 @@ import { toneColor, toneDotClass, type Tone } from "../lib/theme";
 import type {
   ExtraSensor,
   LiveSnapshot,
+  ProcessInspectionTarget,
   ProcessUsage,
   Sample,
   Settings,
   TickPayload,
 } from "../lib/types";
+
+const PRIMARY_EXTRA_KEYS = new Set([
+  "cpu_package_temp_c",
+  "cpu_package_power_w",
+  "cpu_core_clock_mhz",
+  "gpu_load_pct",
+  "battery_charge_pct",
+]);
 
 function levelTone(value: number | null | undefined, warn: number, critical: number): Tone {
   if (value == null) return "neutral";
@@ -40,6 +52,13 @@ function ssdTone(sample: Sample | null | undefined, settings: Settings): Tone {
     return sample.diskLatencyMs >= settings.ssdLatencyCriticalMs ? "critical" : "warning";
   }
   return "healthy";
+}
+
+function formatExtraValue(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1000) return Math.round(value).toString();
+  if (abs >= 10) return value.toFixed(1);
+  return value.toFixed(2);
 }
 
 function MetricCard({
@@ -90,64 +109,101 @@ function MetricCard({
   );
 }
 
-function SensorsStrip({ latest, fallbackMessage }: { latest: TickPayload | null; fallbackMessage: string }) {
+function SensorsBar({
+  latest,
+  extras,
+  fallbackMessage,
+}: {
+  latest: TickPayload | null;
+  extras: ExtraSensor[];
+  fallbackMessage: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
   const sample = latest?.sample;
-  const items: { label: string; value: string }[] = [];
-  if (sample?.cpuTempC != null) items.push({ label: "CPU", value: `${sample.cpuTempC.toFixed(1)} °C` });
-  if (sample?.ssdTempC != null) items.push({ label: "SSD", value: `${sample.ssdTempC.toFixed(1)} °C` });
-  if (sample?.fanRpm != null) items.push({ label: "Ventilador", value: `${Math.round(sample.fanRpm)} rpm` });
+
+  const primary: { key: string; label: string; value: string }[] = [];
+  if (sample?.cpuTempC != null) {
+    primary.push({ key: "cpu_temp", label: "CPU", value: `${sample.cpuTempC.toFixed(1)} °C` });
+  }
+  if (sample?.ssdTempC != null) {
+    primary.push({ key: "ssd_temp", label: "SSD", value: `${sample.ssdTempC.toFixed(1)} °C` });
+  }
+  if (sample?.fanRpm != null) {
+    primary.push({ key: "fan_rpm", label: "Ventilador", value: `${Math.round(sample.fanRpm)} rpm` });
+  }
+
+  const secondary: { key: string; label: string; value: string }[] = [];
+  for (const sensor of extras) {
+    if (sensor.key === "cpu_package_temp_c" && sample?.cpuTempC != null) continue;
+    const item = {
+      key: sensor.key,
+      label: sensor.name,
+      value: `${formatExtraValue(sensor.value)} ${sensor.unit}`,
+    };
+    if (PRIMARY_EXTRA_KEYS.has(sensor.key) && primary.length < 6) {
+      primary.push(item);
+    } else {
+      secondary.push(item);
+    }
+  }
 
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px]">
-      <span className="label mr-1">Sensores</span>
-      {items.length > 0 ? (
-        items.map((item) => (
-          <span
-            key={item.label}
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-muted"
-          >
-            {item.label} <span className="num text-ink">{item.value}</span>
+    <div className="mt-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px]">
+        <span className="label mr-1">Sensores</span>
+        {primary.length > 0 ? (
+          <>
+            {primary.map((item) => (
+              <span
+                key={item.key}
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-muted"
+              >
+                {item.label} <span className="num text-ink">{item.value}</span>
+              </span>
+            ))}
+            {secondary.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setExpanded((current) => !current)}
+                aria-expanded={expanded}
+                className="inline-flex items-center gap-1 rounded-md border border-line-soft px-2 py-[3px] text-[11px] text-faint transition-colors hover:border-line hover:text-muted"
+              >
+                <span>{expanded ? "Ocultar" : `+${secondary.length} más`}</span>
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${expanded ? "rotate-180" : ""}`}
+                />
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-faint">
+            <Thermometer className="h-3 w-3" strokeWidth={1.8} />
+            {fallbackMessage}
           </span>
-        ))
-      ) : (
-        <span className="inline-flex items-center gap-1.5 text-faint">
-          <Thermometer className="h-3 w-3" strokeWidth={1.8} />
-          {fallbackMessage}
-        </span>
-      )}
+        )}
+      </div>
+
+      {expanded && secondary.length > 0 ? (
+        <div className="panel mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 px-3.5 py-2.5 text-[11px] sm:grid-cols-3 lg:grid-cols-4">
+          {secondary.map((item) => (
+            <div key={item.key} className="flex items-baseline justify-between gap-2 min-w-0">
+              <span className="truncate text-faint">{item.label}</span>
+              <span className="num shrink-0 text-zinc-200">{item.value}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function formatExtraValue(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 1000) return Math.round(value).toString();
-  if (abs >= 10) return value.toFixed(1);
-  return value.toFixed(2);
-}
-
-function ExtraSensorsStrip({ sensors }: { sensors: ExtraSensor[] }) {
-  if (sensors.length === 0) return null;
-  return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px]">
-      <span className="label mr-1">Sensores LHM</span>
-      {sensors.map((sensor) => (
-        <span
-          key={sensor.key}
-          title={sensor.key}
-          className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-muted"
-        >
-          {sensor.name}{" "}
-          <span className="num text-ink">
-            {formatExtraValue(sensor.value)} {sensor.unit}
-          </span>
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function ProcessTable({ processes }: { processes: ProcessUsage[] }) {
+function ProcessTable({
+  processes,
+  onInspect,
+}: {
+  processes: ProcessUsage[];
+  onInspect: (target: ProcessInspectionTarget) => void;
+}) {
   if (processes.length === 0) {
     return (
       <div className="px-4 py-8 text-center text-[12px] text-faint">
@@ -171,22 +227,17 @@ function ProcessTable({ processes }: { processes: ProcessUsage[] }) {
           {processes.map((process) => (
             <tr
               key={process.pid}
-              className="border-t border-line-soft transition-colors hover:bg-white/[0.02]"
+              onClick={() => onInspect({ pid: process.pid, name: process.name })}
+              title="Clic para abrir inspector forense"
+              className="group cursor-pointer border-t border-line-soft transition-colors hover:bg-white/[0.03]"
             >
               <td className="max-w-0 py-2 pr-3 pl-4">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate font-medium text-ink">{process.name}</span>
+                  <span className="truncate font-medium text-ink group-hover:text-healthy">
+                    {process.name}
+                  </span>
                   <span className="num shrink-0 text-[10.5px] text-faint">PID {process.pid}</span>
-                  {process.rankCpu != null ? (
-                    <span className="num shrink-0 text-[10px] text-faint">
-                      CPU #{process.rankCpu}
-                    </span>
-                  ) : null}
-                  {process.rankIo != null ? (
-                    <span className="num shrink-0 text-[10px] text-faint">
-                      IO #{process.rankIo}
-                    </span>
-                  ) : null}
+                  <Search className="h-3 w-3 shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100" />
                 </div>
               </td>
               <td className="num px-3 py-2 text-right text-zinc-200">
@@ -213,12 +264,22 @@ export function LiveMonitorView({
   live,
   settings,
   fallbackMessage,
+  onInspectProcess,
+  jumpTs,
+  onClearJump,
 }: {
   live: LiveSnapshot | null;
   settings: Settings;
   fallbackMessage: string;
+  onInspectProcess: (target: ProcessInspectionTarget) => void;
+  jumpTs?: number | null;
+  onClearJump?: () => void;
 }) {
   const [extras, setExtras] = useState<ExtraSensor[]>([]);
+  const [dvr, setDvr] = useState<DvrSelection | null>(null);
+  const handleDvrChange = useCallback((selection: DvrSelection | null) => {
+    setDvr(selection);
+  }, []);
   useEffect(() => {
     let cancelled = false;
     const refresh = () => {
@@ -242,20 +303,20 @@ export function LiveMonitorView({
   }, []);
 
   const latest = live?.latest ?? null;
-  const sample = latest?.sample ?? null;
-  const history = live?.history ?? [];
+  const liveSample = latest?.sample ?? null;
+  const sample = dvr?.sample ?? liveSample;
+  const history = dvr?.history ?? live?.history ?? [];
+  const processes = dvr?.processes ?? latest?.topProcesses ?? [];
   const session = live?.session ?? null;
+  const isDvr = dvr != null;
 
   if (!live || !sample || !session) {
     return (
       <div>
-        <ViewHeader
-          title="Live Monitor"
-          subtitle="Telemetría en tiempo real · muestreo cada segundo"
-        />
+        <ViewHeader title="Live Monitor" />
         <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
           <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-          Esperando la primera muestra…
+          Esperando la primera muestra...
         </div>
       </div>
     );
@@ -268,36 +329,39 @@ export function LiveMonitorView({
 
   const cpuSub = `${
     sample.cpuFreqMhz != null ? `${(sample.cpuFreqMhz / 1000).toFixed(2)} GHz` : "— GHz"
-  } · ${settings.cpuSustainedPct}% en ${settings.cpuSustainedSeconds} s`;
+  } · ${session.cpuCores} hilos`;
   const cpuTitle = `${
     sample.cpuFreqMhz != null ? `${fmtInt(sample.cpuFreqMhz)} MHz` : "frecuencia —"
-  } · ${session.cpuCores} hilos lógicos · umbral ${settings.cpuSustainedPct}% durante ${settings.cpuSustainedSeconds} s (crítico ${settings.cpuCriticalPct}%)`;
-  const ramSub = `${sample.ramUsedGb.toFixed(2)}/${session.ramTotalGb.toFixed(1)} GB · commit ${fmtNum(sample.commitPct, 0)}%`;
+  } · ${session.cpuCores} hilos lógicos · umbral ${settings.cpuSustainedPct}% por ${settings.cpuSustainedSeconds} s`;
+  const ramSub = `${sample.ramUsedGb.toFixed(1)}/${session.ramTotalGb.toFixed(0)} GB · commit ${fmtNum(sample.commitPct, 0)}%`;
   const ramTitle = `${sample.ramUsedGb.toFixed(2)} GB usados de ${session.ramTotalGb.toFixed(1)} GB${
     sample.commitUsedGb != null
       ? ` · commit ${sample.commitUsedGb.toFixed(1)} GB (${fmtNum(sample.commitPct, 1)}%)`
       : ""
-  } · umbral ${settings.ramPressurePct}% (crítico ${settings.ramCriticalPct}%)`;
+  }`;
   const diskSub = `Cola ${fmtNum(sample.diskQueueLength, 1)} · L/E ${fmtNum(sample.diskReadLatencyMs, 1)}/${fmtNum(sample.diskWriteLatencyMs, 1)} ms`;
-  const diskTitle = `Latencia promedio ${fmtNum(sample.diskLatencyMs, 1)} ms · cola ${fmtNum(sample.diskQueueLength, 2)} · lectura ${fmtNum(sample.diskReadLatencyMs, 1)} ms · escritura ${fmtNum(sample.diskWriteLatencyMs, 1)} ms · umbral ${settings.ssdLatencyMs} ms (crítico ${settings.ssdLatencyCriticalMs} ms con transferencia < ${settings.ssdThroughputCeilingMbS} MB/s)`;
-  const ioSub = `L ${fmtNum(sample.diskReadMbS, 2)} · E ${fmtNum(sample.diskWriteMbS, 2)} MB/s · ${fmtNum(sample.diskBusyPct, 0)}%`;
-  const ioTitle = `Lectura ${fmtNum(sample.diskReadMbS, 2)} MB/s · escritura ${fmtNum(sample.diskWriteMbS, 2)} MB/s · disco activo ${fmtNum(sample.diskBusyPct, 1)}% (sin tope) · transferencia total ${throughput.toFixed(2)} MB/s`;
+  const diskTitle = `Latencia promedio ${fmtNum(sample.diskLatencyMs, 1)} ms · cola ${fmtNum(sample.diskQueueLength, 2)} · umbral ${settings.ssdLatencyMs} ms`;
+  const ioSub = `L ${fmtNum(sample.diskReadMbS, 1)} · E ${fmtNum(sample.diskWriteMbS, 1)} MB/s`;
+  const ioTitle = `Lectura ${fmtNum(sample.diskReadMbS, 2)} MB/s · escritura ${fmtNum(sample.diskWriteMbS, 2)} MB/s · disco activo ${fmtNum(sample.diskBusyPct, 1)}%`;
 
   return (
     <div>
       <ViewHeader
         title="Live Monitor"
-        subtitle="Telemetría en tiempo real · muestreo cada segundo"
         actions={
           <div className="flex items-center gap-2 text-[11.5px] text-muted">
-            <span className="live-dot h-1.5 w-1.5 rounded-full bg-healthy" />
-            <span>En vivo</span>
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${isDvr ? "bg-warning" : "live-dot bg-healthy"}`}
+            />
+            <span>{isDvr ? "Historial" : "En vivo"}</span>
             <span className="num text-faint">· {clock(sample.ts)}</span>
           </div>
         }
       />
 
-      <div className="grid grid-cols-4 gap-3">
+      <DvrBar jumpTs={jumpTs} onClearJump={onClearJump} onSelectionChange={handleDvrChange} />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard
           label="CPU"
           icon={Cpu}
@@ -333,7 +397,7 @@ export function LiveMonitorView({
           tone={diskTone}
         />
         <MetricCard
-          label="Actividad / I/O"
+          label="Actividad I/O"
           icon={ArrowDownUp}
           value={throughput.toFixed(1)}
           unit="MB/s"
@@ -344,18 +408,17 @@ export function LiveMonitorView({
         />
       </div>
 
-      <SensorsStrip latest={latest} fallbackMessage={fallbackMessage} />
-      <ExtraSensorsStrip sensors={extras} />
+      <SensorsBar latest={latest} extras={extras} fallbackMessage={fallbackMessage} />
 
       <section className="panel mt-4 overflow-hidden">
         <header className="flex h-10 items-center justify-between border-b border-line px-4">
-          <div className="flex items-baseline gap-2.5">
+          <div className="flex items-baseline gap-2">
             <span className="label">Top procesos</span>
-            <span className="text-[11px] text-faint">Top 5 CPU ∪ Top 5 I/O del último segundo</span>
+            <span className="text-[10.5px] text-faint">clic para inspeccionar</span>
           </div>
           <span className="num text-[11px] text-faint">{clock(sample.ts)}</span>
         </header>
-        <ProcessTable processes={latest?.topProcesses ?? []} />
+        <ProcessTable processes={processes} onInspect={onInspectProcess} />
       </section>
     </div>
   );

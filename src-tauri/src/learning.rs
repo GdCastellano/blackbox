@@ -562,6 +562,16 @@ pub fn record_feedback_tool(db: &Db, args: &Map<String, Value>) -> AppResult<Val
         },
         now_ms(),
     )?;
+    // If Hermes only called record_alert_feedback (older prompt), also seed a
+    // fallback analysis row so the user still sees Hermes's opinion in the UI.
+    if let Some(note_text) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO anomaly_analyses
+                (anomaly_id, created_at, updated_at, source, verdict, summary, confidence)
+             VALUES (?1, ?2, ?2, 'hermes', ?3, ?4, ?5)",
+            params![anomaly_id, now_ms(), rule.verdict, note_text, confidence],
+        );
+    }
     Ok(rule_summary(&rule))
 }
 

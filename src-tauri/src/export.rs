@@ -14,6 +14,7 @@ use crate::models::{IncidentDetail, IncidentProcess, Sample};
 pub enum ExportFormat {
     Json,
     Markdown,
+    Html,
 }
 
 impl ExportFormat {
@@ -21,8 +22,9 @@ impl ExportFormat {
         match raw.trim().to_ascii_lowercase().as_str() {
             "json" => Ok(Self::Json),
             "md" | "markdown" => Ok(Self::Markdown),
+            "html" | "htm" => Ok(Self::Html),
             other => Err(AppError::InvalidInput(format!(
-                "formato de exportación no soportado: {other} (usar json o markdown)"
+                "formato de exportación no soportado: {other} (usar json, markdown o html)"
             ))),
         }
     }
@@ -31,8 +33,101 @@ impl ExportFormat {
         match self {
             Self::Json => "json",
             Self::Markdown => "md",
+            Self::Html => "html",
         }
     }
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+pub fn build_incident_html(detail: &IncidentDetail, exported_at: i64) -> String {
+    let inc = &detail.incident;
+    let peaks = &inc.summary["peaks"];
+    let mut rows = String::new();
+    for event in &detail.events {
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            escape_html(&format_local(event.ts)),
+            escape_html(&event.provider),
+            event.event_id,
+            escape_html(&event.message),
+        ));
+    }
+    let events_block = if detail.events.is_empty() {
+        "<p class=\"muted\">Sin eventos críticos correlacionados.</p>".to_string()
+    } else {
+        format!(
+            "<table><thead><tr><th>Hora</th><th>Origen</th><th>ID</th><th>Detalle</th></tr></thead><tbody>{rows}</tbody></table>"
+        )
+    };
+    let mut proc_rows = String::new();
+    if let Some(arr) = inc.summary["topProcessesAtHeartbeat"].as_array() {
+        for item in arr {
+            proc_rows.push_str(&format!(
+                "<tr><td>{}</td><td class=\"num\">{}%</td><td class=\"num\">{} MB</td></tr>",
+                escape_html(item["name"].as_str().unwrap_or("—")),
+                fmt_opt(item["cpuPct"].as_f64(), 1),
+                fmt_opt(item["ramMb"].as_f64(), 1),
+            ));
+        }
+    }
+    format!(
+        r#"<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>BlackBox — Incidente #{id}</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background:#09090b; color:#fafafa; margin:0; padding:32px; line-height:1.5; }}
+  .wrap {{ max-width:920px; margin:0 auto; }}
+  h1 {{ font-size:20px; margin:0 0 6px; }}
+  h2 {{ font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:#a1a1aa; margin:28px 0 10px; }}
+  .muted {{ color:#a1a1aa; font-size:12px; }}
+  .grid {{ display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:20px; }}
+  .card {{ background:#111113; border:1px solid #27272a; border-radius:10px; padding:14px; }}
+  .val {{ font-family: ui-monospace, Consolas, monospace; font-size:20px; margin-top:4px; }}
+  table {{ width:100%; border-collapse:collapse; background:#111113; border:1px solid #27272a; border-radius:10px; overflow:hidden; font-size:12px; }}
+  th, td {{ text-align:left; padding:9px 12px; border-bottom:1px solid #1b1b1f; vertical-align:top; }}
+  th {{ color:#71717a; font-size:10.5px; text-transform:uppercase; letter-spacing:.06em; }}
+  .num {{ font-family: ui-monospace, Consolas, monospace; text-align:right; }}
+  footer {{ margin-top:32px; font-size:11px; color:#71717a; }}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>BlackBox — {headline}</h1>
+    <div class="muted">Incidente #{id} · Sesión #{session} · Detectado {detected} · Exportado {exported}</div>
+    <div class="grid">
+      <div class="card"><div class="muted">CPU pico</div><div class="val">{cpu}%</div></div>
+      <div class="card"><div class="muted">RAM pico</div><div class="val">{ram}%</div></div>
+      <div class="card"><div class="muted">Latencia pico SSD</div><div class="val">{lat} ms</div></div>
+      <div class="card"><div class="muted">Temp pico</div><div class="val">{temp} °C</div></div>
+    </div>
+    <h2>Procesos principales al último latido</h2>
+    <table><thead><tr><th>Proceso</th><th class="num">CPU</th><th class="num">RAM</th></tr></thead><tbody>{proc_rows}</tbody></table>
+    <h2>Eventos de Windows correlacionados</h2>
+    {events_block}
+    <footer>Generado localmente por BlackBox Flight Recorder (0 datos enviados a la nube).</footer>
+  </div>
+</body>
+</html>"#,
+        id = inc.id,
+        session = inc.session_id,
+        headline = escape_html(&inc.headline),
+        detected = escape_html(&format_local(inc.detected_at)),
+        exported = escape_html(&format_local(exported_at)),
+        cpu = fmt_opt(peaks["cpuPct"].as_f64(), 1),
+        ram = fmt_opt(peaks["ramPct"].as_f64(), 1),
+        lat = fmt_opt(peaks["diskLatencyMs"].as_f64(), 1),
+        temp = fmt_opt(peaks["temperatureC"].as_f64(), 1),
+    )
 }
 
 pub fn format_local(ms: i64) -> String {
@@ -236,6 +331,7 @@ pub fn write_incident_export(
     let content = match format {
         ExportFormat::Json => build_incident_json(detail, exported_at)?,
         ExportFormat::Markdown => build_incident_markdown(detail, exported_at),
+        ExportFormat::Html => build_incident_html(detail, exported_at),
     };
     fs::write(&path, content)?;
     Ok(path)

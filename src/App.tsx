@@ -2,15 +2,18 @@ import { useCallback, useEffect, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { CircleAlert, LoaderCircle } from "lucide-react";
 
+import { ProcessInspectorDrawer } from "./components/forensics/ProcessInspectorDrawer";
 import { Sidebar, type ViewId } from "./components/layout/Sidebar";
+import { Toast, useToast } from "./components/ui/Toast";
 import { AnomaliesView } from "./views/AnomaliesView";
+import { HardwareView } from "./views/HardwareView";
 import { HealthView } from "./views/HealthView";
 import { LiveMonitorView } from "./views/LiveMonitorView";
 import { PostMortemView } from "./views/PostMortemView";
 import { SettingsView } from "./views/SettingsView";
 import { startOfTodayMs } from "./lib/format";
 import { api, errorMessage, onAnomaly, onTick } from "./lib/ipc";
-import type { LiveSnapshot, RuntimeInfo, Settings } from "./lib/types";
+import type { LiveSnapshot, ProcessInspectionTarget, RuntimeInfo, Settings } from "./lib/types";
 
 const HISTORY_SECONDS = 120;
 
@@ -22,6 +25,10 @@ export default function App() {
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [incidentCount, setIncidentCount] = useState(0);
   const [todayAnomalyCount, setTodayAnomalyCount] = useState(0);
+  const [inspectTarget, setInspectTarget] = useState<ProcessInspectionTarget | null>(null);
+  const [jumpTs, setJumpTs] = useState<number | null>(null);
+  const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  const { toast, showToast, dismiss } = useToast();
 
   const refreshCounts = useCallback(async () => {
     try {
@@ -120,6 +127,37 @@ export default function App() {
     if (runtime && settings) void refreshCounts();
   }, [view, runtime, settings, refreshCounts]);
 
+  const handleCreateBookmark = useCallback(async () => {
+    if (bookmarkBusy) return;
+    setBookmarkBusy(true);
+    try {
+      const incident = await api.createBookmark(null, 120);
+      showToast(`Marcador #${incident.id} guardado (últimos 2 min congelados en Post-Mortem)`, "success");
+      void refreshCounts();
+    } catch (err) {
+      showToast(`No se pudo crear el marcador: ${errorMessage(err)}`, "error");
+    } finally {
+      setBookmarkBusy(false);
+    }
+  }, [bookmarkBusy, refreshCounts, showToast]);
+
+  // Global Ctrl+Shift+B shortcut to drop a BlackBox bookmark anytime.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        void handleCreateBookmark();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleCreateBookmark]);
+
+  const handleJumpToTimeline = useCallback((ts: number) => {
+    setJumpTs(ts);
+    setView("live");
+  }, []);
+
   if (bootstrapError) {
     return (
       <div className="flex h-full items-center justify-center p-10">
@@ -157,6 +195,8 @@ export default function App() {
       <Sidebar
         view={view}
         onNavigate={setView}
+        onBookmark={() => void handleCreateBookmark()}
+        bookmarkBusy={bookmarkBusy}
         incidentCount={incidentCount}
         todayAnomalyCount={todayAnomalyCount}
         sessionId={runtime.sessionId}
@@ -169,16 +209,34 @@ export default function App() {
               live={live}
               settings={settings}
               fallbackMessage={runtime.sensorUnavailableMessage}
+              onInspectProcess={setInspectTarget}
+              jumpTs={jumpTs}
+              onClearJump={() => setJumpTs(null)}
             />
           ) : null}
-          {view === "postmortem" ? <PostMortemView /> : null}
-          {view === "anomalies" ? <AnomaliesView settings={settings} /> : null}
-          {view === "health" ? <HealthView /> : null}
+          {view === "hardware" ? (
+            <HardwareView
+              live={live}
+              settings={settings}
+              onInspectProcess={setInspectTarget}
+            />
+          ) : null}
+          {view === "postmortem" ? <PostMortemView onInspectProcess={setInspectTarget} /> : null}
+          {view === "anomalies" ? (
+            <AnomaliesView
+              settings={settings}
+              onInspectProcess={setInspectTarget}
+              onJumpToTimeline={handleJumpToTimeline}
+            />
+          ) : null}
+          {view === "health" ? <HealthView onInspectProcess={setInspectTarget} /> : null}
           {view === "settings" ? (
             <SettingsView settings={settings} runtime={runtime} onSaved={setSettings} />
           ) : null}
         </div>
       </main>
+      <ProcessInspectorDrawer target={inspectTarget} onClose={() => setInspectTarget(null)} />
+      <Toast toast={toast} onDismiss={dismiss} />
     </div>
   );
 }

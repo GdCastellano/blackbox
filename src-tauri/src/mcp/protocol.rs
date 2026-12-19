@@ -31,8 +31,9 @@ pub const TOOL_PROCESS_ACTIVITY: &str = "get_process_activity";
 pub const TOOL_RECORD_FEEDBACK: &str = "record_alert_feedback";
 pub const TOOL_SENSORS: &str = "get_sensor_history";
 pub const TOOL_BATTERY_THERMAL: &str = "get_battery_thermal_report";
+pub const TOOL_RECORD_ANALYSIS: &str = "record_anomaly_analysis";
 
-pub const TOOL_NAMES: [&str; 10] = [
+pub const TOOL_NAMES: [&str; 11] = [
     TOOL_TODAY,
     TOOL_POSTMORTEM,
     TOOL_HEALTH,
@@ -43,6 +44,7 @@ pub const TOOL_NAMES: [&str; 10] = [
     TOOL_RECORD_FEEDBACK,
     TOOL_SENSORS,
     TOOL_BATTERY_THERMAL,
+    TOOL_RECORD_ANALYSIS,
 ];
 
 fn read_only_annotations(title: &str) -> Value {
@@ -289,6 +291,50 @@ pub fn tool_definitions() -> Value {
                 "additionalProperties": false
             },
             "annotations": read_only_annotations("Salud de batería y térmica")
+        },
+        {
+            "name": TOOL_RECORD_ANALYSIS,
+            "description": "Guarda el diagnóstico de Hermes para una anomalía puntual para que el usuario lo vea directamente dentro de la app BlackBox (en la vista Anomalías). Solo escribe en la tabla local anomaly_analyses.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "anomalyId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "ID de la anomalía analizada."
+                    },
+                    "verdict": {
+                        "type": "string",
+                        "enum": ["benign", "expected", "suspicious", "malicious", "info", "unknown"],
+                        "description": "Veredicto del análisis."
+                    },
+                    "summary": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1200,
+                        "description": "Resumen breve y claro (1-3 frases en español) explicando qué pasó."
+                    },
+                    "rootCause": {
+                        "type": "string",
+                        "maxLength": 600,
+                        "description": "Causa probable observada en telemetría o evidencia forense."
+                    },
+                    "recommendation": {
+                        "type": "string",
+                        "maxLength": 600,
+                        "description": "Acción recomendada para el usuario (o 'Nada por ahora' si es normal)."
+                    },
+                    "confidence": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "Confianza estimada entre 0 y 1."
+                    }
+                },
+                "required": ["anomalyId", "verdict", "summary"],
+                "additionalProperties": false
+            },
+            "annotations": learning_write_annotations("Guardar análisis de anomalía")
         }
     ])
 }
@@ -308,7 +354,7 @@ pub fn initialize_result(requested_protocol: Option<&str>) -> Value {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
         },
-        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia), get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado, get_sensor_history para sensores extra (potencia/temperatura CPU, GPU, batería, SSD) y sus tendencias horarias y get_battery_thermal_report para el informe de salud de batería, térmica y episodios de throttling. Después de investigar una anomalía, registrá tu veredicto con record_alert_feedback (única herramienta de escritura: solo actualiza la tabla local de aprendizaje)."
+        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia), get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado, get_sensor_history para sensores extra y get_battery_thermal_report para salud de batería, térmica, throttling y drenaje en suspensión. Después de investigar una anomalía, guardá tu diagnóstico para la app con record_anomaly_analysis y registrá tu veredicto de aprendizaje con record_alert_feedback."
     })
 }
 
@@ -332,7 +378,7 @@ mod tests {
     fn tool_definitions_expose_read_only_tools_feedback_writer_and_reports() {
         let tools = tool_definitions();
         let list = tools.as_array().expect("array");
-        assert_eq!(list.len(), 10);
+        assert_eq!(list.len(), 11);
         let names: Vec<&str> = list.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names, TOOL_NAMES);
         assert!(names.contains(&"get_anomaly_detail"));

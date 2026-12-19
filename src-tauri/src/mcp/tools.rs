@@ -21,7 +21,8 @@ use crate::storage::{repository, Db};
 
 use super::protocol::{
     TOOL_ANOMALY_DETAIL, TOOL_BATTERY_THERMAL, TOOL_HEALTH, TOOL_INSPECT_PROCESS, TOOL_OFFENDERS,
-    TOOL_POSTMORTEM, TOOL_PROCESS_ACTIVITY, TOOL_RECORD_FEEDBACK, TOOL_SENSORS, TOOL_TODAY,
+    TOOL_POSTMORTEM, TOOL_PROCESS_ACTIVITY, TOOL_RECORD_ANALYSIS, TOOL_RECORD_FEEDBACK,
+    TOOL_SENSORS, TOOL_TODAY,
 };
 
 const VALUES_MS_DIGITS: i32 = 0;
@@ -163,6 +164,7 @@ pub fn call(db: &Db, name: &str, arguments: Option<&Map<String, Value>>) -> AppR
         TOOL_RECORD_FEEDBACK => crate::learning::record_feedback_tool(db, args),
         TOOL_SENSORS => get_sensor_history(db, args),
         TOOL_BATTERY_THERMAL => battery_thermal_report_tool(db, args),
+        TOOL_RECORD_ANALYSIS => record_anomaly_analysis_tool(db, args),
         other => Err(crate::error::AppError::InvalidInput(format!(
             "herramienta desconocida: {other}"
         ))),
@@ -492,6 +494,66 @@ fn battery_thermal_report_tool(db: &Db, args: &Map<String, Value>) -> AppResult<
         }
     };
     crate::reports::battery_thermal_report(db, hours)
+}
+
+fn record_anomaly_analysis_tool(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
+    let anomaly_id = args
+        .get("anomalyId")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| crate::error::AppError::InvalidInput("anomalyId requerido".into()))?;
+    let verdict = args
+        .get("verdict")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| matches!(*v, "benign" | "expected" | "suspicious" | "malicious" | "info" | "unknown"))
+        .ok_or_else(|| crate::error::AppError::InvalidInput("verdict inválido".into()))?;
+    let summary = args
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| crate::error::AppError::InvalidInput("summary requerido".into()))?;
+    let summary = truncate_chars(summary, 1200);
+    let root_cause = args
+        .get("rootCause")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_chars(s, 600));
+    let recommendation = args
+        .get("recommendation")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_chars(s, 600));
+    let confidence = args
+        .get("confidence")
+        .and_then(Value::as_f64)
+        .filter(|c| c.is_finite())
+        .map(|c| c.clamp(0.0, 1.0));
+
+    let conn = db.lock()?;
+    if repository::get_anomaly_by_id(&conn, anomaly_id)?.is_none() {
+        return Err(crate::error::AppError::NotFound(format!(
+            "anomalía {anomaly_id}"
+        )));
+    }
+    let saved = repository::upsert_anomaly_analysis(
+        &conn,
+        anomaly_id,
+        "hermes",
+        verdict,
+        &summary,
+        root_cause.as_deref(),
+        recommendation.as_deref(),
+        confidence,
+        now_ms(),
+    )?;
+    Ok(json!({
+        "saved": true,
+        "analysis": saved,
+    }))
 }
 
 fn round_unit(unit: &str, value: f64) -> f64 {

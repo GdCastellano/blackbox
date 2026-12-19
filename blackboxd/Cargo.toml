@@ -1,0 +1,10 @@
+[package]
+name = "blackboxd"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-lightweight headless BlackBox flight recorder and MCP server for Linux VPS/VMs"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

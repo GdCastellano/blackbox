@@ -103,3 +103,20 @@ The 10-minute CSV log is not committed; the numbers above and the baseline compa
 - Schema v7 extends the `anomalies.kind` CHECK with `cpu_throttle` (rows/indexes/AUTOINCREMENT preserved) and seeds `anomaly.cpu_throttle.load_pct=50`, `max_mhz=1600`, `seconds=5` (validated; editable in Settings).
 - The evaluator receives the latest LHM clock (`cpu_core_clock_mhz`) each tick: when CPU load ≥ `load_pct` AND the clock is ≤ `max_mhz` for ≥ `seconds`, it records/updates one folded `cpu_throttle` warning episode (`value` = minimum clock MHz, `unit` "MHz", message "CPU limitada: … MHz con carga …% durante … s · T °C — Proceso top: …"). It closes when load/clock recover. Record-only: never enqueued to Hermes (like `fan_load`).
 - MCP `get_battery_thermal_report(hours 1–720, default 24)` returns battery health (charge/degradation/healthPct/remaining/fully-charged/designed/power/voltage + window ranges), thermal/CPU stats (package temp/power, platform power, clock, GPU load/power, 1 Hz CPU temp, hot samples ≥ thermal limit), `cpu_throttle` and `fan_load` episode summaries/lists, and hourly trend buckets (last 72 per series) for temp/power/degradation. Live UI view **Batería y térmica** shows cards, hourly sparklines, battery/thermal stats and episode lists (24 h / 3 días / 7 días).
+
+## Linux / VPS headless daemon (`blackboxd`)
+
+`blackboxd/` is a standalone ultra-lightweight Rust daemon (no GUI/Tokio) that samples CPU, RAM, load average and disk I/O from `/proc` at 1 Hz into SQLite WAL (`synchronous = FULL`), exposes local MCP at `http://127.0.0.1:47821/mcp`, and can optionally push heartbeats/anomalies to your own private Fleet Hub (`hub/`).
+
+```bash
+git clone https://github.com/gabrielinnovares/blackbox.git
+cd blackbox/blackboxd
+cargo build --release
+./target/release/blackboxd
+```
+
+Optional systemd unit: `blackboxd/blackboxd.service`. To connect a Linux VPS to your own zero-cost Cloudflare Workers + D1 Fleet Hub + installable PWA, see [`hub/README.md`](hub/README.md).
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

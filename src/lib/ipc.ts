@@ -6,17 +6,22 @@ import type {
   AlertSuppression,
   AlertTestResult,
   Anomaly,
+  AnomalyAnalysis,
   AnomalyChange,
   AnomalyFilter,
   BatteryThermalReport,
+  HardwareProfile,
   Incident,
   IncidentDetail,
   LearnedRule,
   LiveSnapshot,
   McpStatus,
+  ProcessInspectionResult,
+  ProcessUsage,
   RuntimeInfo,
   SensorSnapshot,
   Settings,
+  TelemetryRange,
   TickPayload,
 } from "./types";
 
@@ -36,7 +41,7 @@ export const api = {
   updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
-  exportIncident: (id: number, format: "json" | "markdown") =>
+  exportIncident: (id: number, format: "json" | "markdown" | "html") =>
     invoke<string>("export_incident", { id, format }),
   mcpStatus: () => invoke<McpStatus>("get_mcp_status"),
   alertStatus: () => invoke<AlertStatus>("get_alert_status"),
@@ -52,6 +57,22 @@ export const api = {
   sensorSnapshot: () => invoke<SensorSnapshot>("get_sensor_snapshot"),
   batteryThermalReport: (hours?: number) =>
     invoke<BatteryThermalReport>("get_battery_thermal_report", { hours: hours ?? null }),
+  inspectProcess: (pid?: number | null, name?: string | null) =>
+    invoke<ProcessInspectionResult>("inspect_process", {
+      pid: pid ?? null,
+      name: name ?? null,
+    }),
+  telemetryRange: (fromMs: number, toMs: number, maxPoints = 900) =>
+    invoke<TelemetryRange>("get_telemetry_range", { fromMs, toMs, maxPoints }),
+  sampleProcesses: (sampleId: number) =>
+    invoke<ProcessUsage[]>("get_sample_processes", { sampleId }),
+  createBookmark: (note?: string | null, windowSecs = 120) =>
+    invoke<Incident>("create_bookmark", { note: note ?? null, windowSecs }),
+  listAnomalyAnalyses: (limit?: number) =>
+    invoke<AnomalyAnalysis[]>("list_anomaly_analyses", { limit: limit ?? null }),
+  requestHermesAnalysis: (anomalyId: number) =>
+    invoke<AlertTestResult>("request_hermes_analysis", { anomalyId }),
+  hardwareProfile: () => invoke<HardwareProfile>("get_hardware_profile"),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */

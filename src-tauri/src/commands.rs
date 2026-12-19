@@ -266,3 +266,112 @@ pub fn export_incident(
     let path = export::write_incident_export(&detail, &dir, export_format, now_ms())?;
     Ok(path.display().to_string())
 }
+
+/// Runs the local process forensics engine (Authenticode, SHA-256, parent
+/// chain, TCP/UDP endpoints, prevalence) off the async runtime.
+#[tauri::command]
+pub async fn inspect_process(
+    state: State<'_, AppState>,
+    pid: Option<u32>,
+    name: Option<String>,
+) -> AppResult<serde_json::Value> {
+    let db_path = state.db.path().to_path_buf();
+    let mut args = serde_json::Map::new();
+    if let Some(pid) = pid {
+        args.insert("pid".into(), serde_json::json!(pid));
+    }
+    if let Some(name) = name {
+        args.insert("name".into(), serde_json::json!(name));
+    }
+    tokio::task::spawn_blocking(move || crate::mcp::forensics::inspect_process(&db_path, &args))
+        .await
+        .map_err(|err| AppError::Internal(format!("inspect_process: {err}")))?
+}
+
+/// Returns historical 1 Hz samples (uniformly downsampled to `max_points` when
+/// the window is large) for the DVR time-travel scrubber.
+#[tauri::command]
+pub fn get_telemetry_range(
+    state: State<'_, AppState>,
+    from_ms: i64,
+    to_ms: i64,
+    max_points: Option<usize>,
+) -> AppResult<TelemetryRange> {
+    if to_ms < from_ms {
+        return Err(AppError::InvalidInput("rango de tiempo inválido".into()));
+    }
+    let cap = max_points.unwrap_or(900).clamp(60, 1800);
+    let conn = state.db.lock()?;
+    let (total_samples, samples) = repository::fetch_samples_window(&conn, from_ms, to_ms, cap)?;
+    Ok(TelemetryRange {
+        from_ms,
+        to_ms,
+        total_samples,
+        samples,
+    })
+}
+
+/// Returns the recorded top processes for one historical sample ID (DVR scrubber).
+#[tauri::command]
+pub fn get_sample_processes(
+    state: State<'_, AppState>,
+    sample_id: i64,
+) -> AppResult<Vec<ProcessUsage>> {
+    let conn = state.db.lock()?;
+    repository::fetch_top_processes(&conn, sample_id)
+}
+
+/// Freezes the last `window_secs` (default 120 s) of the active session as a
+/// manual BlackBox bookmark (`kind = 'manual_bookmark'`).
+#[tauri::command]
+pub fn create_bookmark(
+    state: State<'_, AppState>,
+    note: Option<String>,
+    window_secs: Option<u32>,
+) -> AppResult<Incident> {
+    let mut conn = state.db.lock()?;
+    crate::postmortem::create_manual_bookmark(
+        &mut conn,
+        state.session_id,
+        note.as_deref(),
+        window_secs.unwrap_or(120),
+        now_ms(),
+    )
+}
+
+/// Lists stored Hermes AI analyses for anomalies (AnomaliesView).
+#[tauri::command]
+pub fn list_anomaly_analyses(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+) -> AppResult<Vec<AnomalyAnalysis>> {
+    let conn = state.db.lock()?;
+    repository::list_anomaly_analyses(&conn, limit.unwrap_or(500))
+}
+
+/// Triggers an on-demand signed webhook to Hermes asking it to analyze a
+/// specific anomaly and save its diagnosis via `record_anomaly_analysis`.
+#[tauri::command]
+pub async fn request_hermes_analysis(
+    state: State<'_, AppState>,
+    anomaly_id: i64,
+) -> AppResult<AlertTestResult> {
+    let settings = state.settings.get();
+    let anomaly = {
+        let conn = state.db.lock()?;
+        repository::get_anomaly_by_id(&conn, anomaly_id)?
+            .ok_or_else(|| AppError::NotFound(format!("anomalía {anomaly_id}")))?
+    };
+    tokio::task::spawn_blocking(move || alerts::send_anomaly_analysis_request(&settings, &anomaly))
+        .await
+        .map_err(|err| AppError::Internal(format!("request_hermes_analysis: {err}")))
+}
+
+/// Auto-detects the machine's CPU, RAM sticks, disks, and battery via Windows CIM.
+/// Cached in memory after the first call so tray background footprint stays zero.
+#[tauri::command]
+pub async fn get_hardware_profile() -> AppResult<crate::telemetry::hardware::HardwareProfile> {
+    tokio::task::spawn_blocking(crate::telemetry::hardware::get_hardware_profile)
+        .await
+        .map_err(|err| AppError::Internal(format!("get_hardware_profile: {err}")))
+}

@@ -2,6 +2,7 @@
 node_modules/
 dist/
 src-tauri/target/
+blackboxd/target/
 src-tauri/gen/schemas/
 
 # Local runtime data (the real database lives in %LOCALAPPDATA%\com.blackbox.desktop)

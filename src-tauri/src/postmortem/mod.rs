@@ -1,3 +1,3 @@
 pub mod detector;
 
-pub use detector::detect_on_startup;
+pub use detector::{create_manual_bookmark, detect_on_startup};

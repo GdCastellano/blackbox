@@ -216,6 +216,63 @@ pub fn build_test_payload(now: i64) -> Value {
     })
 }
 
+/// Sends an on-demand signed `blackbox.anomaly` webhook to Hermes for any
+/// anomaly (including `fan_load` / `cpu_throttle`), bypassing cooldown so the
+/// user can ask Hermes to analyze it and write the diagnosis back into the app.
+pub fn send_anomaly_analysis_request(settings: &Settings, anomaly: &Anomaly) -> AlertTestResult {
+    let Some(target) = parse_loopback_http_url(&settings.hermes_alerts_url) else {
+        return AlertTestResult {
+            ok: false,
+            status_code: None,
+            error: Some("URL de Hermes inválida (solo loopback http://127.0.0.1 o localhost)".into()),
+        };
+    };
+    let secret = settings.hermes_alerts_secret.trim();
+    if secret.len() < 16 {
+        return AlertTestResult {
+            ok: false,
+            status_code: None,
+            error: Some("Configurá el secreto HMAC de Hermes en Ajustes > MCP y Hermes".into()),
+        };
+    }
+    let now = now_ms();
+    let mut payload = build_anomaly_payload(anomaly, now);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("requested_by".into(), json!("ui"));
+    }
+    let body = match serde_json::to_string(&payload) {
+        Ok(text) => text,
+        Err(err) => {
+            return AlertTestResult {
+                ok: false,
+                status_code: None,
+                error: Some(format!("no se pudo serializar la anomalía: {err}")),
+            }
+        }
+    };
+    let request_id = format!("blackbox-analyze-{}-{now}", anomaly.id);
+    let timestamp = now / 1000;
+    match post_alert_raw(&target, secret, &body, &request_id, timestamp) {
+        Ok((status, resp_body)) => match interpret_response(status, &resp_body) {
+            Ok(()) => AlertTestResult {
+                ok: true,
+                status_code: Some(status),
+                error: None,
+            },
+            Err(err) => AlertTestResult {
+                ok: false,
+                status_code: Some(status),
+                error: Some(err),
+            },
+        },
+        Err(err) => AlertTestResult {
+            ok: false,
+            status_code: None,
+            error: Some(err),
+        },
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Enqueue policy
 // ---------------------------------------------------------------------------

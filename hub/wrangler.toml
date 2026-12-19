@@ -1,0 +1,14 @@
+name = "blackbox-hub"
+main = "src/index.ts"
+compatibility_date = "2026-12-19"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "blackbox-fleet"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

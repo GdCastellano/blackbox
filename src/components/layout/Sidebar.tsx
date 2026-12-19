@@ -1,16 +1,20 @@
 import {
   Activity,
   BatteryCharging,
+  Bookmark,
+  Cpu,
   History,
+  LoaderCircle,
   Radar,
   Settings as SettingsIcon,
   type LucideIcon,
 } from "lucide-react";
 
-export type ViewId = "live" | "postmortem" | "anomalies" | "health" | "settings";
+export type ViewId = "live" | "hardware" | "postmortem" | "anomalies" | "health" | "settings";
 
 const NAV: { id: ViewId; label: string; icon: LucideIcon }[] = [
   { id: "live", label: "Live Monitor", icon: Activity },
+  { id: "hardware", label: "Hardware", icon: Cpu },
   { id: "postmortem", label: "Post-Mortem", icon: History },
   { id: "anomalies", label: "Anomalías", icon: Radar },
   { id: "health", label: "Batería y térmica", icon: BatteryCharging },
@@ -36,6 +40,8 @@ function BrandMark() {
 export function Sidebar({
   view,
   onNavigate,
+  onBookmark,
+  bookmarkBusy,
   incidentCount,
   todayAnomalyCount,
   sessionId,
@@ -43,6 +49,8 @@ export function Sidebar({
 }: {
   view: ViewId;
   onNavigate: (view: ViewId) => void;
+  onBookmark: () => void;
+  bookmarkBusy: boolean;
   incidentCount: number;
   todayAnomalyCount: number;
   sessionId: number | null;
@@ -100,14 +108,34 @@ export function Sidebar({
         })}
       </nav>
 
-      <div className="mt-auto border-t border-line pt-3.5">
-        <div className="flex items-center gap-2 text-[11.5px] text-muted">
-          <span className="live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-healthy" />
-          <span>Muestreando · 1 Hz</span>
-        </div>
-        <div className="num mt-1.5 text-[10.5px] text-faint">
-          {sessionId != null ? `Sesión #${sessionId}` : "Sesión —"}
-          {version ? ` · v${version}` : ""}
+      <div className="mt-auto flex flex-col gap-3">
+        <button
+          type="button"
+          disabled={bookmarkBusy}
+          onClick={onBookmark}
+          title="Congelar últimos 2 minutos como marcador manual (Ctrl+Shift+B)"
+          className="flex h-8 w-full items-center justify-between rounded-md border border-line bg-white/[0.025] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:border-healthy/40 hover:bg-healthy/10 hover:text-healthy disabled:opacity-50"
+        >
+          <span className="flex items-center gap-2">
+            {bookmarkBusy ? (
+              <LoaderCircle className="h-3.5 w-3.5 animate-spin text-healthy" />
+            ) : (
+              <Bookmark className="h-3.5 w-3.5 text-healthy" />
+            )}
+            <span>Marcar momento</span>
+          </span>
+          <span className="num text-[9.5px] text-faint">⌃⇧B</span>
+        </button>
+
+        <div className="border-t border-line pt-3.5">
+          <div className="flex items-center gap-2 text-[11.5px] text-muted">
+            <span className="live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-healthy" />
+            <span>Muestreando · 1 Hz</span>
+          </div>
+          <div className="num mt-1.5 text-[10.5px] text-faint">
+            {sessionId != null ? `Sesión #${sessionId}` : "Sesión —"}
+            {version ? ` · v${version}` : ""}
+          </div>
         </div>
       </div>
     </aside>

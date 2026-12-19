@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
-import { BatteryCharging, Gauge, LoaderCircle, RefreshCw, Thermometer, Zap } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import { LoaderCircle, RefreshCw, Search } from "lucide-react";
 
 import { Sparkline } from "../components/charts/Sparkline";
 import { ViewHeader } from "../components/layout/ViewHeader";
-import { dateTime, fmtNum } from "../lib/format";
+import { Badge } from "../components/ui/Badge";
+import { fmtNum, kindLabel } from "../lib/format";
 import { api, errorMessage } from "../lib/ipc";
-import type { BatteryThermalReport, HealthEpisode, StatBlock } from "../lib/types";
+import type {
+  BatteryThermalReport,
+  HealthEpisode,
+  ProcessInspectionTarget,
+  StatBlock,
+} from "../lib/types";
 
 const RANGES = [
   { hours: 24, label: "24 h" },
@@ -20,24 +25,19 @@ function mwhToWh(value: number | undefined): string {
 
 function Card({
   label,
-  icon: Icon,
   value,
   unit,
   sub,
 }: {
   label: string;
-  icon: LucideIcon;
   value: string;
   unit?: string;
   sub: string;
 }) {
   return (
     <div className="panel flex min-w-0 flex-col px-4 py-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="label">{label}</span>
-        <Icon className="h-3.5 w-3.5 shrink-0 text-faint" strokeWidth={1.7} />
-      </div>
-      <div className="mt-2.5 flex items-baseline gap-1.5">
+      <span className="label">{label}</span>
+      <div className="mt-2 flex items-baseline gap-1.5">
         <span className="num text-[25px] leading-none font-medium tracking-tight text-ink">
           {value}
         </span>
@@ -62,19 +62,19 @@ function TrendCard({
   const values = points.map((point) => point.avg);
   const latest = points.length > 0 ? points[points.length - 1] : null;
   return (
-    <div className="panel px-4 py-3.5">
+    <div className="min-w-0 py-1 md:px-4 md:first:pl-0 md:last:pr-0">
       <div className="flex items-baseline justify-between gap-2">
         <span className="label">{title}</span>
-        <span className="num text-[11px] text-muted">
+        <span className="num text-[11px] text-zinc-200">
           {latest ? `${fmtNum(latest.avg, 1)} ${unit}` : "—"}
         </span>
       </div>
       <div className="mt-2">
-        <Sparkline values={values} color="#10B981" height={36} />
+        <Sparkline values={values} color="#10B981" height={34} />
       </div>
       <div className="num mt-1.5 text-[10.5px] text-faint">
         {points.length === 0
-          ? "Sin resúmenes horarios todavía"
+          ? "Sin datos horarios todavía"
           : `${points.length} h · mín ${fmtNum(Math.min(...points.map((p) => p.min)), 1)} / máx ${fmtNum(
               Math.max(...points.map((p) => p.max)),
               1,
@@ -84,21 +84,29 @@ function TrendCard({
   );
 }
 
-function StatRow({ label, stat, unit }: { label: string; stat: StatBlock | undefined; unit: string }) {
+function StatTableRow({
+  label,
+  stat,
+  unit,
+}: {
+  label: string;
+  stat: StatBlock | undefined;
+  unit: string;
+}) {
   if (!stat || (stat.max == null && stat.latest == null)) return null;
   return (
-    <div className="flex items-baseline justify-between gap-3 border-b border-line-soft/60 py-1.5 last:border-b-0">
-      <span className="text-[11.5px] text-muted">{label}</span>
-      <span className="num text-[11.5px] text-zinc-200">
+    <tr className="border-t border-line-soft/60">
+      <td className="py-1.5 pr-3 text-muted">{label}</td>
+      <td className="num py-1.5 px-2 text-right text-zinc-200">
         {stat.latest != null ? `${fmtNum(stat.latest, 1)} ${unit}` : "—"}
-        {stat.max != null ? (
-          <span className="text-faint">
-            {" "}
-            · mín {fmtNum(stat.min, 1)} / prom {fmtNum(stat.avg, 1)} / máx {fmtNum(stat.max, 1)} {unit}
-          </span>
-        ) : null}
-      </span>
-    </div>
+      </td>
+      <td className="num py-1.5 px-2 text-right text-faint">
+        {stat.avg != null ? `${fmtNum(stat.avg, 1)}` : "—"}
+      </td>
+      <td className="num py-1.5 pl-2 text-right text-zinc-300">
+        {stat.max != null ? `${fmtNum(stat.max, 1)}` : "—"}
+      </td>
+    </tr>
   );
 }
 
@@ -119,34 +127,34 @@ function EpisodeList({
       {episodes.map((episode) => (
         <div
           key={`${kind}-${episode.id}`}
-          className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-line-soft/60 py-1.5 text-[11px] last:border-b-0"
+          title={episode.message}
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-b border-line-soft/60 py-1.5 text-[11.5px] last:border-b-0"
         >
-          <span className="num text-muted">{episode.startedLocal}</span>
-          <span className="num text-zinc-200">
-            {episode.durationSeconds}s
-          </span>
-          {kind === "throttle" ? (
-            <span className="num text-zinc-200">
-              {fmtNum(episode.minClockMhz, 0)} MHz (umbral {fmtNum(episode.thresholdMhz, 0)})
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-medium text-zinc-100">
+              {episode.topProcess ?? "Sistema"}
             </span>
-          ) : (
-            <span className="num text-zinc-200">
-              CPU prom {fmtNum(episode.avgCpuPct, 1)} % (umbral {fmtNum(episode.thresholdPct, 0)} %)
+            <span className="num shrink-0 text-[11px] text-muted">
+              {kind === "throttle"
+                ? `${fmtNum(episode.minClockMhz, 0)} MHz`
+                : `CPU ${fmtNum(episode.avgCpuPct, 1)}%`}
             </span>
-          )}
-          {episode.topProcess ? (
-            <span className="font-medium text-zinc-100">{episode.topProcess}</span>
-          ) : null}
-          {episode.message ? (
-            <span className="w-full text-[10.5px] text-faint">{episode.message}</span>
-          ) : null}
+            <span className="num shrink-0 text-[10.5px] text-faint">
+              {episode.durationSeconds} s
+            </span>
+          </div>
+          <span className="num shrink-0 text-[10.5px] text-faint">{episode.startedLocal}</span>
         </div>
       ))}
     </div>
   );
 }
 
-export function HealthView() {
+export function HealthView({
+  onInspectProcess,
+}: {
+  onInspectProcess: (target: ProcessInspectionTarget) => void;
+}) {
   const [hours, setHours] = useState(24);
   const [report, setReport] = useState<BatteryThermalReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -189,7 +197,6 @@ export function HealthView() {
     <div>
       <ViewHeader
         title="Batería y térmica"
-        subtitle="Salud de batería, temperatura, potencia y episodios de CPU limitada (datos LHM + sensores)"
         actions={
           <div className="flex items-center gap-2">
             <div className="flex items-center rounded-md border border-line p-0.5">
@@ -229,129 +236,236 @@ export function HealthView() {
       ) : loading && !report ? (
         <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
           <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-          Cargando salud de batería y térmica…
+          Cargando informe...
         </div>
       ) : report ? (
         <>
-          <div className="grid grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Card
-              label="Salud de batería"
-              icon={BatteryCharging}
+              label="Salud batería"
               value={battery?.healthPct != null ? fmtNum(battery.healthPct, 1) : "—"}
               unit={battery?.healthPct != null ? "%" : undefined}
               sub={
                 battery?.degradationPct != null
-                  ? `Degradación ${fmtNum(battery.degradationPct, 2)} % · ${mwhToWh(battery.remainingMwh)} de ${mwhToWh(battery.designedMwh)}`
-                  : "Requiere LHM 0.9.4 activo"
+                  ? `Degradación ${fmtNum(battery.degradationPct, 2)}%`
+                  : "Requiere LHM 0.9.4"
               }
             />
             <Card
               label="Temperatura CPU"
-              icon={Thermometer}
-              value={tempStat?.latest != null ? fmtNum(tempStat.latest, 1) : tempStat?.max != null ? fmtNum(tempStat.max, 1) : "—"}
+              value={
+                tempStat?.latest != null
+                  ? fmtNum(tempStat.latest, 1)
+                  : tempStat?.max != null
+                    ? fmtNum(tempStat.max, 1)
+                    : "—"
+              }
               unit="°C"
               sub={
                 thermal?.hotSamples != null
-                  ? `máx ${fmtNum(tempStat?.max, 1)} °C · ${thermal.hotSamples} muestras ≥ ${fmtNum(thermal.thermalLimitC, 0)} °C`
+                  ? `Máx ${fmtNum(tempStat?.max, 1)} °C · ${thermal.hotSamples} muestras altas`
                   : "Sin sensores térmicos"
               }
             />
             <Card
               label="Potencia CPU"
-              icon={Zap}
               value={powerStat?.latest != null ? fmtNum(powerStat.latest, 1) : "—"}
               unit="W"
               sub={
                 powerStat?.max != null
-                  ? `prom ${fmtNum(powerStat.avg, 1)} W · máx ${fmtNum(powerStat.max, 1)} W`
+                  ? `Prom ${fmtNum(powerStat.avg, 1)} W · máx ${fmtNum(powerStat.max, 1)} W`
                   : "Sin datos de potencia"
               }
             />
             <Card
               label="CPU limitada"
-              icon={Gauge}
               value={String(report.throttle.count)}
               unit={report.throttle.count === 1 ? "episodio" : "episodios"}
-              sub={`${report.throttle.totalSeconds} s en total · ventana ${hours} h`}
+              sub={`${report.throttle.totalSeconds} s en ${hours} h`}
             />
           </div>
 
           <section className="panel mt-4 px-4 py-3.5">
-            <div className="label mb-2">Tendencias horarias (promedio por hora)</div>
-            <div className="grid grid-cols-3 gap-3">
-              <TrendCard title="Temp CPU Package" unit="°C" points={trend.cpu_package_temp_c ?? []} />
-              <TrendCard title="Potencia CPU Package" unit="W" points={trend.cpu_package_power_w ?? []} />
+            <div className="label mb-3">Tendencias horarias</div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3 md:gap-0 md:divide-x md:divide-line-soft/70">
+              <TrendCard title="Temp CPU" unit="°C" points={trend.cpu_package_temp_c ?? []} />
+              <TrendCard title="Potencia CPU" unit="W" points={trend.cpu_package_power_w ?? []} />
               <TrendCard
                 title="Degradación batería"
                 unit="%"
                 points={trend.battery_degradation_pct ?? []}
               />
             </div>
-            <div className="mt-2 text-[10.5px] text-faint">{report.trendNote}</div>
           </section>
 
-          <div className="mt-4 grid grid-cols-2 gap-4">
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             <section className="panel px-4 py-3.5">
-              <div className="label mb-2">Batería</div>
-              <div className="flex flex-col">
-                <StatRow label="Carga" stat={{ latest: battery?.chargePct }} unit="%" />
-                <StatRow label="Degradación" stat={{ latest: battery?.degradationPct }} unit="%" />
-                <StatRow label="Salud" stat={{ latest: battery?.healthPct }} unit="%" />
-                <StatRow
-                  label="Capacidad restante / completa / diseño"
-                  stat={{ latest: battery?.remainingMwh }}
-                  unit="mWh"
-                />
-                <div className="flex items-baseline justify-between gap-3 py-1.5 text-[11.5px]">
-                  <span className="text-muted">Diseño / llena</span>
-                  <span className="num text-zinc-200">
-                    {mwhToWh(battery?.designedMwh)} / {mwhToWh(battery?.fullyChargedMwh)}
-                  </span>
+              <div className="label mb-2">Detalle de batería</div>
+              <dl className="divide-y divide-line-soft/60 text-[11.5px]">
+                <div className="flex items-baseline justify-between gap-3 py-1.5">
+                  <dt className="text-muted">Carga actual</dt>
+                  <dd className="num text-zinc-200">
+                    {battery?.chargePct != null ? `${fmtNum(battery.chargePct, 1)}%` : "—"}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-3 py-1.5">
+                  <dt className="text-muted">Capacidad restante</dt>
+                  <dd className="num text-zinc-200">{mwhToWh(battery?.remainingMwh)}</dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-3 py-1.5">
+                  <dt className="text-muted">Carga llena / diseño</dt>
+                  <dd className="num text-zinc-200">
+                    {mwhToWh(battery?.fullyChargedMwh)} / {mwhToWh(battery?.designedMwh)}
+                  </dd>
                 </div>
                 {battery?.window ? (
-                  <div className="flex items-baseline justify-between gap-3 py-1.5 text-[11.5px]">
-                    <span className="text-muted">Rango en ventana</span>
-                    <span className="num text-zinc-200">
-                      carga {fmtNum(battery.window.chargeMinPct, 0)}–{fmtNum(battery.window.chargeMaxPct, 0)} % ·
-                      degradación {fmtNum(battery.window.degradationMinPct, 2)}–{fmtNum(battery.window.degradationMaxPct, 2)} %
-                    </span>
+                  <div className="flex items-baseline justify-between gap-3 py-1.5">
+                    <dt className="text-muted">Rango de carga ({hours} h)</dt>
+                    <dd className="num text-zinc-200">
+                      {fmtNum(battery.window.chargeMinPct, 0)}% a{" "}
+                      {fmtNum(battery.window.chargeMaxPct, 0)}%
+                    </dd>
                   </div>
                 ) : null}
-                {battery?.degradationUpdatedLocal ? (
-                  <div className="pt-1 text-[10.5px] text-faint">
-                    Última lectura: {dateTime(report.generatedAt)} · degradación medida {battery.degradationUpdatedLocal}
-                  </div>
-                ) : null}
-              </div>
+              </dl>
+              {battery?.degradationUpdatedLocal ? (
+                <div className="mt-2 text-[10.5px] text-faint">
+                  Medido: {battery.degradationUpdatedLocal}
+                </div>
+              ) : null}
             </section>
 
             <section className="panel px-4 py-3.5">
               <div className="label mb-2">Térmica y CPU</div>
-              <StatRow label="Temp CPU package" stat={thermal?.cpuPackageTempC} unit="°C" />
-              <StatRow label="Temp CPU (muestras 1 Hz)" stat={thermal?.cpuTempSamplesC} unit="°C" />
-              <StatRow label="Potencia CPU package" stat={thermal?.cpuPackagePowerW} unit="W" />
-              <StatRow label="Potencia CPU platform" stat={thermal?.cpuPlatformPowerW} unit="W" />
-              <StatRow label="Clock CPU" stat={thermal?.cpuCoreClockMhz} unit="MHz" />
-              <StatRow label="Carga GPU" stat={thermal?.gpuLoadPct} unit="%" />
-              <StatRow label="Potencia GPU" stat={thermal?.gpuPowerW} unit="W" />
-              <div className="pt-1 text-[10.5px] text-faint">
-                Sin sensor de RPM/temperatura de ventilador en esta laptop; usá los episodios de ventilador y CPU limitada.
+              <table className="w-full border-collapse text-[11.5px]">
+                <thead>
+                  <tr className="text-left text-[10px] uppercase tracking-wider text-faint">
+                    <th className="pb-1.5 pr-3 font-medium">Métrica</th>
+                    <th className="pb-1.5 px-2 text-right font-medium">Actual</th>
+                    <th className="pb-1.5 px-2 text-right font-medium">Prom</th>
+                    <th className="pb-1.5 pl-2 text-right font-medium">Máx</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <StatTableRow label="Temp CPU package" stat={thermal?.cpuPackageTempC} unit="°C" />
+                  <StatTableRow label="Temp CPU (1 Hz)" stat={thermal?.cpuTempSamplesC} unit="°C" />
+                  <StatTableRow label="Potencia package" stat={thermal?.cpuPackagePowerW} unit="W" />
+                  <StatTableRow label="Potencia platform" stat={thermal?.cpuPlatformPowerW} unit="W" />
+                  <StatTableRow label="Clock CPU" stat={thermal?.cpuCoreClockMhz} unit="MHz" />
+                  <StatTableRow label="Carga GPU" stat={thermal?.gpuLoadPct} unit="%" />
+                  <StatTableRow label="Potencia GPU" stat={thermal?.gpuPowerW} unit="W" />
+                </tbody>
+              </table>
+            </section>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <section className="panel px-4 py-3.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="label">Top culpables ({hours} h)</div>
+                <span className="num text-[10.5px] text-faint">
+                  {report.topOffenders?.length ?? 0} procesos
+                </span>
+              </div>
+              <div className="mt-2">
+                {!report.topOffenders || report.topOffenders.length === 0 ? (
+                  <div className="py-2 text-[11.5px] text-faint">
+                    Sin procesos culpables de anomalías en esta ventana.
+                  </div>
+                ) : (
+                  <div className="flex flex-col">
+                    {report.topOffenders.map((item) => (
+                      <button
+                        key={item.processName}
+                        type="button"
+                        onClick={() => onInspectProcess({ name: item.processName })}
+                        className="group flex items-center justify-between gap-2 border-b border-line-soft/60 py-1.5 text-left text-[11.5px] transition-colors last:border-b-0 hover:bg-white/[0.03]"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-medium text-zinc-100 group-hover:text-healthy">
+                            {item.processName}
+                          </span>
+                          <Badge tone={item.criticalCount > 0 ? "critical" : "warning"}>
+                            {kindLabel(item.topKind)}
+                          </Badge>
+                          <Search className="h-3 w-3 shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100" />
+                        </div>
+                        <span className="num shrink-0 text-[11px] text-muted">
+                          {item.count} {item.count === 1 ? "evento" : "eventos"}
+                          {item.criticalCount > 0 ? ` · ${item.criticalCount} crít.` : ""}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="panel px-4 py-3.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="label">Drenaje en suspensión (Modern Standby)</div>
+                <span className="num text-[10.5px] text-faint">
+                  {report.sleepDrain?.avgDrainPctPerHour != null
+                    ? `${fmtNum(report.sleepDrain.avgDrainPctPerHour, 1)}%/h prom`
+                    : "sin sesiones"}
+                </span>
+              </div>
+              <div className="mt-2">
+                {!report.sleepDrain || report.sleepDrain.sessions.length === 0 ? (
+                  <div className="py-2 text-[11.5px] text-faint">
+                    Sin sesiones de suspensión con descarga detectadas en esta ventana.
+                  </div>
+                ) : (
+                  <div className="flex flex-col">
+                    {report.sleepDrain.sessions.map((session, idx) => {
+                      const rateTone =
+                        session.drainPctPerHour >= 3
+                          ? "text-critical"
+                          : session.drainPctPerHour >= 1.5
+                            ? "text-warning"
+                            : "text-healthy";
+                      return (
+                        <div
+                          key={`${session.sleepStartLocal}-${idx}`}
+                          className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft/60 py-1.5 text-[11.5px] last:border-b-0"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="num text-zinc-200">
+                              {session.startPct.toFixed(0)}% → {session.endPct.toFixed(0)}%
+                            </span>
+                            <span className="num text-[11px] text-faint">
+                              ({Math.round(session.durationMinutes)} min)
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <span className={`num font-medium ${rateTone}`}>
+                              -{session.drainPctPerHour.toFixed(1)}%/h
+                            </span>
+                            <span className="num text-[10.5px] text-faint">
+                              {session.wakeLocal.slice(11, 16)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </section>
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-4">
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             <section className="panel px-4 py-3.5">
               <div className="flex items-baseline justify-between gap-2">
-                <div className="label">Episodios de CPU limitada (throttling)</div>
+                <div className="label">Episodios de CPU limitada</div>
                 <span className="num text-[10.5px] text-faint">
                   {report.throttle.count} · {report.throttle.totalSeconds} s
                 </span>
               </div>
-              <div className="mt-1.5">
+              <div className="mt-2">
                 <EpisodeList
                   episodes={report.throttle.episodes}
-                  empty="Sin episodios en la ventana (el clock de LHM no bajó del umbral con carga)."
+                  empty="Sin episodios de throttling en esta ventana."
                   kind="throttle"
                 />
               </div>
@@ -363,10 +477,10 @@ export function HealthView() {
                   {report.fanLoad.count} · {report.fanLoad.totalSeconds} s
                 </span>
               </div>
-              <div className="mt-1.5">
+              <div className="mt-2">
                 <EpisodeList
                   episodes={report.fanLoad.recent}
-                  empty="Sin episodios de carga sostenida en la ventana."
+                  empty="Sin episodios de carga sostenida en esta ventana."
                   kind="fan"
                 />
               </div>

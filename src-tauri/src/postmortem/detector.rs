@@ -25,6 +25,7 @@ use crate::storage::repository;
 pub const KIND_SUDDEN_SHUTDOWN: &str = "sudden_shutdown";
 pub const KIND_APP_TERMINATED: &str = "app_terminated";
 pub const KIND_UNKNOWN: &str = "unknown";
+pub const KIND_MANUAL_BOOKMARK: &str = "manual_bookmark";
 
 /// `os_boot_time` is estimated as `now - uptime`; two estimates of the same
 /// boot agree well within this tolerance, while a real reboot shifts the boot
@@ -209,6 +210,66 @@ pub fn detect_on_startup(
     let mut incident = incident;
     incident.id = incident_id;
     Ok(Some(incident))
+}
+
+/// Freezes the last `window_secs` (clamped 30..600) of the current session as a
+/// manual BlackBox bookmark (`kind = 'manual_bookmark'`) without ending the session.
+pub fn create_manual_bookmark(
+    conn: &mut Connection,
+    session_id: i64,
+    note: Option<&str>,
+    window_secs: u32,
+    now: i64,
+) -> AppResult<Incident> {
+    let window_secs = window_secs.clamp(30, 600);
+    let window_ms = (window_secs as i64) * 1000;
+    let end_ts = now;
+    let start_ts = end_ts - window_ms;
+
+    let samples = repository::fetch_samples_range(conn, session_id, start_ts, end_ts)?;
+    let last_ts = samples.last().map(|s| s.ts).unwrap_or(end_ts);
+    let first_ts = samples.first().map(|s| s.ts).unwrap_or(start_ts);
+    let top_at_end = match samples.last() {
+        Some(sample) => repository::fetch_top_processes(conn, sample.id)?,
+        None => Vec::new(),
+    };
+    let summary = build_summary(&samples, &top_at_end, first_ts, last_ts, now);
+    let headline = note
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| format!("Marcador: {text}"))
+        .unwrap_or_else(|| "Marcador manual de Caja Negra".to_string());
+
+    let incident = Incident {
+        id: 0,
+        session_id,
+        detected_at: now,
+        last_heartbeat_at: last_ts,
+        window_start_at: first_ts,
+        kind: KIND_MANUAL_BOOKMARK.to_string(),
+        headline,
+        summary,
+        created_at: now,
+    };
+
+    let tx = conn.transaction()?;
+    let incident_id = repository::insert_incident(&tx, &incident)?;
+    let (copied_samples, copied_processes) = repository::freeze_incident_window(
+        &tx,
+        incident_id,
+        session_id,
+        first_ts,
+        last_ts,
+    )?;
+    tx.commit()?;
+
+    log::info!(
+        "marcador manual #{incident_id} creado (sesión {session_id}): {copied_samples} muestras y {copied_processes} procesos congelados"
+    );
+
+    let mut incident = incident;
+    incident.id = incident_id;
+    Ok(incident)
 }
 
 #[cfg(test)]

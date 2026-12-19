@@ -367,6 +367,36 @@ pub fn fetch_top_processes(conn: &Connection, sample_id: i64) -> AppResult<Vec<P
     Ok(rows)
 }
 
+/// Fetches samples across any session in `[from_ms, to_ms]`, downsampling
+/// uniformly to at most `max_points` (while always keeping the first and last
+/// points) so 24 h DVR views stay snappy.
+pub fn fetch_samples_window(
+    conn: &Connection,
+    from_ms: i64,
+    to_ms: i64,
+    max_points: usize,
+) -> AppResult<(usize, Vec<Sample>)> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SAMPLE_COLUMNS} FROM samples WHERE ts >= ?1 AND ts <= ?2 ORDER BY ts ASC, id ASC"
+    ))?;
+    let all = stmt
+        .query_map(params![from_ms, to_ms], sample_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let total = all.len();
+    let cap = max_points.max(60);
+    if total <= cap {
+        return Ok((total, all));
+    }
+    let step = (total - 1) as f64 / (cap - 1) as f64;
+    let mut sampled = Vec::with_capacity(cap);
+    for i in 0..cap {
+        let idx = ((i as f64) * step).round() as usize;
+        let clamped = idx.min(total - 1);
+        sampled.push(all[clamped].clone());
+    }
+    Ok((total, sampled))
+}
+
 // ---------------------------------------------------------------------------
 // Anomalies
 // ---------------------------------------------------------------------------
@@ -868,6 +898,98 @@ pub fn alert_status_summary(
         )
         .optional()?;
     Ok((pending, failed, last_sent, last_error))
+}
+
+// ---------------------------------------------------------------------------
+// Per-anomaly Hermes analyses (Phase 10b)
+// ---------------------------------------------------------------------------
+
+pub fn get_anomaly_by_id(conn: &Connection, id: i64) -> AppResult<Option<Anomaly>> {
+    let sql = format!("SELECT {ANOMALY_COLUMNS} FROM anomalies WHERE id = ?1");
+    Ok(conn.query_row(&sql, params![id], anomaly_from_row).optional()?)
+}
+
+pub fn upsert_anomaly_analysis(
+    conn: &Connection,
+    anomaly_id: i64,
+    source: &str,
+    verdict: &str,
+    summary: &str,
+    root_cause: Option<&str>,
+    recommendation: Option<&str>,
+    confidence: Option<f64>,
+    now: i64,
+) -> AppResult<AnomalyAnalysis> {
+    conn.execute(
+        "INSERT INTO anomaly_analyses
+            (anomaly_id, created_at, updated_at, source, verdict, summary, root_cause, recommendation, confidence)
+         VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(anomaly_id) DO UPDATE SET
+            updated_at = excluded.updated_at,
+            source = excluded.source,
+            verdict = excluded.verdict,
+            summary = excluded.summary,
+            root_cause = COALESCE(excluded.root_cause, anomaly_analyses.root_cause),
+            recommendation = COALESCE(excluded.recommendation, anomaly_analyses.recommendation),
+            confidence = COALESCE(excluded.confidence, anomaly_analyses.confidence)",
+        params![
+            anomaly_id,
+            now,
+            source,
+            verdict,
+            summary,
+            root_cause,
+            recommendation,
+            confidence,
+        ],
+    )?;
+    let row = conn.query_row(
+        "SELECT id, anomaly_id, created_at, updated_at, source, verdict, summary, root_cause, recommendation, confidence
+         FROM anomaly_analyses WHERE anomaly_id = ?1",
+        params![anomaly_id],
+        |row| {
+            Ok(AnomalyAnalysis {
+                id: row.get(0)?,
+                anomaly_id: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+                source: row.get(4)?,
+                verdict: row.get(5)?,
+                summary: row.get(6)?,
+                root_cause: row.get(7)?,
+                recommendation: row.get(8)?,
+                confidence: row.get(9)?,
+            })
+        },
+    )?;
+    Ok(row)
+}
+
+pub fn list_anomaly_analyses(conn: &Connection, limit: i64) -> AppResult<Vec<AnomalyAnalysis>> {
+    let limit = limit.clamp(1, 1000);
+    let mut stmt = conn.prepare(
+        "SELECT id, anomaly_id, created_at, updated_at, source, verdict, summary, root_cause, recommendation, confidence
+         FROM anomaly_analyses
+         ORDER BY updated_at DESC, id DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![limit], |row| {
+            Ok(AnomalyAnalysis {
+                id: row.get(0)?,
+                anomaly_id: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+                source: row.get(4)?,
+                verdict: row.get(5)?,
+                summary: row.get(6)?,
+                root_cause: row.get(7)?,
+                recommendation: row.get(8)?,
+                confidence: row.get(9)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 #[cfg(test)]

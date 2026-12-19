@@ -376,6 +376,102 @@ pub fn battery_thermal_report(db: &Db, hours: f64) -> AppResult<Value> {
         trend.insert(key, Value::Array(points));
     }
 
+    // --- Top offenders in the window (by anomalies) -----------------------
+    let mut top_offenders: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT top_process_name,
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS critical_count,
+                    MAX(score) AS max_score,
+                    MAX(started_at) AS last_at,
+                    (SELECT a2.kind FROM anomalies a2
+                     WHERE a2.top_process_name = a.top_process_name AND a2.started_at >= ?1
+                     GROUP BY a2.kind ORDER BY COUNT(*) DESC LIMIT 1) AS top_kind
+             FROM anomalies a
+             WHERE a.started_at >= ?1 AND a.top_process_name IS NOT NULL AND TRIM(a.top_process_name) != ''
+             GROUP BY a.top_process_name
+             ORDER BY critical_count DESC, total DESC, max_score DESC
+             LIMIT 8",
+        )?;
+        let rows = stmt.query_map(params![since], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, f64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (name, count, critical_count, max_score, last_at, top_kind) = row?;
+            top_offenders.push(json!({
+                "processName": name,
+                "count": count,
+                "criticalCount": critical_count,
+                "maxScore": round(max_score, 2),
+                "lastAt": last_at,
+                "lastLocal": local_datetime(last_at),
+                "topKind": top_kind.unwrap_or_else(|| "cpu_sustained".into()),
+            }));
+        }
+    }
+
+    // --- Sleep / Modern Standby battery drain sessions --------------------
+    // Detects gaps >= 10 minutes between consecutive battery_charge_pct readings.
+    let mut sleep_sessions: Vec<Value> = Vec::new();
+    let mut total_sleep_min = 0.0_f64;
+    let mut total_drop_pct = 0.0_f64;
+    {
+        let mut stmt = conn.prepare(
+            "SELECT ts, value FROM sensor_samples
+             WHERE sensor_key = 'battery_charge_pct' AND ts >= ?1
+             ORDER BY ts ASC",
+        )?;
+        let rows = stmt.query_map(params![since], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        let mut prev: Option<(i64, f64)> = None;
+        for row in rows {
+            let (ts, val) = row?;
+            if let Some((prev_ts, prev_val)) = prev {
+                let gap_ms = ts - prev_ts;
+                if gap_ms >= 600_000 {
+                    let duration_min = gap_ms as f64 / 60_000.0;
+                    let drop_pct = prev_val - val;
+                    if drop_pct >= 0.0 {
+                        let hours_asleep = duration_min / 60.0;
+                        let rate = if hours_asleep > 0.0 {
+                            drop_pct / hours_asleep
+                        } else {
+                            0.0
+                        };
+                        total_sleep_min += duration_min;
+                        total_drop_pct += drop_pct;
+                        sleep_sessions.push(json!({
+                            "sleepStartLocal": local_datetime(prev_ts),
+                            "wakeLocal": local_datetime(ts),
+                            "durationMinutes": round(duration_min, 0),
+                            "startPct": round(prev_val, 1),
+                            "endPct": round(val, 1),
+                            "dropPct": round(drop_pct, 1),
+                            "drainPctPerHour": round(rate, 2),
+                        }));
+                    }
+                }
+            }
+            prev = Some((ts, val));
+        }
+    }
+    sleep_sessions.reverse();
+    sleep_sessions.truncate(8);
+    let avg_drain_per_hour = if total_sleep_min > 0.0 {
+        Some(round(total_drop_pct / (total_sleep_min / 60.0), 2))
+    } else {
+        None
+    };
+
     let mut out = Map::new();
     out.insert("windowHours".into(), json!(round(hours, 2)));
     out.insert("sinceLocal".into(), json!(local_datetime(since)));
@@ -386,6 +482,16 @@ pub fn battery_thermal_report(db: &Db, hours: f64) -> AppResult<Value> {
     out.insert("throttle".into(), Value::Object(throttle));
     out.insert("fanLoad".into(), Value::Object(fan_load));
     out.insert("trend".into(), Value::Object(trend));
+    out.insert("topOffenders".into(), Value::Array(top_offenders));
+    out.insert(
+        "sleepDrain".into(),
+        json!({
+            "sessions": sleep_sessions,
+            "totalSleepMinutes": round(total_sleep_min, 0),
+            "totalDropPct": round(total_drop_pct, 1),
+            "avgDrainPctPerHour": avg_drain_per_hour,
+        }),
+    );
     out.insert(
         "trendNote".into(),
         json!("Los resúmenes horarios aparecen al cerrarse cada hora completa (máximo 72 puntos por serie)."),

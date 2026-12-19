@@ -73,6 +73,11 @@ button:disabled {
   cursor: default;
 }
 
+:is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid rgb(16 185 129 / 0.65);
+  outline-offset: 2px;
+}
+
 input[type="number"]::-webkit-inner-spin-button,
 input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;
@@ -177,4 +182,48 @@ input[type="range"].scrubber::-webkit-slider-thumb {
 
 .live-dot {
   animation: bb-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes bb-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bb-alert-pulse {
+  0%,
+  100% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.fan-impeller {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bb-spin var(--fan-dur, 2.4s) linear infinite;
+}
+
+.hw-alert-pulse {
+  animation: bb-alert-pulse 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot,
+  .fan-impeller,
+  .hw-alert-pulse {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

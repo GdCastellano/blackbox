@@ -145,8 +145,10 @@ fn fit_main_window(window: &tauri::WebviewWindow) {
 /// Tray icon: left click opens the window, right click shows Open / Quit.
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open", "Abrir BlackBox", true, None::<&str>)?;
+    let bookmark_item =
+        MenuItem::with_id(app, "bookmark", "Marcar momento (Caja Negra)", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&open_item, &bookmark_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -154,6 +156,22 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app),
+            "bookmark" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut conn) = state.db.lock() {
+                        match postmortem::create_manual_bookmark(
+                            &mut conn,
+                            state.session_id,
+                            Some("Marcado desde la bandeja"),
+                            120,
+                            now_ms(),
+                        ) {
+                            Ok(incident) => log::info!("marcador desde tray #{}", incident.id),
+                            Err(err) => log::warn!("no se pudo crear marcador desde tray: {err}"),
+                        }
+                    }
+                }
+            }
             "quit" => quit_app(app),
             _ => {}
         })
@@ -394,6 +412,13 @@ pub fn run() {
             commands::list_suppressions,
             commands::get_sensor_snapshot,
             commands::get_battery_thermal_report,
+            commands::inspect_process,
+            commands::get_telemetry_range,
+            commands::get_sample_processes,
+            commands::create_bookmark,
+            commands::list_anomaly_analyses,
+            commands::request_hermes_analysis,
+            commands::get_hardware_profile,
         ]);
 
     let app = builder

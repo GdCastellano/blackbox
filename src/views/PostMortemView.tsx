@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { FileJson, FileText, History, LoaderCircle, TriangleAlert } from "lucide-react";
+import { FileCode2, FileJson, FileText, History, LoaderCircle, Search } from "lucide-react";
 
 import { PostMortemCharts } from "../components/charts/PostMortemCharts";
 import { ViewHeader } from "../components/layout/ViewHeader";
@@ -21,11 +21,12 @@ import {
 } from "../lib/format";
 import { api, errorMessage } from "../lib/ipc";
 import { toneDotClass, type Tone } from "../lib/theme";
-import type { Incident, IncidentProcess, Sample } from "../lib/types";
+import type { Incident, IncidentProcess, ProcessInspectionTarget, Sample } from "../lib/types";
 
 function incidentTone(kind: string): Tone {
   if (kind === "sudden_shutdown") return "critical";
   if (kind === "app_terminated") return "warning";
+  if (kind === "manual_bookmark") return "healthy";
   return "neutral";
 }
 
@@ -61,9 +62,9 @@ function MiniStat({ label, value, sub }: { label: string; value: string; sub?: s
   );
 }
 
-function PeakChip({ label, value }: { label: string; value: string }) {
+function PeakItem({ label, value }: { label: string; value: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-[11px]">
+    <span className="inline-flex items-baseline gap-1.5 text-[11px]">
       <span className="text-faint">{label}</span>
       <span className="num text-zinc-200">{value}</span>
     </span>
@@ -113,9 +114,11 @@ function IncidentListItem({
 function SelectedSecond({
   sample,
   processes,
+  onInspectProcess,
 }: {
   sample: Sample;
   processes: IncidentProcess[];
+  onInspectProcess: (target: ProcessInspectionTarget) => void;
 }) {
   const metrics: { label: string; value: string }[] = [
     { label: "CPU", value: `${sample.cpuPct.toFixed(1)} %` },
@@ -159,7 +162,7 @@ function SelectedSecond({
 
   return (
     <div>
-      <div className="grid grid-cols-4 gap-x-4 gap-y-3 px-4 py-3.5">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-3.5 sm:grid-cols-4">
         {metrics.map((metric) => (
           <div key={metric.label} className="min-w-0">
             <div className="label">{metric.label}</div>
@@ -185,14 +188,18 @@ function SelectedSecond({
             </thead>
             <tbody>
               {processes.map((process) => (
-                <tr key={process.pid} className="border-t border-line-soft">
+                <tr
+                  key={process.pid}
+                  onClick={() => onInspectProcess({ pid: process.pid, name: process.name })}
+                  className="group cursor-pointer border-t border-line-soft transition-colors hover:bg-white/[0.03]"
+                >
                   <td className="py-1.5 pr-3">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="font-medium text-zinc-100">{process.name}</span>
-                      <span className="num text-[10px] text-faint">
-                        PID {process.pid} · CPU #{process.rankCpu ?? "—"} · IO #
-                        {process.rankIo ?? "—"}
+                      <span className="font-medium text-zinc-100 group-hover:text-healthy">
+                        {process.name}
                       </span>
+                      <span className="num text-[10px] text-faint">PID {process.pid}</span>
+                      <Search className="h-3 w-3 self-center text-faint opacity-0 transition-opacity group-hover:opacity-100" />
                     </div>
                   </td>
                   <td className="num py-1.5 text-right text-zinc-200">
@@ -214,12 +221,16 @@ function SelectedSecond({
   );
 }
 
-export function PostMortemView() {
+export function PostMortemView({
+  onInspectProcess,
+}: {
+  onInspectProcess: (target: ProcessInspectionTarget) => void;
+}) {
   const state = useIncidents();
   const { toast, showToast, dismiss } = useToast();
   const [windowSeconds, setWindowSeconds] = useState<number>(60);
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
-  const [exporting, setExporting] = useState<"json" | "markdown" | null>(null);
+  const [exporting, setExporting] = useState<"json" | "markdown" | "html" | null>(null);
 
   const detail = state.detail;
   const incident = detail?.incident ?? null;
@@ -272,7 +283,7 @@ export function PostMortemView() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [lastIndex]);
 
-  const handleExport = async (format: "json" | "markdown") => {
+  const handleExport = async (format: "json" | "markdown" | "html") => {
     if (!incident) return;
     setExporting(format);
     try {
@@ -311,7 +322,21 @@ export function PostMortemView() {
         ) : (
           <FileText className="h-3.5 w-3.5 text-faint" />
         )}
-        Exportar Markdown
+        Markdown
+      </button>
+      <button
+        type="button"
+        disabled={!incident || exporting != null}
+        onClick={() => void handleExport("html")}
+        title="Exportar paquete HTML autocontenido listo para compartir"
+        className="inline-flex h-8 items-center gap-1.5 rounded-md border border-healthy/30 bg-healthy/10 px-2.5 text-[11.5px] font-medium text-healthy transition-colors hover:bg-healthy/20 disabled:opacity-40"
+      >
+        {exporting === "html" ? (
+          <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <FileCode2 className="h-3.5 w-3.5" />
+        )}
+        Reporte HTML
       </button>
     </>
   );
@@ -336,128 +361,103 @@ export function PostMortemView() {
       <EmptyState
         icon={History}
         title="Sin incidentes post-mortem"
-        description="BlackBox congela los últimos minutos de telemetría cuando una sesión no se cierra limpiamente. Si la laptop se congela o se apaga a la fuerza, en el próximo arranque el incidente aparece acá con su línea de tiempo y los eventos críticos del sistema."
+        description="Si el equipo se congela o se apaga de golpe, los últimos minutos de telemetría y los eventos críticos del sistema aparecerán congelados acá."
       />
     );
   } else {
-    const latestIncident = state.incidents[0];
-    const bannerTone = incidentTone(latestIncident.kind);
     const peaks = incident?.summary?.peaks ?? {};
     const topAtHeartbeat = incident?.summary?.topProcessesAtHeartbeat ?? [];
     const sampleCount = detail?.samples.length ?? 0;
     const fillPct = lastIndex > 0 ? (safeIndex / lastIndex) * 100 : 100;
 
     body = (
-      <>
-        <div
-          className={`mb-4 flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-[12px] leading-relaxed ${
-            bannerTone === "critical"
-              ? "border-critical/25 bg-critical/[0.05]"
-              : "border-warning/25 bg-warning/[0.05]"
-          }`}
-        >
-          <TriangleAlert
-            className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-              bannerTone === "critical" ? "text-critical" : "text-warning"
-            }`}
-          />
-          <div>
-            <span className="font-medium text-zinc-100">Cierre inesperado detectado.</span>{" "}
-            <span className="text-muted">
-              BlackBox congeló la telemetría previa al último latido de la sesión anterior.
-              Seleccioná un incidente para inspeccionar la línea de tiempo y los eventos del
-              sistema.
-            </span>
-          </div>
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
+        <div className="flex flex-col gap-2">
+          {state.incidents.map((item) => (
+            <IncidentListItem
+              key={item.id}
+              incident={item}
+              selected={item.id === state.selectedId}
+              onSelect={() => state.select(item.id)}
+            />
+          ))}
         </div>
 
-        <div className="grid grid-cols-[248px_minmax(0,1fr)] items-start gap-4">
-          <div className="flex flex-col gap-2">
-            {state.incidents.map((item) => (
-              <IncidentListItem
-                key={item.id}
-                incident={item}
-                selected={item.id === state.selectedId}
-                onSelect={() => state.select(item.id)}
-              />
-            ))}
-          </div>
+        <div className="min-w-0">
+          {state.detailError ? (
+            <div className="panel border-critical/30 px-4 py-5 text-[12.5px] text-critical">
+              No se pudo cargar el incidente: {state.detailError}
+            </div>
+          ) : !detail || !incident ? (
+            <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
+              <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
+              Cargando incidente...
+            </div>
+          ) : (
+            <div className={state.detailLoading ? "opacity-60 transition-opacity" : undefined}>
+              <section className="panel px-5 py-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-[15px] font-semibold tracking-tight text-ink">
+                    {incident.headline}
+                  </h2>
+                  <Badge tone={incidentTone(incident.kind) as BadgeTone} dot>
+                    {incidentKindLabel(incident.kind)}
+                  </Badge>
+                </div>
+                <div className="num mt-1 text-[11px] text-faint">
+                  Incidente #{incident.id} · sesión #{incident.sessionId} · detectado{" "}
+                  {dateTime(incident.detectedAt)}
+                </div>
 
-          <div className="min-w-0">
-            {state.detailError ? (
-              <div className="panel border-critical/30 px-4 py-5 text-[12.5px] text-critical">
-                No se pudo cargar el incidente: {state.detailError}
-              </div>
-            ) : !detail || !incident ? (
-              <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
-                <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-                Cargando incidente…
-              </div>
-            ) : (
-              <div className={state.detailLoading ? "opacity-60 transition-opacity" : undefined}>
-                <section className="panel px-5 py-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-[15px] font-semibold tracking-tight text-ink">
-                      {incident.headline}
-                    </h2>
-                    <Badge tone={incidentTone(incident.kind) as BadgeTone} dot>
-                      {incidentKindLabel(incident.kind)}
-                    </Badge>
-                  </div>
-                  <div className="num mt-1.5 text-[11px] text-faint">
-                    Incidente #{incident.id} · sesión #{incident.sessionId} · detectado{" "}
-                    {dateTime(incident.detectedAt)}
-                  </div>
+                <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <MiniStat
+                    label="Último latido"
+                    value={clock(incident.lastHeartbeatAt)}
+                    sub={dateTime(incident.lastHeartbeatAt)}
+                  />
+                  <MiniStat
+                    label="Ventana congelada"
+                    value={humanDurationMs(incident.lastHeartbeatAt - incident.windowStartAt)}
+                    sub={`${sampleCount} muestras`}
+                  />
+                  <MiniStat
+                    label="Caída"
+                    value={humanDurationMs(
+                      incident.summary?.downtimeMs ??
+                        incident.detectedAt - incident.lastHeartbeatAt,
+                    )}
+                    sub="hasta detección"
+                  />
+                  <MiniStat
+                    label="Latencia pico"
+                    value={
+                      peaks.diskLatencyMs != null ? `${fmtNum(peaks.diskLatencyMs, 1)} ms` : "—"
+                    }
+                    sub={
+                      peaks.diskQueueLength != null
+                        ? `cola ${fmtNum(peaks.diskQueueLength, 1)}`
+                        : "sin datos de cola"
+                    }
+                  />
+                </div>
 
-                  <div className="mt-4 grid grid-cols-4 gap-2.5">
-                    <MiniStat
-                      label="Último latido"
-                      value={clock(incident.lastHeartbeatAt)}
-                      sub={dateTime(incident.lastHeartbeatAt)}
-                    />
-                    <MiniStat
-                      label="Ventana congelada"
-                      value={humanDurationMs(incident.lastHeartbeatAt - incident.windowStartAt)}
-                      sub={`${sampleCount} muestras`}
-                    />
-                    <MiniStat
-                      label="Tiempo hasta detección"
-                      value={humanDurationMs(
-                        incident.summary?.downtimeMs ??
-                          incident.detectedAt - incident.lastHeartbeatAt,
-                      )}
-                      sub="caída o apagado"
-                    />
-                    <MiniStat
-                      label="Pico de latencia"
-                      value={
-                        peaks.diskLatencyMs != null ? `${fmtNum(peaks.diskLatencyMs, 1)} ms` : "—"
-                      }
-                      sub={
-                        peaks.diskQueueLength != null
-                          ? `cola pico ${fmtNum(peaks.diskQueueLength, 1)}`
-                          : "sin datos de cola"
-                      }
-                    />
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <PeakChip label="CPU pico" value={`${fmtNum(peaks.cpuPct, 1)} %`} />
-                    <PeakChip label="RAM pico" value={`${fmtNum(peaks.ramPct, 1)} %`} />
-                    <PeakChip
-                      label="Temperatura pico"
-                      value={peaks.temperatureC != null ? `${fmtNum(peaks.temperatureC, 1)} °C` : "—"}
-                    />
-                    <PeakChip
-                      label="Top al latido"
-                      value={
-                        topAtHeartbeat.length > 0
-                          ? `${topAtHeartbeat[0].name} (${topAtHeartbeat[0].cpuPct.toFixed(1)} %)`
-                          : "—"
-                      }
-                    />
-                  </div>
-                </section>
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line-soft pt-2.5">
+                  <PeakItem label="CPU pico" value={`${fmtNum(peaks.cpuPct, 1)}%`} />
+                  <PeakItem label="RAM pico" value={`${fmtNum(peaks.ramPct, 1)}%`} />
+                  <PeakItem
+                    label="Temp pico"
+                    value={peaks.temperatureC != null ? `${fmtNum(peaks.temperatureC, 1)} °C` : "—"}
+                  />
+                  <PeakItem
+                    label="Top al latido"
+                    value={
+                      topAtHeartbeat.length > 0
+                        ? `${topAtHeartbeat[0].name} (${topAtHeartbeat[0].cpuPct.toFixed(1)}%)`
+                        : "—"
+                    }
+                  />
+                </div>
+              </section>
 
                 <section className="panel mt-4 px-5 py-4">
                   <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
@@ -541,7 +541,11 @@ export function PostMortemView() {
                     </span>
                   </header>
                   {selectedSample ? (
-                    <SelectedSecond sample={selectedSample} processes={selectedProcesses} />
+                    <SelectedSecond
+                      sample={selectedSample}
+                      processes={selectedProcesses}
+                      onInspectProcess={onInspectProcess}
+                    />
                   ) : (
                     <div className="px-4 py-6 text-center text-[12px] text-faint">
                       Sin muestras en la ventana.
@@ -562,15 +566,8 @@ export function PostMortemView() {
                     </span>
                   </header>
                   {detail.events.length === 0 ? (
-                    <div className="px-4 py-4 text-[12px] leading-relaxed">
-                      <div className="text-zinc-300">
-                        Sin eventos críticos correlacionados en la ventana.
-                      </div>
-                      <p className="mt-1 text-faint">
-                        Se consultó el canal System alrededor del último latido y, en apagados
-                        súbitos, también los registros del arranque siguiente (Kernel-Power 41,
-                        EventLog 6008, BugCheck 1001, WHEA, storage, display).
-                      </p>
+                    <div className="px-4 py-4 text-[12px] text-faint">
+                      Sin eventos críticos correlacionados en el canal System para esta ventana.
                     </div>
                   ) : (
                     <div>
@@ -610,17 +607,12 @@ export function PostMortemView() {
             )}
           </div>
         </div>
-      </>
     );
   }
 
   return (
     <div>
-      <ViewHeader
-        title="Post-Mortem"
-        subtitle="Incidentes congelados al detectar un cierre inesperado"
-        actions={exportButtons}
-      />
+      <ViewHeader title="Post-Mortem" actions={exportButtons} />
       {body}
       <Toast toast={toast} onDismiss={dismiss} />
     </div>

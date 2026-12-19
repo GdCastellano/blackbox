@@ -268,6 +268,31 @@ pub struct LiveSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct TelemetryRange {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub total_samples: usize,
+    pub samples: Vec<Sample>,
+}
+
+/// Structured AI diagnosis stored per anomaly (written by Hermes via MCP).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnomalyAnalysis {
+    pub id: i64,
+    pub anomaly_id: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub source: String,
+    pub verdict: String,
+    pub summary: String,
+    pub root_cause: Option<String>,
+    pub recommendation: Option<String>,
+    pub confidence: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct SensorSnapshot {
     pub ts: Option<i64>,
     pub values: Vec<ExtraSensor>,

@@ -108,6 +108,8 @@ export function incidentKindLabel(kind: string): string {
       return "Apagado súbito / congelamiento";
     case "app_terminated":
       return "Cierre anormal de la app";
+    case "manual_bookmark":
+      return "Marcador manual";
     default:
       return "Cierre inesperado";
   }

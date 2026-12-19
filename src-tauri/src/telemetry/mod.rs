@@ -1,4 +1,5 @@
 pub mod collector;
+pub mod hardware;
 pub mod pdh;
 pub mod processes;
 pub mod sensors;

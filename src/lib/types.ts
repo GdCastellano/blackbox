@@ -311,6 +311,101 @@ export interface BatteryThermalReport {
   fanLoad: { count: number; totalSeconds: number; recent: HealthEpisode[] };
   trend: Record<string, HourlyTrendPoint[]>;
   trendNote?: string;
+  topOffenders?: TopOffender[];
+  sleepDrain?: SleepDrainReport;
+}
+
+export interface TopOffender {
+  processName: string;
+  count: number;
+  criticalCount: number;
+  maxScore: number;
+  lastAt: number;
+  lastLocal: string;
+  topKind: string;
+}
+
+export interface SleepDrainSession {
+  sleepStartLocal: string;
+  wakeLocal: string;
+  durationMinutes: number;
+  startPct: number;
+  endPct: number;
+  dropPct: number;
+  drainPctPerHour: number;
+}
+
+export interface SleepDrainReport {
+  sessions: SleepDrainSession[];
+  totalSleepMinutes: number;
+  totalDropPct: number;
+  avgDrainPctPerHour: number | null;
+}
+
+export interface TelemetryRange {
+  fromMs: number;
+  toMs: number;
+  totalSamples: number;
+  samples: Sample[];
+}
+
+export interface ProcessInspectionTarget {
+  pid?: number | null;
+  name: string;
+}
+
+export interface ProcessInspectionMatch {
+  pid: number;
+  name: string;
+  exePath?: string | null;
+  cmdLine?: string | null;
+  startLocal?: string | null;
+  uptimeSeconds?: number | null;
+  status?: string | null;
+  cpuPct?: number | null;
+  memoryMb?: number | null;
+  parent?: { pid: number; name: string } | null;
+  parentChain?: { pid: number; name: string }[];
+  file?: {
+    path?: string;
+    fileName?: string;
+    exists?: boolean;
+    sizeBytes?: number;
+    sha256?: string | null;
+    signature?: {
+      status?: string;
+      signer?: string | null;
+      valid?: boolean;
+    } | null;
+    version?: {
+      company?: string | null;
+      description?: string | null;
+      product?: string | null;
+    } | null;
+  } | null;
+  network?: {
+    tcp?: { local?: string; remote?: string; state?: string }[];
+    udp?: { local?: string }[];
+  } | null;
+  indicators?: string[];
+  notes?: string[];
+  prevalence?: {
+    samples24h?: number;
+    anomalies7d?: number;
+    firstSeenLocal?: string | null;
+  } | null;
+}
+
+export interface ProcessInspectionResult {
+  found: boolean;
+  query?: { pid?: number | null; name?: string | null };
+  matches?: ProcessInspectionMatch[];
+  message?: string;
+  prevalence?: {
+    samples24h?: number;
+    anomalies7d?: number;
+    firstSeenLocal?: string | null;
+  } | null;
 }
 
 export interface SensorSnapshot {
@@ -376,4 +471,43 @@ export interface AlertSuppression {
   value: number;
   unit: string;
   reason: string;
+}
+
+export interface AnomalyAnalysis {
+  id: number;
+  anomalyId: number;
+  createdAt: number;
+  updatedAt: number;
+  source: string;
+  verdict: "benign" | "expected" | "suspicious" | "malicious" | "info" | "unknown" | string;
+  summary: string;
+  rootCause: string | null;
+  recommendation: string | null;
+  confidence: number | null;
+}
+
+export interface RamModuleInfo {
+  manufacturer: string;
+  partNumber: string;
+  capacityGb: number;
+  speedMhz: number | null;
+}
+
+export interface DiskInfo {
+  brand: string;
+  model: string;
+  sizeGb: number;
+  isNvme: boolean;
+}
+
+export interface HardwareProfile {
+  systemVendor: string;
+  systemModel: string;
+  isLaptop: boolean;
+  cpuVendor: string;
+  cpuName: string;
+  ramModules: RamModuleInfo[];
+  disks: DiskInfo[];
+  hasBattery: boolean;
+  batteryName: string | null;
 }

@@ -238,10 +238,10 @@ mod tests {
         let ping = rpc(addr, json!({"jsonrpc":"2.0","id":2,"method":"ping"})).await;
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list -> 9 read-only tools + 1 learning feedback writer
+        // tools/list -> 9 read-only tools + 2 local learning/analysis writers
         let list = rpc(addr, json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
         let tools = list["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -255,7 +255,8 @@ mod tests {
                 "get_process_activity",
                 "record_alert_feedback",
                 "get_sensor_history",
-                "get_battery_thermal_report"
+                "get_battery_thermal_report",
+                "record_anomaly_analysis"
             ]
         );
         for tool in &tools[..7] {
@@ -265,6 +266,8 @@ mod tests {
         assert_eq!(tools[7]["annotations"]["destructiveHint"], false);
         assert_eq!(tools[8]["annotations"]["readOnlyHint"], true);
         assert_eq!(tools[9]["annotations"]["readOnlyHint"], true);
+        assert_eq!(tools[10]["annotations"]["readOnlyHint"], false);
+        assert_eq!(tools[10]["annotations"]["destructiveHint"], false);
 
         // tools/call record_alert_feedback with missing args -> tool error, not a crash
         let bad_feedback = rpc(
