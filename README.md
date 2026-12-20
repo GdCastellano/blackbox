@@ -57,7 +57,7 @@ Task Manager tells you what is happening *now*. BlackBox tells you what happened
 | **Post-mortem reconstruction** | An unclean session creates an incident with the last-60 s timeline, correlated Windows Event Log records, a DVR-style scrubber, manual bookmarks (`Ctrl+Shift+B`) and JSON / Markdown / HTML export. |
 | **Hardware map** | A live blueprint of your laptop: CPU, RAM, NVMe, battery and fan/load state, with per-component status and the processes pushing the CPU. |
 | **Read-only forensics** | Inspect any process from the Live Monitor: executable path, command line, parent chain, SHA-256, Authenticode signature/signer, TCP/UDP endpoints, prevalence and heuristic indicators. |
-| **Battery & thermal audit** | Battery health, capacity and degradation, CPU package temperature/power, GPU load/power, hot samples and throttling episodes, with hourly rollups (via LibreHardwareMonitor 0.9.4). |
+| **Battery & thermal audit** | Battery health, capacity and degradation, CPU package temperature/power, GPU load/power, hot samples and throttling episodes, with hourly rollups (via LibreHardwareMonitor — WMI on 0.9.4, loopback web server on 0.9.5+). |
 | **Agent-ready MCP** | Loopback MCP server with **11 tools** — 9 read-only telemetry/forensics/sensor/report tools plus 2 local writers for learned rules and Hermes diagnoses. |
 | **Hermes Agent + Telegram** | On new anomalies or post-mortems BlackBox sends a signed loopback webhook to Hermes Agent, which investigates with the MCP tools, answers on Telegram, and records what is normal. |
 | **Tiny footprint** | Release build minimized to tray, measured on Windows 11 x64 over 10 minutes: **0.34 % avg CPU**, **8.66 MB avg / 10.33 MB peak working set**, **0 WebView2 processes** while closed. |
@@ -137,7 +137,7 @@ The Windows app exposes 11 MCP tools over HTTP (`127.0.0.1:47821/mcp`). Nine are
 
 | Tool | Access | What it returns |
 | --- | --- | --- |
-| `get_current_health` | read-only | Latest 1 Hz sample: CPU %, frequency, RAM %, disk latency/queue/throughput, sensors/extra sensor values and configured thresholds. |
+| `get_current_health` | read-only | Latest 1 Hz sample: CPU %, frequency, RAM %, disk latency/queue/throughput, sensors/extra sensor values, active `sensorsProvider` (`wmi`, `http`, `acpi` or `none`) and configured thresholds. |
 | `get_today_anomalies` | read-only | Today's anomaly total, counts by kind/severity, the worst peak with time and processes, and the recent list. |
 | `get_top_offenders` | read-only | Processes that most often appeared as top process during anomalies in the last N hours, with per-kind breakdown. |
 | `get_latest_postmortem` | read-only | Latest incident (freeze, sudden shutdown or abnormal app exit): 60 s timeline, top processes, summary and linked Event Log entries. |
@@ -170,7 +170,7 @@ BlackBox can send signed alerts to a local Hermes Agent webhook, which investiga
 flowchart LR
   subgraph PC["Windows PC · BlackBox"]
     S["1 Hz sampler<br/>PDH · sysinfo · WMI"] --> DB[("SQLite WAL<br/>synchronous = FULL")]
-    LHM["LibreHardwareMonitor 0.9.4<br/>WMI ROOT\\LibreHardwareMonitor"] --> SENS["Extra sensors<br/>every 15 s + hourly rollups"]
+    LHM["LibreHardwareMonitor<br/>WMI (0.9.4) or loopback HTTP (0.9.5+)"] --> SENS["Extra sensors<br/>every 15 s + hourly rollups"]
     SENS --> DB
     S --> E["Anomaly evaluator<br/>6 folded episode kinds"]
     E --> DB
@@ -189,7 +189,7 @@ flowchart LR
 - **Local by design** — data lives in `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (SQLite WAL, written with `synchronous = FULL`); logs stay in the Tauri log directory. Nothing is uploaded anywhere: the only network calls are loopback (MCP `127.0.0.1:47821`, Hermes webhook on loopback) and, if you enable it, your own Fleet Hub.
 - **Tray-first footprint** — the main window is created on demand and destroyed when closed (`X`), so WebView2 only runs while the UI is open; closing it keeps recording in the tray. Tray **Quit** marks the session `CLEAN_SHUTDOWN`; Windows shutdown/logoff notifications (`WM_QUERYENDSESSION`/`WM_ENDSESSION`) also mark it clean. Opening the window adds WebView2's process tree on top of the Rust process (reported separately from the tray footprint).
 - **Retention** — raw 1 Hz telemetry is a rolling buffer (24 h default, 1–720 h); anomalies 30 days (0 = keep); incidents and bookmarks are never deleted by default (0 = keep). Extra sensor samples are kept for `max(telemetry retention, 48 h)`; hourly sensor rollups 365 days; `sensor_hourly` is recomputed for the last two complete hours before retention prunes raw rows.
-- **Hardware truth** — sensors come from LibreHardwareMonitor **v0.9.4** (the last release with the WMI provider; newer versions removed it) running as administrator. Without LHM, BlackBox degrades gracefully: `get_current_health` reports `sensorsUnavailable` and thresholds stay in their fallback mode. On laptops that expose no fan RPM or temperature via WMI (e.g. Dell Inspiron 15 3511), `fan_load` remains a sustained-CPU proxy and `fanRpm` stays `null`.
+- **Hardware truth** — sensors come from LibreHardwareMonitor running as administrator through whichever provider answers: the WMI namespace `ROOT\LibreHardwareMonitor` (LHM ≤ 0.9.4) or the web server `http://127.0.0.1:8085/data.json` (LHM ≥ 0.9.5, **Options → Run web server**); if neither is available BlackBox falls back to ACPI thermal zones. `get_current_health` reports the active source in `sensorsProvider` (`wmi`, `http`, `acpi` or `none`). The worker re-probes when a provider stops answering, so LHM can be restarted or upgraded without restarting BlackBox. Without any provider, BlackBox degrades gracefully: `get_current_health` reports `sensorsUnavailable` and thresholds stay in their fallback mode. On laptops that expose no fan RPM or temperature via the provider (e.g. Dell Inspiron 15 3511), `fan_load` remains a sustained-CPU proxy and `fanRpm` stays `null`. The LHM web server has no authentication by default and may listen on all interfaces (`HTTP://+:8085/`), so restrict TCP 8085 to loopback with Windows Firewall; BlackBox only connects to `127.0.0.1:8085`.
 - **UI language** — the React UI ships complete **English** and **Spanish** copy. First launch follows the OS language, `Settings → Interface language` switches instantly, and the preference persists in `localStorage["blackbox.language"]`; the native tray menu is re-labelled in place through the `set_tray_language` command. Recorded diagnostics (anomaly messages, incident headlines, Hermes replies) remain as captured.
 
 ## Footprint

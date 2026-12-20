@@ -32,7 +32,7 @@ use crate::storage::{repository, retention, Db};
 
 use super::pdh::DiskSampler;
 use super::processes::SysinfoSampler;
-use super::sensors::SensorHandle;
+use super::sensors::{SensorHandle, SensorProvider};
 use super::read_commit_memory;
 
 pub const EVENT_TICK: &str = "blackbox://tick";
@@ -56,6 +56,7 @@ struct TickSample {
     sample: Sample,
     top_processes: Vec<ProcessUsage>,
     extras: Vec<ExtraSensor>,
+    sensor_provider: SensorProvider,
 }
 
 /// Gathers one second of telemetry. Lives on the sampler thread because PDH
@@ -79,10 +80,14 @@ impl Sampler {
         })
     }
 
-    pub fn sample(&mut self, ts: i64) -> (Sample, Vec<ProcessUsage>, Vec<ExtraSensor>) {
+    pub fn sample(
+        &mut self,
+        ts: i64,
+    ) -> (Sample, Vec<ProcessUsage>, Vec<ExtraSensor>, SensorProvider) {
         let sys = self.sysinfo.sample();
         let disk = self.disk.sample();
         let sensors = self.sensors.latest();
+        let sensor_provider = self.sensors.provider();
         let commit = read_commit_memory();
 
         let sample = Sample {
@@ -106,7 +111,7 @@ impl Sampler {
             ssd_temp_c: sensors.ssd_temp_c.map(round1),
             fan_rpm: sensors.fan_rpm.map(round1),
         };
-        (sample, sys.top_processes, sensors.extras)
+        (sample, sys.top_processes, sensors.extras, sensor_provider)
     }
 }
 
@@ -146,6 +151,12 @@ fn persist_tick(
     evaluator.observe_sensor_extras(&tick.extras);
     let anomaly_changes = evaluator.evaluate(&conn, &tick.sample, &tick.top_processes, settings)?;
     let eval_ms = after_persist.elapsed().as_millis();
+
+    if let Err(err) =
+        repository::upsert_sensor_provider(&conn, tick.sensor_provider.as_str(), tick.sample.ts)
+    {
+        log::debug!("no se pudo registrar el proveedor de sensores: {err}");
+    }
 
     // Curated LHM extra sensors: one batch every 15 s is enough for trend
     // audits and keeps the database small.
@@ -313,11 +324,12 @@ pub fn spawn_collector(
                 let ts = now_ms().max(last_ts + 1);
                 last_ts = ts;
 
-                let (sample, top_processes, extras) = sampler.sample(ts);
+                let (sample, top_processes, extras, sensor_provider) = sampler.sample(ts);
                 match sender.try_send(TickSample {
                     sample,
                     top_processes,
                     extras,
+                    sensor_provider,
                 }) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => log::warn!(
@@ -396,6 +408,7 @@ mod phase8_regression_tests {
                 },
                 top_processes: Vec::new(),
                 extras: Vec::new(),
+                sensor_provider: SensorProvider::None,
             };
             persist_tick(
                 &db,
