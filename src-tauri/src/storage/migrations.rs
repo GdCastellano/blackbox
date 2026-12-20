@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
@@ -91,6 +91,9 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V10)?;
         tx.commit()?;
+    }
+    if version < 11 {
+        conn.pragma_update(None, "user_version", 11)?;
     }
     Ok(())
 }
