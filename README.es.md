@@ -53,16 +53,17 @@ El Administrador de tareas te dice qué está pasando *ahora*. BlackBox te dice 
 | | |
 | --- | --- |
 | **Grabador de vuelo a 1 Hz** | CPU, frecuencia, RAM, latencia/rendimiento/cola del SSD, E/S de disco y uso por proceso cada segundo en SQLite (`WAL` + `synchronous = FULL`), para que los últimos segundos antes de un congelamiento sobrevivan a un corte de energía. |
-| **Motor de micro-anomalías** | Detecta latencia de SSD, CPU sostenida, presión de RAM, térmicas, carga sostenida (`fan_load`) y limitación de CPU (`cpu_throttle`) como episodios plegados con proceso dominante, valor, score y contexto. |
+| **Motor de micro-anomalías** | Detecta latencia de SSD, CPU sostenida, presión de RAM, térmicas, carga sostenida (`fan_load`), limitación de CPU (`cpu_throttle`) y posible minería (`crypto_mining`) como episodios plegados con proceso dominante, valor, score y contexto. |
 | **Reconstrucción post-mortem** | Una sesión que termina de forma anormal genera un incidente con la línea de tiempo de los últimos 60 s, registros correlacionados del Registro de eventos de Windows, un deslizador tipo DVR, marcadores manuales (`Ctrl+Shift+B`) y exportación a JSON / Markdown / HTML. |
 | **Mapa de hardware** | Un plano en vivo de tu laptop: CPU, RAM, NVMe, batería y estado de ventilador/carga, con estado por componente y los procesos que exigen la CPU. |
-| **Forense de solo lectura** | Inspecciona cualquier proceso desde Live Monitor: ruta del ejecutable, línea de comandos, cadena de procesos padre, SHA-256, firma Authenticode/firmante, extremos TCP/UDP, prevalencia e indicadores heurísticos. |
+| **Forense de solo lectura** | Inspecciona cualquier proceso desde Live Monitor: ruta del ejecutable, línea de comandos, cadena de procesos padre, SHA-256, firma Authenticode/firmante, extremos TCP/UDP, prevalencia e indicadores heurísticos (incluidos `miner_binary`, `stratum_url`, `pool_host` y `miner_flags` cuando se detectan). |
 | **Auditoría de batería y térmica** | Salud, capacidad y degradación de la batería, temperatura y potencia del paquete de CPU, carga/potencia de GPU, muestras calientes y episodios de throttling, con resúmenes horarios (vía LibreHardwareMonitor 0.9.4). |
 | **MCP listo para agentes** | Servidor MCP local con **11 herramientas**: 9 de solo lectura (telemetría, forense, sensores, informes) y 2 escritores locales para reglas aprendidas y diagnósticos de Hermes. |
 | **Hermes Agent + Telegram** | Ante anomalías nuevas o post-mortems, BlackBox envía un webhook firmado por loopback a Hermes Agent, que investiga con las herramientas MCP, responde por Telegram y registra qué es normal. |
 | **Huella mínima** | Build release minimizada en la bandeja, medida en Windows 11 x64 durante 10 minutos: **0,34 % de CPU promedio**, **8,66 MB promedio / 10,33 MB pico de working set**, **0 procesos WebView2** con la ventana cerrada. |
 | **Interfaz bilingüe** | Interfaz en **español** o **inglés**, con cambio instantáneo desde Ajustes y persistencia en el equipo; el menú de la bandeja sigue el idioma elegido. |
 | **Listo para flota** | Un daemon headless `blackboxd` para VPS/VMs Linux y un Fleet Hub + PWA instalable, autoalojado en Cloudflare Workers + D1 (nivel gratuito). |
+| **Vigilancia de minería** | Marca procesos vivos que coinciden con señales de minero (`miner_binary`, `stratum_url`, `pool_host`, `miner_flags`) y además sostienen la CPU del proceso por encima del mínimo configurado durante la duración configurada; registra una advertencia plegada `crypto_mining` con evidencia y alerta a Hermes. |
 
 ## Capturas
 
@@ -139,14 +140,14 @@ La app de Windows expone 11 herramientas MCP por HTTP (`127.0.0.1:47821/mcp`). N
 | `get_top_offenders` | solo lectura | Procesos que más veces aparecieron como proceso principal durante anomalías en las últimas N horas, con desglose por tipo. |
 | `get_latest_postmortem` | solo lectura | Último incidente (congelamiento, apagado súbito o cierre anormal de la app): línea de tiempo de 60 s, procesos principales, resumen y eventos del Registro asociados. |
 | `get_anomaly_detail` | solo lectura | Registro completo de una anomalía: horas, valor vs umbral, score, mensaje, proceso principal, contexto al segundo, supresión/regla aprendida y análisis de Hermes. |
-| `inspect_process` | solo lectura | Evidencia forense de solo lectura de un proceso vivo: ruta, línea de comandos, cadena de padres, SHA-256, firma Authenticode, extremos TCP/UDP, prevalencia e indicadores heurísticos. |
+| `inspect_process` | solo lectura | Evidencia forense de solo lectura de un proceso vivo: ruta, línea de comandos, cadena de padres, SHA-256, firma Authenticode, extremos TCP/UDP, prevalencia e indicadores heurísticos (más señales de minería `miner_binary`/`stratum_url`/`pool_host`/`miner_flags` cuando coinciden). |
 | `get_process_activity` | solo lectura | Historial de un proceso en BlackBox: veces como proceso principal, primera/última aparición y picos de CPU/RAM/lectura/escritura. |
 | `get_sensor_history` | solo lectura | Último valor más mín/prom/máx/conteo por sensor LHM curado para una ventana de 1–720 h, opcionalmente con buckets horarios para tendencias. |
 | `get_battery_thermal_report` | solo lectura | Salud/capacidad/degradación de batería, temperatura/potencia de CPU, datos de GPU, muestras calientes, episodios de `cpu_throttle`/`fan_load` y tendencias horarias. |
 | `record_alert_feedback` | escritor local | Registra el veredicto de Hermes (`benign` / `suspicious` / etc.) para una anomalía, para que las reglas benignas corroboradas supriman falsas alarmas repetidas. |
 | `record_anomaly_analysis` | escritor local | Guarda el diagnóstico de Hermes para una anomalía (`anomaly_analyses`) y lo muestra dentro de la vista Anomalías. |
 
-Las salidas JSON son compactas; `inspect_process` es evidencia, no un veredicto de malware. Los episodios `fan_load` y `cpu_throttle` son solo de registro: aparecen en el feed y los informes, pero **nunca** encolan un webhook a Hermes.
+Las salidas JSON son compactas; `inspect_process` es evidencia, no un veredicto de malware. Los episodios `fan_load` y `cpu_throttle` son solo de registro: aparecen en el feed y los informes, pero **nunca** encolan un webhook a Hermes. Las advertencias `crypto_mining` sí alertan y llevan los indicadores de minería en su contexto; los umbrales están en **Ajustes → Umbrales → Detección de minería** (por defecto: 1 % de CPU del proceso durante 3 s).
 
 ## Hermes Agent y Telegram
 
@@ -157,6 +158,7 @@ BlackBox puede enviar alertas firmadas a un webhook local de Hermes Agent, que i
 - **Skill** — instala [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md) en `~/.hermes/skills/blackbox-diagnostics/SKILL.md`. Le enseña a Hermes cuándo llamar a cada herramienta, cómo correlacionar umbrales y cómo responder en un formato breve y humano para Telegram.
 - **Ciclo de aprendizaje** — Hermes llama a `record_alert_feedback` después de investigar, o el usuario responde **Normal** / **Sospechosa** directamente en el detalle de la anomalía. Las confirmaciones del usuario suprimen de inmediato (TTL 90 días); las reglas benignas de Hermes necesitan **2 corroboraciones de anomalías distintas** cuando el proceso tiene firma Authenticode válida y **3** cuando es inválida o no se pudo verificar (TTL 30 días). `suspicious`/`malicious` nunca suprimen. Las anomalías críticas y los incidentes ignoran las reglas aprendidas; las advertencias cuyo valor o score supera 2× el máximo benigno aprendido vuelven a alertar (el tope horario sigue aplicando).
 - **Diagnósticos de Hermes en la interfaz** — el detalle de una anomalía puede pedirle un análisis a Hermes (`request_hermes_analysis`); Hermes lo guarda con `record_anomaly_analysis` y BlackBox lo muestra en **Opinión de Hermes**.
+- **Vigilancia de minería** — las advertencias `crypto_mining` alertan a Hermes (a diferencia de `fan_load`/`cpu_throttle`, que son solo de registro). La detección exige una señal de minero en un proceso vivo más CPU sostenida por encima de `cryptoMiningCpuPct` durante `cryptoMiningSeconds`; `inspect_process` informa los mismos indicadores `miner_binary`/`stratum_url`/`pool_host`/`miner_flags`, y la skill le enseña a Hermes a evaluarlos sin tomarlos como un veredicto de malware (un minero de GPU con CPU despreciable o un binario renombrado con pool fijo puede no coincidir).
 - **Reiniciar el gateway** después de cambiar la configuración de Hermes: `hermes gateway restart` → verificar `GET http://127.0.0.1:8644/health` y `hermes mcp test blackbox` (11 herramientas).
 
 `hermes/config.yaml.fragment`, `hermes/env.alerts.fragment` y `hermes/webhook.config.yaml.fragment` contienen los fragmentos de configuración listos para copiar.
@@ -169,7 +171,7 @@ flowchart LR
     S["Muestreador 1 Hz<br/>PDH · sysinfo · WMI"] --> DB[("SQLite WAL<br/>synchronous = FULL")]
     LHM["LibreHardwareMonitor 0.9.4<br/>WMI ROOT\\LibreHardwareMonitor"] --> SENS["Sensores extra<br/>cada 15 s + resúmenes horarios"]
     SENS --> DB
-    S --> E["Evaluador de anomalías<br/>6 tipos de episodios plegados"]
+    S --> E["Evaluador de anomalías<br/>7 tipos de episodios plegados"]
     E --> DB
     DET["Detector post-mortem"] --> DB
     DB --> MCP["Servidor MCP local<br/>127.0.0.1:47821/mcp"]
@@ -203,7 +205,7 @@ El CSV de 10 minutos no está versionado; los números están registrados en el 
 
 | Ruta | Qué es |
 | --- | --- |
-| `src-tauri/` | Backend Rust: muestreador a 1 Hz, almacenamiento SQLite y migraciones (schema v9), evaluador de anomalías, detector post-mortem, forense, informes, servidor MCP, alertas Hermes y bandeja. |
+| `src-tauri/` | Backend Rust: muestreador a 1 Hz, almacenamiento SQLite y migraciones (schema v10), evaluador de anomalías, matcher de señales de minería, detector post-mortem, forense, informes, servidor MCP, alertas Hermes y bandeja. |
 | `src/` | Interfaz React 19 + TypeScript + Tailwind 4: Live Monitor, Hardware, Post-Mortem, Anomalías, Batería y térmica, Ajustes, más i18n (`src/lib/i18n*`). |
 | `hermes/` | Skill de Hermes Agent (`blackbox-diagnostics`) y fragmentos de configuración (MCP, webhook, alertas `.env`). |
 | `blackboxd/` | Daemon headless de caja negra para Linux/VPS (Rust, `/proc`, SQLite, MCP local, envío opcional al Fleet Hub) + unidad systemd. |
@@ -231,7 +233,7 @@ El CSV de 10 minutos no está versionado; los números están registrados en el 
 | Fase 7 | Episodios de carga sostenida de CPU / proxy de ventilador (`fan_load`, schema v5). |
 | Fase 8 | Sensores curados de LibreHardwareMonitor cada 15 s, resúmenes horarios (schema v6), `get_sensor_history`, chips en Live Monitor. |
 | Fase 9 | Vista de auditoría de batería y térmica, episodios de limitación de CPU (`cpu_throttle`, schema v7), `get_battery_thermal_report`. |
-| Posteriores | Plano de hardware, panel forense de procesos, deslizador DVR, diagnósticos de Hermes (`anomaly_analyses`, schema v9), marcadores manuales (schema v8), daemon `blackboxd` para Linux/VPS, Fleet Hub + PWA, interfaz y documentación bilingües. |
+| Posteriores | Plano de hardware, panel forense de procesos, deslizador DVR, diagnósticos de Hermes (`anomaly_analyses`, schema v9), marcadores manuales (schema v8), daemon `blackboxd` para Linux/VPS, Fleet Hub + PWA, interfaz y documentación bilingües, vigilancia de minería (`crypto_mining`, schema v10). |
 
 </details>
 
