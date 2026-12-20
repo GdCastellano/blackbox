@@ -10,6 +10,7 @@
 //!
 //! Designed for tiny VPS instances (~5 MB RSS, zero Tokio/GUI overhead).
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,67 @@ const DEFAULT_PORT: u16 = 47821;
 const RETENTION_SECONDS: i64 = 24 * 3600;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const MINING_SCAN_EVERY_TICKS: u64 = 5;
+const MINING_ALERT_COOLDOWN_MS: i64 = 60_000;
+
+/// Binaries commonly shipped by cryptocurrency miners. Matched against the
+/// process `comm` and the basename of `argv[0]` with a boundary check so names
+/// like `xmrigger` do not match `xmrig`.
+const MINER_BINARIES: &[&str] = &[
+    "xmrig",
+    "xmrigcc",
+    "cpuminer",
+    "minerd",
+    "lolminer",
+    "nbminer",
+    "t-rex",
+    "nanominer",
+    "phoenixminer",
+    "srbminer",
+    "ethminer",
+    "bminer",
+    "gminer",
+    "teamredminer",
+    "cgminer",
+    "bfgminer",
+];
+
+const STRATUM_SCHEMES: &[&str] = &[
+    "stratum+tcp://",
+    "stratum+ssl://",
+    "stratum+tls://",
+    "stratum://",
+];
+
+/// Well-known mining pool hostnames matched on domain-label boundaries.
+const MINING_POOL_HOSTS: &[&str] = &[
+    "minexmr.com",
+    "supportxmr.com",
+    "moneroocean.stream",
+    "nanopool.org",
+    "2miners.com",
+    "f2pool.com",
+    "antpool.com",
+    "nicehash.com",
+    "ethermine.org",
+    "flexpool.io",
+    "hiveon.net",
+    "poolin.com",
+    "viabtc.com",
+    "c3pool.com",
+    "xmrpool.eu",
+    "hashvault.pro",
+    "herominers.com",
+    "woolypooly.com",
+    "k1pool.com",
+    "kryptex.com",
+    "unmineable.com",
+    "moneropool.com",
+    "dwarfpool.com",
+    "minergate.com",
+    "luckyfish.io",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -165,6 +227,265 @@ fn parse_diskstats(content: &str) -> (u64, u64) {
     (read_sectors, write_sectors)
 }
 
+fn normalize_binary_name(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('\0');
+    let base = trimmed
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or(trimmed);
+    base.trim().to_ascii_lowercase()
+}
+
+fn match_miner_binary(raw: &str) -> Option<&'static str> {
+    let base = normalize_binary_name(raw);
+    if base.is_empty() {
+        return None;
+    }
+    for &known in MINER_BINARIES {
+        if base == known {
+            return Some(known);
+        }
+        if let Some(rest) = base.strip_prefix(known) {
+            let boundary = rest.starts_with('-')
+                || rest.starts_with('_')
+                || rest.starts_with('.')
+                || rest.chars().next().map_or(false, |c| c.is_ascii_digit());
+            if boundary {
+                return Some(known);
+            }
+        }
+    }
+    None
+}
+
+fn host_domain_boundary(text: &str, start: usize, end: usize) -> bool {
+    let before_ok = match text[..start].chars().next_back() {
+        None => true,
+        Some(c) => c == '.' || !(c.is_ascii_alphanumeric() || c == '-'),
+    };
+    let after_ok = match text[end..].chars().next() {
+        None => true,
+        Some(c) => !(c.is_ascii_alphanumeric() || c == '-' || c == '.'),
+    };
+    before_ok && after_ok
+}
+
+fn contains_mining_pool_host(text_lower: &str) -> Option<&'static str> {
+    for &host in MINING_POOL_HOSTS {
+        let mut from = 0usize;
+        while let Some(rel) = text_lower[from..].find(host) {
+            let start = from + rel;
+            let end = start + host.len();
+            if host_domain_boundary(text_lower, start, end) {
+                return Some(host);
+            }
+            from = end;
+        }
+    }
+    None
+}
+
+fn contains_stratum_url(text_lower: &str) -> Option<&'static str> {
+    STRATUM_SCHEMES
+        .iter()
+        .copied()
+        .find(|scheme| text_lower.contains(scheme))
+}
+
+fn lower_cmdline_tokens(cmdline: &str) -> Vec<String> {
+    cmdline
+        .split(|c: char| c == '\0' || c.is_whitespace())
+        .filter(|token| !token.is_empty())
+        .map(|token| token.to_ascii_lowercase())
+        .collect()
+}
+
+fn token_has_flag(tokens: &[String], flag: &str) -> bool {
+    tokens.iter().any(|token| {
+        token == flag
+            || token
+                .strip_prefix(flag)
+                .map_or(false, |rest| rest.starts_with('=') || rest.starts_with('-'))
+    })
+}
+
+/// Pure heuristic matcher for cryptojacking indicators.
+///
+/// `comm` is `/proc/<pid>/comm` (or a process name) and `cmdline` is the
+/// NUL- or whitespace-separated `/proc/<pid>/cmdline`. Returns a short reason
+/// describing the first indicator matched, or `None` when nothing matches.
+fn crypto_mining_indicator(comm: &str, cmdline: &str) -> Option<String> {
+    if let Some(name) = match_miner_binary(comm) {
+        return Some(format!("miner binary ({name})"));
+    }
+    let tokens = lower_cmdline_tokens(cmdline);
+    if let Some(argv0) = tokens.first() {
+        if let Some(name) = match_miner_binary(argv0) {
+            return Some(format!("miner binary ({name})"));
+        }
+    }
+    let lower = cmdline.to_ascii_lowercase();
+    if let Some(scheme) = contains_stratum_url(&lower) {
+        return Some(format!("stratum url ({scheme})"));
+    }
+    if let Some(host) = contains_mining_pool_host(&lower) {
+        return Some(format!("mining pool host ({host})"));
+    }
+    if token_has_flag(&tokens, "--donate-level") {
+        return Some("miner flag (--donate-level)".into());
+    }
+    if token_has_flag(&tokens, "--randomx") {
+        return Some("miner flag (--randomx-*)".into());
+    }
+    if token_has_flag(&tokens, "--stratum") {
+        return Some("miner flag (--stratum)".into());
+    }
+    let algo_or_coin =
+        token_has_flag(&tokens, "--algo") || token_has_flag(&tokens, "--coin");
+    let output_target = token_has_flag(&tokens, "-o")
+        || token_has_flag(&tokens, "--url")
+        || token_has_flag(&tokens, "--pool");
+    if algo_or_coin && output_target {
+        return Some("miner flags (--algo/--coin with -o/--url/--pool)".into());
+    }
+    None
+}
+
+/// Per-(pid, process name) cooldown for crypto-mining alerts so a single live
+/// miner does not emit an anomaly on every scan tick.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct MiningAlertState {
+    last_alert_ms: HashMap<(u32, String), i64>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl MiningAlertState {
+    fn new() -> Self {
+        Self {
+            last_alert_ms: HashMap::new(),
+        }
+    }
+
+    fn prune(&mut self, now_ms: i64) {
+        let cutoff = now_ms - MINING_ALERT_COOLDOWN_MS;
+        self.last_alert_ms.retain(|_, last| *last > cutoff);
+    }
+
+    fn should_alert(&mut self, pid: u32, name: &str, now_ms: i64) -> bool {
+        let key = (pid, name.to_string());
+        if let Some(&last) = self.last_alert_ms.get(&key) {
+            if now_ms - last < MINING_ALERT_COOLDOWN_MS {
+                return false;
+            }
+        }
+        self.last_alert_ms.insert(key, now_ms);
+        true
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct MiningProcess {
+    pid: u32,
+    name: String,
+    reason: String,
+}
+
+#[cfg(target_os = "linux")]
+fn scan_mining_processes() -> Vec<MiningProcess> {
+    let mut findings = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return findings;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let proc_dir = entry.path();
+        let comm = std::fs::read_to_string(proc_dir.join("comm")).unwrap_or_default();
+        let comm = comm.trim();
+        let cmdline_bytes = std::fs::read(proc_dir.join("cmdline")).unwrap_or_default();
+        let cmdline = String::from_utf8_lossy(&cmdline_bytes);
+        if let Some(reason) = crypto_mining_indicator(comm, &cmdline) {
+            let name = if comm.is_empty() {
+                let argv0 = cmdline.split('\0').next().unwrap_or("");
+                let base = argv0
+                    .rsplit(|c| c == '/' || c == '\\')
+                    .next()
+                    .unwrap_or(argv0)
+                    .trim();
+                if base.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    base.to_string()
+                }
+            } else {
+                comm.to_string()
+            };
+            findings.push(MiningProcess { pid, name, reason });
+        }
+    }
+    findings
+}
+
+#[cfg(target_os = "linux")]
+fn scan_and_record_miners(
+    state: &SharedState,
+    alerts: &mut MiningAlertState,
+    now_ms: i64,
+) -> Vec<Value> {
+    let mut hub_anomalies = Vec::new();
+    alerts.prune(now_ms);
+    for proc in scan_mining_processes() {
+        if !alerts.should_alert(proc.pid, &proc.name, now_ms) {
+            continue;
+        }
+        let message = format!(
+            "Crypto miner detected: pid {} ({}) matched {}",
+            proc.pid, proc.name, proc.reason
+        );
+        if let Ok(conn) = state.db.lock() {
+            let _ = record_anomaly(
+                &conn,
+                now_ms,
+                "crypto_mining",
+                "critical",
+                1.0,
+                0.0,
+                &message,
+            );
+        }
+        hub_anomalies.push(json!({
+            "ts": now_ms,
+            "kind": "crypto_mining",
+            "severity": "critical",
+            "value": 1.0,
+            "message": message,
+        }));
+    }
+    hub_anomalies
+}
+
+fn record_anomaly(
+    conn: &Connection,
+    ts: i64,
+    kind: &str,
+    severity: &str,
+    value: f64,
+    threshold: f64,
+    message: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO anomalies (ts, kind, severity, value, threshold, message)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![ts, kind, severity, value, threshold, message],
+    )?;
+    Ok(())
+}
+
 fn collect_sample(prev: &mut PrevCounters) -> Sample {
     let ts = now_ms();
     #[cfg(target_os = "linux")]
@@ -256,23 +577,34 @@ fn evaluate_and_persist(conn: &Connection, sample: &Sample, tick: u64) -> rusqli
     )?;
     if sample.ram_pct >= 90.0 {
         let sev = if sample.ram_pct >= 95.0 { "critical" } else { "warning" };
-        conn.execute(
-            "INSERT INTO anomalies (ts, kind, severity, value, threshold, message)
-             VALUES (?1, 'ram_pressure', ?2, ?3, 90.0, ?4)",
-            params![
-                sample.ts,
-                sev,
-                sample.ram_pct,
-                format!("RAM pressure: {:.1}% ({:.0}/{:.0} MB)", sample.ram_pct, sample.ram_used_mb, sample.ram_total_mb),
-            ],
+        let message = format!(
+            "RAM pressure: {:.1}% ({:.0}/{:.0} MB)",
+            sample.ram_pct, sample.ram_used_mb, sample.ram_total_mb
+        );
+        record_anomaly(
+            conn,
+            sample.ts,
+            "ram_pressure",
+            sev,
+            sample.ram_pct,
+            90.0,
+            &message,
         )?;
     }
     if sample.cpu_pct >= 90.0 {
         let sev = if sample.cpu_pct >= 95.0 { "critical" } else { "warning" };
-        conn.execute(
-            "INSERT INTO anomalies (ts, kind, severity, value, threshold, message)
-             VALUES (?1, 'cpu_spike', ?2, ?3, 90.0, ?4)",
-            params![sample.ts, sev, sample.cpu_pct, format!("CPU spike: {:.1}% (load1 {:.2})", sample.cpu_pct, sample.load1)],
+        let message = format!(
+            "CPU spike: {:.1}% (load1 {:.2})",
+            sample.cpu_pct, sample.load1
+        );
+        record_anomaly(
+            conn,
+            sample.ts,
+            "cpu_spike",
+            sev,
+            sample.cpu_pct,
+            90.0,
+            &message,
         )?;
     }
     if tick % 300 == 0 {
@@ -636,12 +968,22 @@ fn main() {
     thread::spawn(move || {
         let mut prev = PrevCounters::default();
         let mut tick = 0u64;
+        #[cfg(target_os = "linux")]
+        let mut mining_alert_state = MiningAlertState::new();
         let mut next_tick = std::time::Instant::now() + Duration::from_secs(1);
         loop {
             let sample = collect_sample(&mut prev);
             if let Ok(conn) = collector_state.db.lock() {
                 let _ = evaluate_and_persist(&conn, &sample, tick);
             }
+            #[cfg(target_os = "linux")]
+            let mining_alerts = if tick % MINING_SCAN_EVERY_TICKS == 0 {
+                scan_and_record_miners(&collector_state, &mut mining_alert_state, sample.ts)
+            } else {
+                Vec::new()
+            };
+            #[cfg(not(target_os = "linux"))]
+            let mining_alerts: Vec<Value> = Vec::new();
             let anomaly = if sample.ram_pct >= 90.0 {
                 Some(json!({
                     "ts": sample.ts,
@@ -668,6 +1010,13 @@ fn main() {
                     let h = push_host.clone();
                     let s = sample.clone();
                     thread::spawn(move || push_to_hub(&u, &t, &h, &s, anomaly));
+                }
+                for mining_anomaly in mining_alerts {
+                    let u = url.clone();
+                    let t = token.clone();
+                    let h = push_host.clone();
+                    let s = sample.clone();
+                    thread::spawn(move || push_to_hub(&u, &t, &h, &s, Some(mining_anomaly)));
                 }
             }
             if let Ok(mut latest) = collector_state.latest.lock() {
@@ -881,5 +1230,134 @@ mod tests {
         );
         assert!(curl_header_config("bad\ntoken").is_none());
         assert!(curl_header_config("bad\rtoken").is_none());
+    }
+
+    #[test]
+    fn crypto_mining_matcher_detects_miner_binaries() {
+        for name in [
+            "xmrig",
+            "cpuminer",
+            "cpuminer-multi",
+            "lolminer",
+            "nbminer",
+            "t-rex",
+            "nanominer",
+            "phoenixminer",
+            "srbminer",
+            "srbminer-multi",
+            "ethminer",
+            "xmrig-6.21.0",
+        ] {
+            assert!(
+                crypto_mining_indicator(name, "").is_some(),
+                "comm {name} must be detected"
+            );
+        }
+        assert!(
+            crypto_mining_indicator("", "/usr/local/bin/xmrig\0--cpu-max-threads-hint=50").is_some()
+        );
+        assert!(crypto_mining_indicator("", "/tmp/.hidden/t-rex\0--algo ethash").is_some());
+        assert!(
+            crypto_mining_indicator("", "C:\\miners\\cpuminer.exe\0-o pool.example:3333").is_some()
+        );
+    }
+
+    #[test]
+    fn crypto_mining_matcher_rejects_non_miner_binaries() {
+        assert!(crypto_mining_indicator("xmrigger", "").is_none());
+        assert!(crypto_mining_indicator("nginx", "/usr/sbin/nginx -g daemon off;").is_none());
+        assert!(crypto_mining_indicator("systemd", "/sbin/init splash").is_none());
+        assert!(crypto_mining_indicator("python3", "python3 /home/user/app.py --algo x").is_none());
+    }
+
+    #[test]
+    fn crypto_mining_matcher_detects_stratum_urls() {
+        for url in [
+            "stratum+tcp://pool.example.com:3333",
+            "stratUM+SSL://pool.example.com:443",
+            "stratum+tls://pool.example.com:443",
+            "stratum://pool.example.com:3333",
+        ] {
+            assert!(
+                crypto_mining_indicator("worker", &format!("worker --url {url}")).is_some(),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_mining_matcher_detects_pool_hosts_on_label_boundaries() {
+        for host in [
+            "minexmr.com",
+            "supportxmr.com",
+            "moneroocean.stream",
+            "nanopool.org",
+            "2miners.com",
+            "f2pool.com",
+            "antpool.com",
+            "nicehash.com",
+        ] {
+            assert!(
+                crypto_mining_indicator("worker", &format!("worker --url {host}:3333")).is_some(),
+                "{host}"
+            );
+        }
+        assert!(crypto_mining_indicator("worker", "worker --url pool.minexmr.com:3333").is_some());
+        assert!(
+            crypto_mining_indicator("worker", "worker --url xmr-us-east.2miners.com:3333").is_some()
+        );
+    }
+
+    #[test]
+    fn crypto_mining_matcher_rejects_pool_lookalikes() {
+        for cmdline in [
+            "worker --url notminexmr.com:3333",
+            "worker --url myminexmr.com:3333",
+            "worker --url minexmr.com.evil.example:3333",
+            "worker --url minexmr.community:3333",
+            "worker --url fake-supportxmr.com:3333",
+            "worker --url 2miners.com.attacker.net:3333",
+            "worker --url x2miners.com:3333",
+        ] {
+            assert!(
+                crypto_mining_indicator("worker", cmdline).is_none(),
+                "{cmdline}"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_mining_matcher_detects_miner_flags() {
+        assert!(crypto_mining_indicator("worker", "worker --donate-level=1").is_some());
+        assert!(crypto_mining_indicator("worker", "worker --donate-level 1").is_some());
+        assert!(crypto_mining_indicator("worker", "worker --randomx-no-rdmsr").is_some());
+        assert!(crypto_mining_indicator("worker", "worker --stratum 1.2.3.4:3333").is_some());
+        assert!(crypto_mining_indicator("worker", "worker --algo=rx/0 -o 1.2.3.4:3333").is_some());
+        assert!(crypto_mining_indicator("worker", "worker --coin monero --url 1.2.3.4:3333").is_some());
+        assert!(crypto_mining_indicator("worker", "worker --algo ghostrider --pool 1.2.3.4:3333").is_some());
+        assert!(crypto_mining_indicator("worker", "worker --coin monero -o 1.2.3.4:3333").is_some());
+    }
+
+    #[test]
+    fn crypto_mining_matcher_rejects_unpaired_or_lookalike_flags() {
+        assert!(crypto_mining_indicator("worker", "worker --algo=rx/0").is_none());
+        assert!(crypto_mining_indicator("worker", "worker -o 1.2.3.4:3333").is_none());
+        assert!(crypto_mining_indicator("worker", "worker --coin monero").is_none());
+        assert!(crypto_mining_indicator("worker", "worker --donate-levelish").is_none());
+        assert!(crypto_mining_indicator("worker", "worker --randomxyz").is_none());
+        assert!(
+            crypto_mining_indicator("worker", "worker discussing stratum networking").is_none()
+        );
+    }
+
+    #[test]
+    fn mining_alert_cooldown_suppresses_same_pid_and_name_for_60s() {
+        let mut state = MiningAlertState::new();
+        assert!(state.should_alert(1234, "xmrig", 1_000));
+        assert!(!state.should_alert(1234, "xmrig", 30_000));
+        assert!(!state.should_alert(1234, "xmrig", 60_999));
+        assert!(state.should_alert(1234, "xmrig", 61_000));
+        assert!(state.should_alert(4321, "xmrig", 1_000));
+        assert!(state.should_alert(1234, "cpuminer", 1_000));
     }
 }
