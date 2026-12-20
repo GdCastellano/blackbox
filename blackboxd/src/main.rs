@@ -32,6 +32,15 @@ const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const ANOMALY_OPEN_THRESHOLD: f64 = 90.0;
 const ANOMALY_CLOSE_THRESHOLD: f64 = 85.0;
 const ANOMALY_CRITICAL_THRESHOLD: f64 = 95.0;
+const IO_STALL_OPEN_THRESHOLD: f64 = 25.0;
+const IO_STALL_CLOSE_THRESHOLD: f64 = 15.0;
+const IO_STALL_CRITICAL_THRESHOLD: f64 = 50.0;
+const THERMAL_OPEN_THRESHOLD: f64 = 90.0;
+const THERMAL_CLOSE_THRESHOLD: f64 = 85.0;
+const THERMAL_CRITICAL_THRESHOLD: f64 = 95.0;
+const SENSOR_REFRESH_TICKS: u64 = 5;
+const POSTMORTEM_WINDOW_MS: i64 = 300_000;
+const BOOT_TIME_SHIFT_THRESHOLD_S: i64 = 15;
 const HUB_QUEUE_CAPACITY: usize = 16;
 const HUB_HEARTBEAT_TICKS: u64 = 10;
 const HTTP_WORKERS: usize = 4;
@@ -40,9 +49,6 @@ const HTTP_QUEUE_CAPACITY: usize = 32;
 const MINING_SCAN_EVERY_TICKS: u64 = 5;
 const MINING_ALERT_COOLDOWN_MS: i64 = 60_000;
 
-/// Binaries commonly shipped by cryptocurrency miners. Matched against the
-/// process `comm` and the basename of `argv[0]` with a boundary check so names
-/// like `xmrigger` do not match `xmrig`.
 const MINER_BINARIES: &[&str] = &[
     "xmrig",
     "xmrigcc",
@@ -69,7 +75,6 @@ const STRATUM_SCHEMES: &[&str] = &[
     "stratum://",
 ];
 
-/// Well-known mining pool hostnames matched on domain-label boundaries.
 const MINING_POOL_HOSTS: &[&str] = &[
     "minexmr.com",
     "supportxmr.com",
@@ -180,7 +185,6 @@ fn token_has_flag(tokens: &[String], flag: &str) -> bool {
     })
 }
 
-/// Pure heuristic matcher for cryptojacking indicators.
 fn crypto_mining_indicator(comm: &str, cmdline: &str) -> Option<String> {
     if let Some(name) = match_miner_binary(comm) {
         return Some(format!("miner binary ({name})"));
@@ -313,9 +317,9 @@ fn scan_and_record_miners(
             proc.name, proc.pid, proc.reason
         );
         if let Err(err) = conn.execute(
-            "INSERT INTO anomalies (ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value)
-             VALUES (?1, 'crypto_mining', 'critical', 1.0, 1.0, ?2, ?1, ?1, 1.0)",
-            params![now_ms, message],
+            "INSERT INTO anomalies (ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value, top_process_pid, top_process_name)
+             VALUES (?1, 'crypto_mining', 'critical', 1.0, 1.0, ?2, ?1, ?1, 1.0, ?3, ?4)",
+            params![now_ms, message, proc.pid as i64, proc.name],
         ) {
             DB_ERROR_LOG.warn(&format!("blackboxd: failed to persist crypto_mining anomaly: {err}"));
         }
@@ -367,7 +371,7 @@ static HUB_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60
 static HTTP_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 struct Sample {
     ts: i64,
     cpu_pct: f64,
@@ -377,6 +381,31 @@ struct Sample {
     load1: f64,
     disk_read_mb_s: f64,
     disk_write_mb_s: f64,
+    psi_cpu_pct: Option<f64>,
+    psi_mem_pct: Option<f64>,
+    psi_io_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct LinuxSensors {
+    cpu_temp_c: Option<f64>,
+    nvme_temp_c: Option<f64>,
+    fan_rpm: Option<u32>,
+    battery_pct: Option<f64>,
+    battery_status: Option<String>,
+    battery_voltage_v: Option<f64>,
+    battery_power_w: Option<f64>,
+    battery_health_pct: Option<f64>,
+    ac_online: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct TopProcess {
+    pid: u32,
+    name: String,
+    cpu_pct: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -392,6 +421,8 @@ struct SharedState {
     db: Mutex<Connection>,
     hostname: String,
     latest: Mutex<Option<Sample>>,
+    sensors: Mutex<LinuxSensors>,
+    top_processes: Mutex<Vec<TopProcess>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,8 +432,8 @@ enum Severity {
 }
 
 impl Severity {
-    fn from_metric(metric: f64) -> Self {
-        if metric >= ANOMALY_CRITICAL_THRESHOLD {
+    fn from_metric(metric: f64, critical_threshold: f64) -> Self {
+        if metric >= critical_threshold {
             Severity::Critical
         } else {
             Severity::Warning
@@ -450,11 +481,34 @@ struct ActiveEpisode {
 struct EpisodeTracker {
     kind: &'static str,
     active: Option<ActiveEpisode>,
+    open_threshold: f64,
+    close_threshold: f64,
+    critical_threshold: f64,
 }
 
 impl EpisodeTracker {
     fn new(kind: &'static str) -> Self {
-        Self { kind, active: None }
+        Self::with_thresholds(
+            kind,
+            ANOMALY_OPEN_THRESHOLD,
+            ANOMALY_CLOSE_THRESHOLD,
+            ANOMALY_CRITICAL_THRESHOLD,
+        )
+    }
+
+    fn with_thresholds(
+        kind: &'static str,
+        open_threshold: f64,
+        close_threshold: f64,
+        critical_threshold: f64,
+    ) -> Self {
+        Self {
+            kind,
+            active: None,
+            open_threshold,
+            close_threshold,
+            critical_threshold,
+        }
     }
 
     fn observe(
@@ -465,8 +519,8 @@ impl EpisodeTracker {
         message: String,
     ) -> rusqlite::Result<Option<AnomalyAlert>> {
         if let Some(active) = self.active.as_mut() {
-            if metric >= ANOMALY_CLOSE_THRESHOLD {
-                let metric_severity = Severity::from_metric(metric);
+            if metric >= self.close_threshold {
+                let metric_severity = Severity::from_metric(metric, self.critical_threshold);
                 let new_severity = if active.severity == Severity::Critical {
                     Severity::Critical
                 } else {
@@ -520,13 +574,20 @@ impl EpisodeTracker {
             return Ok(None);
         }
 
-        if metric >= ANOMALY_OPEN_THRESHOLD {
-            let severity = Severity::from_metric(metric);
+        if metric >= self.open_threshold {
+            let severity = Severity::from_metric(metric, self.critical_threshold);
             conn.execute(
                 "INSERT INTO anomalies
                      (ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value)
-                 VALUES (?1, ?2, ?3, ?4, 90.0, ?5, ?1, NULL, ?4)",
-                params![ts, self.kind, severity.as_str(), metric, message],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, NULL, ?4)",
+                params![
+                    ts,
+                    self.kind,
+                    severity.as_str(),
+                    metric,
+                    self.open_threshold,
+                    message
+                ],
             )?;
             let id = conn.last_insert_rowid();
             self.active = Some(ActiveEpisode {
@@ -551,6 +612,8 @@ impl EpisodeTracker {
 struct EpisodeTrackers {
     ram: EpisodeTracker,
     cpu: EpisodeTracker,
+    io_stall: EpisodeTracker,
+    thermal: EpisodeTracker,
 }
 
 impl Default for EpisodeTrackers {
@@ -558,6 +621,18 @@ impl Default for EpisodeTrackers {
         Self {
             ram: EpisodeTracker::new("ram_pressure"),
             cpu: EpisodeTracker::new("cpu_spike"),
+            io_stall: EpisodeTracker::with_thresholds(
+                "io_stall",
+                IO_STALL_OPEN_THRESHOLD,
+                IO_STALL_CLOSE_THRESHOLD,
+                IO_STALL_CRITICAL_THRESHOLD,
+            ),
+            thermal: EpisodeTracker::with_thresholds(
+                "thermal",
+                THERMAL_OPEN_THRESHOLD,
+                THERMAL_CLOSE_THRESHOLD,
+                THERMAL_CRITICAL_THRESHOLD,
+            ),
         }
     }
 }
@@ -614,7 +689,10 @@ fn init_db(path: &Path) -> rusqlite::Result<Connection> {
              ram_total_mb REAL NOT NULL,
              load1 REAL NOT NULL,
              disk_read_mb_s REAL NOT NULL,
-             disk_write_mb_s REAL NOT NULL
+             disk_write_mb_s REAL NOT NULL,
+             psi_cpu_pct REAL,
+             psi_mem_pct REAL,
+             psi_io_pct REAL
          );
          CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples (ts);
          CREATE TABLE IF NOT EXISTS anomalies (
@@ -624,13 +702,40 @@ fn init_db(path: &Path) -> rusqlite::Result<Connection> {
              severity TEXT NOT NULL,
              value REAL NOT NULL,
              threshold REAL NOT NULL,
-             message TEXT NOT NULL
+             message TEXT NOT NULL,
+             top_process_pid INTEGER,
+             top_process_name TEXT
          );
-         CREATE INDEX IF NOT EXISTS idx_anomalies_ts ON anomalies (ts);",
+         CREATE INDEX IF NOT EXISTS idx_anomalies_ts ON anomalies (ts);
+         CREATE TABLE IF NOT EXISTS sessions (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             started_ts INTEGER NOT NULL,
+             last_heartbeat_ts INTEGER NOT NULL,
+             ended_ts INTEGER,
+             status TEXT NOT NULL,
+             boot_time_s INTEGER
+         );
+         CREATE TABLE IF NOT EXISTS incidents (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             session_id INTEGER NOT NULL UNIQUE,
+             detected_ts INTEGER NOT NULL,
+             last_heartbeat_ts INTEGER NOT NULL,
+             kind TEXT NOT NULL,
+             peak_cpu_pct REAL NOT NULL,
+             peak_ram_pct REAL NOT NULL,
+             peak_psi_io_pct REAL,
+             top_process_name TEXT,
+             summary_json TEXT NOT NULL
+         );",
     )?;
     add_column_if_missing(&conn, "anomalies", "peak_ts", "INTEGER")?;
     add_column_if_missing(&conn, "anomalies", "ended_ts", "INTEGER")?;
     add_column_if_missing(&conn, "anomalies", "peak_value", "REAL")?;
+    add_column_if_missing(&conn, "anomalies", "top_process_pid", "INTEGER")?;
+    add_column_if_missing(&conn, "anomalies", "top_process_name", "TEXT")?;
+    add_column_if_missing(&conn, "samples", "psi_cpu_pct", "REAL")?;
+    add_column_if_missing(&conn, "samples", "psi_mem_pct", "REAL")?;
+    add_column_if_missing(&conn, "samples", "psi_io_pct", "REAL")?;
     Ok(conn)
 }
 
@@ -679,6 +784,262 @@ fn parse_cpu_stat(content: &str) -> (u64, u64) {
     let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
     let total: u64 = nums.iter().sum();
     (total, idle)
+}
+
+fn parse_psi_some_avg10(content: &str) -> Option<f64> {
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(kind) = parts.next() else {
+            continue;
+        };
+        if kind != "some" {
+            continue;
+        }
+        for token in parts {
+            if let Some(value) = token.strip_prefix("avg10=") {
+                return value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|parsed| parsed.is_finite());
+            }
+        }
+    }
+    None
+}
+
+fn parse_boot_time_s(content: &str) -> Option<i64> {
+    for line in content.lines() {
+        let Some(rest) = line.strip_prefix("btime") else {
+            continue;
+        };
+        if !rest.chars().next().is_some_and(char::is_whitespace) {
+            continue;
+        }
+        if let Some(token) = rest.split_whitespace().next() {
+            return token.parse::<i64>().ok();
+        }
+    }
+    None
+}
+
+fn read_trimmed(path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn read_sensor_f64(path: &Path) -> Option<f64> {
+    let value = read_trimmed(path)?.parse::<f64>().ok()?;
+    if value.is_finite() {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn sorted_subdirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    dirs.sort();
+    dirs
+}
+
+fn max_temp_c_from_dir(dir: &Path) -> Option<f64> {
+    let mut max: Option<f64> = None;
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if !(name.starts_with("temp") && name.ends_with("_input")) {
+            continue;
+        }
+        if let Some(millidegrees) = read_sensor_f64(&entry.path()) {
+            if millidegrees > 0.0 {
+                let celsius = millidegrees / 1000.0;
+                max = Some(max.map_or(celsius, |current: f64| current.max(celsius)));
+            }
+        }
+    }
+    max
+}
+
+fn collect_sysfs_sensors(hwmon_root: &Path, power_root: &Path) -> LinuxSensors {
+    let mut sensors = LinuxSensors::default();
+    let mut preferred_cpu: Option<f64> = None;
+    let mut fallback_cpu: Option<f64> = None;
+    let mut nvme_temp: Option<f64> = None;
+    let mut fan_rpm: Option<u32> = None;
+
+    for dir in sorted_subdirs(hwmon_root) {
+        let hwmon_name = read_trimmed(&dir.join("name")).unwrap_or_default();
+        if matches!(
+            hwmon_name.as_str(),
+            "coretemp" | "k10temp" | "zenpower" | "cpu_thermal"
+        ) {
+            if let Some(temp) = max_temp_c_from_dir(&dir) {
+                preferred_cpu = Some(preferred_cpu.map_or(temp, |current| current.max(temp)));
+            }
+        } else if hwmon_name == "acpitz" {
+            if let Some(temp) = max_temp_c_from_dir(&dir) {
+                fallback_cpu = Some(fallback_cpu.map_or(temp, |current| current.max(temp)));
+            }
+        }
+        if hwmon_name == "nvme" {
+            if let Some(millidegrees) = read_sensor_f64(&dir.join("temp1_input")) {
+                if millidegrees > 0.0 {
+                    let celsius = millidegrees / 1000.0;
+                    nvme_temp = Some(nvme_temp.map_or(celsius, |current| current.max(celsius)));
+                }
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                let name = file_name.to_string_lossy();
+                if !(name.starts_with("fan") && name.ends_with("_input")) {
+                    continue;
+                }
+                if let Some(value) = read_trimmed(&entry.path())
+                    .and_then(|text| text.parse::<u32>().ok())
+                {
+                    fan_rpm = Some(fan_rpm.map_or(value, |current| current.max(value)));
+                }
+            }
+        }
+    }
+
+    sensors.cpu_temp_c = preferred_cpu.or(fallback_cpu);
+    sensors.nvme_temp_c = nvme_temp;
+    sensors.fan_rpm = fan_rpm;
+
+    let power_dirs = sorted_subdirs(power_root);
+    let mut battery_dir: Option<PathBuf> = None;
+    let mut ac_dirs: Vec<PathBuf> = Vec::new();
+    for dir in power_dirs {
+        let name = dir
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if battery_dir.is_none() && name.starts_with("BAT") {
+            battery_dir = Some(dir);
+        } else if name.starts_with("AC") {
+            ac_dirs.push(dir);
+        }
+    }
+
+    if let Some(dir) = battery_dir {
+        sensors.battery_pct = read_sensor_f64(&dir.join("capacity"));
+        sensors.battery_status = read_trimmed(&dir.join("status"));
+        let voltage_now = read_sensor_f64(&dir.join("voltage_now"));
+        sensors.battery_voltage_v = voltage_now.map(|value| value / 1_000_000.0);
+        let power_now = read_sensor_f64(&dir.join("power_now"));
+        sensors.battery_power_w = power_now.map(|value| value / 1_000_000.0).or_else(|| {
+            let current_now = read_sensor_f64(&dir.join("current_now"))?;
+            let voltage_now = voltage_now?;
+            Some((current_now * voltage_now) / 1e12)
+        });
+        let energy_health = match (
+            read_sensor_f64(&dir.join("energy_full")),
+            read_sensor_f64(&dir.join("energy_full_design")),
+        ) {
+            (Some(full), Some(design)) if design > 0.0 => Some(full / design * 100.0),
+            _ => None,
+        };
+        sensors.battery_health_pct = energy_health.or_else(|| {
+            let charge_full = read_sensor_f64(&dir.join("charge_full"))?;
+            let charge_design = read_sensor_f64(&dir.join("charge_full_design"))?;
+            if charge_design > 0.0 {
+                Some(charge_full / charge_design * 100.0)
+            } else {
+                None
+            }
+        });
+    }
+
+    for dir in ac_dirs {
+        if let Some(online) = read_sensor_f64(&dir.join("online")) {
+            let is_online = online == 1.0;
+            sensors.ac_online = Some(sensors.ac_online.unwrap_or(false) || is_online);
+        }
+    }
+
+    sensors
+}
+
+fn collect_top_processes(
+    proc_root: &Path,
+    prev_pid_ticks: &mut HashMap<u32, u64>,
+    d_total_cpu: u64,
+) -> Vec<TopProcess> {
+    let mut next_pid_ticks: HashMap<u32, u64> = HashMap::new();
+    let mut rows: Vec<TopProcess> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        prev_pid_ticks.clear();
+        return rows;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let pid_text = file_name.to_string_lossy();
+        if !is_ascii_digits(&pid_text) {
+            continue;
+        }
+        let Ok(pid) = pid_text.parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(open) = stat.find('(') else {
+            continue;
+        };
+        let Some(close) = stat.rfind(')') else {
+            continue;
+        };
+        if close <= open {
+            continue;
+        }
+        let comm = stat[open + 1..close].to_string();
+        let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
+        if fields.len() < 13 {
+            continue;
+        }
+        let utime = fields[11].parse::<u64>().unwrap_or(0);
+        let stime = fields[12].parse::<u64>().unwrap_or(0);
+        let total_ticks = utime.saturating_add(stime);
+        let prev_ticks = prev_pid_ticks.get(&pid).copied().unwrap_or(0);
+        let delta_ticks = total_ticks.saturating_sub(prev_ticks);
+        let cpu_pct = if d_total_cpu > 0 {
+            delta_ticks as f64 / d_total_cpu as f64 * 100.0
+        } else {
+            0.0
+        };
+        next_pid_ticks.insert(pid, total_ticks);
+        rows.push(TopProcess {
+            pid,
+            name: comm,
+            cpu_pct,
+        });
+    }
+    *prev_pid_ticks = next_pid_ticks;
+    rows.sort_by(|a, b| {
+        b.cpu_pct
+            .partial_cmp(&a.cpu_pct)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+    rows.truncate(3);
+    rows
 }
 
 #[cfg(target_os = "linux")]
@@ -824,6 +1185,16 @@ fn collect_sample(prev: &mut PrevCounters) -> Sample {
             0.0
         };
 
+        let read_psi = |path: &str| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|content| parse_psi_some_avg10(&content))
+                .map(|value| (value * 100.0).round() / 100.0)
+        };
+        let psi_cpu_pct = read_psi("/proc/pressure/cpu");
+        let psi_mem_pct = read_psi("/proc/pressure/memory");
+        let psi_io_pct = read_psi("/proc/pressure/io");
+
         prev.cpu_total = cpu_total;
         prev.cpu_idle = cpu_idle;
         prev.disk_read_sectors = r_sec;
@@ -839,6 +1210,9 @@ fn collect_sample(prev: &mut PrevCounters) -> Sample {
             load1: (load1 * 100.0).round() / 100.0,
             disk_read_mb_s: (disk_read_mb_s * 100.0).round() / 100.0,
             disk_write_mb_s: (disk_write_mb_s * 100.0).round() / 100.0,
+            psi_cpu_pct,
+            psi_mem_pct,
+            psi_io_pct,
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -853,19 +1227,33 @@ fn collect_sample(prev: &mut PrevCounters) -> Sample {
             load1: 0.0,
             disk_read_mb_s: 0.0,
             disk_write_mb_s: 0.0,
+            psi_cpu_pct: None,
+            psi_mem_pct: None,
+            psi_io_pct: None,
         }
     }
 }
 
+#[cfg(test)]
 fn evaluate_and_persist(
     conn: &Connection,
     sample: &Sample,
     tick: u64,
     trackers: &mut EpisodeTrackers,
 ) -> rusqlite::Result<Vec<AnomalyAlert>> {
+    evaluate_and_persist_with_temp(conn, sample, tick, trackers, None)
+}
+
+fn evaluate_and_persist_with_temp(
+    conn: &Connection,
+    sample: &Sample,
+    tick: u64,
+    trackers: &mut EpisodeTrackers,
+    max_temp_c: Option<f64>,
+) -> rusqlite::Result<Vec<AnomalyAlert>> {
     conn.execute(
-        "INSERT INTO samples (ts, cpu_pct, ram_pct, ram_used_mb, ram_total_mb, load1, disk_read_mb_s, disk_write_mb_s)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO samples (ts, cpu_pct, ram_pct, ram_used_mb, ram_total_mb, load1, disk_read_mb_s, disk_write_mb_s, psi_cpu_pct, psi_mem_pct, psi_io_pct)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             sample.ts,
             sample.cpu_pct,
@@ -875,7 +1263,14 @@ fn evaluate_and_persist(
             sample.load1,
             sample.disk_read_mb_s,
             sample.disk_write_mb_s,
+            sample.psi_cpu_pct,
+            sample.psi_mem_pct,
+            sample.psi_io_pct,
         ],
+    )?;
+    conn.execute(
+        "UPDATE sessions SET last_heartbeat_ts = ?1 WHERE status = 'ACTIVE'",
+        params![sample.ts],
     )?;
 
     let mut alerts = Vec::new();
@@ -899,6 +1294,24 @@ fn evaluate_and_persist(
     {
         alerts.push(alert);
     }
+    if let Some(psi_io_pct) = sample.psi_io_pct {
+        let io_message = format!("I/O stall: {psi_io_pct:.1}% PSI io");
+        if let Some(alert) = trackers
+            .io_stall
+            .observe(conn, psi_io_pct, sample.ts, io_message)?
+        {
+            alerts.push(alert);
+        }
+    }
+    if let Some(temp_c) = max_temp_c {
+        let thermal_message = format!("Thermal: {temp_c:.1} C");
+        if let Some(alert) = trackers
+            .thermal
+            .observe(conn, temp_c, sample.ts, thermal_message)?
+        {
+            alerts.push(alert);
+        }
+    }
 
     if tick % 300 == 0 {
         let sample_cutoff = sample.ts - RETENTION_SECONDS * 1000;
@@ -915,12 +1328,147 @@ fn evaluate_and_persist(
     Ok(alerts)
 }
 
+fn read_boot_time() -> Option<i64> {
+    std::fs::read_to_string("/proc/stat")
+        .ok()
+        .and_then(|content| parse_boot_time_s(&content))
+}
+
+fn classify_postmortem_kind(prev_btime: Option<i64>, current_btime: Option<i64>) -> &'static str {
+    match (prev_btime, current_btime) {
+        (Some(prev), Some(current)) => {
+            if (current - prev).abs() > BOOT_TIME_SHIFT_THRESHOLD_S {
+                "sudden_shutdown"
+            } else {
+                "daemon_terminated"
+            }
+        }
+        _ => "unknown",
+    }
+}
+
+fn recover_and_start_session(
+    conn: &Connection,
+    current_btime: Option<i64>,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    let mut active_sessions: Vec<(i64, i64, Option<i64>)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, last_heartbeat_ts, boot_time_s
+             FROM sessions WHERE status = 'ACTIVE' ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            active_sessions.push(row?);
+        }
+    }
+
+    let mut last_closed_heartbeat: Option<i64> = None;
+    for (session_id, last_heartbeat_ts, prev_btime) in active_sessions {
+        let kind = classify_postmortem_kind(prev_btime, current_btime);
+        let window_start = last_heartbeat_ts.saturating_sub(POSTMORTEM_WINDOW_MS);
+        let (peak_cpu_pct, peak_ram_pct, peak_psi_io_pct): (f64, f64, Option<f64>) = conn
+            .query_row(
+                "SELECT COALESCE(MAX(cpu_pct), 0.0), COALESCE(MAX(ram_pct), 0.0), MAX(psi_io_pct)
+                 FROM samples WHERE ts >= ?1 AND ts <= ?2",
+                params![window_start, last_heartbeat_ts],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+        let top_process_name: Option<String> = conn
+            .query_row(
+                "SELECT top_process_name FROM anomalies
+                 WHERE ts >= ?1 AND ts <= ?2 AND top_process_name IS NOT NULL
+                 ORDER BY ts DESC, id DESC LIMIT 1",
+                params![window_start, last_heartbeat_ts],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten();
+        let summary_json = json!({
+            "sessionId": session_id,
+            "kind": kind,
+            "windowStartTs": window_start,
+            "lastHeartbeatTs": last_heartbeat_ts,
+            "peakCpuPct": peak_cpu_pct,
+            "peakRamPct": peak_ram_pct,
+            "peakPsiIoPct": peak_psi_io_pct,
+            "topProcessName": top_process_name.clone(),
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO incidents
+                 (session_id, detected_ts, last_heartbeat_ts, kind, peak_cpu_pct, peak_ram_pct,
+                  peak_psi_io_pct, top_process_name, summary_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                session_id,
+                now_ms,
+                last_heartbeat_ts,
+                kind,
+                peak_cpu_pct,
+                peak_ram_pct,
+                peak_psi_io_pct,
+                top_process_name,
+                summary_json,
+            ],
+        )?;
+        conn.execute(
+            "UPDATE sessions SET status = 'POSTMORTEM', ended_ts = ?1 WHERE id = ?2",
+            params![last_heartbeat_ts, session_id],
+        )?;
+        last_closed_heartbeat = Some(last_heartbeat_ts);
+    }
+
+    if let Some(ended_ts) = last_closed_heartbeat {
+        conn.execute(
+            "UPDATE anomalies SET ended_ts = ?1 WHERE ended_ts IS NULL",
+            params![ended_ts],
+        )?;
+    }
+
+    conn.execute(
+        "INSERT INTO sessions (started_ts, last_heartbeat_ts, ended_ts, status, boot_time_s)
+         VALUES (?1, ?1, NULL, 'ACTIVE', ?2)",
+        params![now_ms, current_btime],
+    )?;
+    Ok(())
+}
+
+fn mark_clean_shutdown(conn: &Connection, now_ms: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE sessions SET status = 'CLEAN_SHUTDOWN', ended_ts = ?1 WHERE status = 'ACTIVE'",
+        params![now_ms],
+    )?;
+    Ok(())
+}
+
+fn attach_top_process_to_alert(
+    conn: &Connection,
+    alert: &AnomalyAlert,
+    top: &TopProcess,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE anomalies
+         SET top_process_pid = ?1, top_process_name = ?2
+         WHERE id = (SELECT id FROM anomalies WHERE kind = ?3 AND ts = ?4 ORDER BY id DESC LIMIT 1)",
+        params![top.pid as i64, top.name, alert.kind, alert.ts],
+    )?;
+    Ok(())
+}
+
 fn mcp_tools_list() -> Value {
     json!({
         "tools": [
             {
                 "name": "get_current_health",
-                "description": "Latest 1 Hz telemetry snapshot from this Linux host (CPU, RAM, load average, disk I/O).",
+                "description": "Latest 1 Hz telemetry snapshot from this Linux host (CPU, RAM, load average, disk I/O, PSI, sensors, top processes).",
                 "inputSchema": { "type": "object", "properties": {} }
             },
             {
@@ -933,11 +1481,21 @@ fn mcp_tools_list() -> Value {
             },
             {
                 "name": "get_anomalies",
-                "description": "Recent CPU/RAM anomalies recorded on this host.",
+                "description": "Recent CPU/RAM/PSI I/O/thermal anomalies recorded on this host.",
                 "inputSchema": {
                     "type": "object",
                     "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 20 } }
                 }
+            },
+            {
+                "name": "get_linux_sensors",
+                "description": "Cached unprivileged Linux sysfs hardware and battery sensor readings.",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "get_latest_postmortem",
+                "description": "Latest post-mortem incident recorded for an unclean previous daemon shutdown.",
+                "inputSchema": { "type": "object", "properties": {} }
             }
         ]
     })
@@ -977,7 +1535,24 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
             let payload = match name {
                 "get_current_health" => {
                     let latest = state.latest.lock().ok().and_then(|g| g.clone());
-                    json!({ "host": state.hostname, "latest": latest })
+                    let sensors = state
+                        .sensors
+                        .lock()
+                        .ok()
+                        .map(|guard| guard.clone())
+                        .unwrap_or_default();
+                    let top_processes = state
+                        .top_processes
+                        .lock()
+                        .ok()
+                        .map(|guard| guard.clone())
+                        .unwrap_or_default();
+                    json!({
+                        "host": state.hostname,
+                        "latest": latest,
+                        "sensors": sensors,
+                        "topProcesses": top_processes,
+                    })
                 }
                 "get_recent_samples" => {
                     let limit = match parse_limit(&args, 60, 1, 3600) {
@@ -993,7 +1568,7 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                     let mut rows = Vec::new();
                     if let Ok(conn) = state.db.lock() {
                         if let Ok(mut stmt) = conn.prepare(
-                            "SELECT ts, cpu_pct, ram_pct, ram_used_mb, ram_total_mb, load1, disk_read_mb_s, disk_write_mb_s
+                            "SELECT ts, cpu_pct, ram_pct, ram_used_mb, ram_total_mb, load1, disk_read_mb_s, disk_write_mb_s, psi_cpu_pct, psi_mem_pct, psi_io_pct
                              FROM samples ORDER BY ts DESC LIMIT ?1",
                         ) {
                             if let Ok(iter) = stmt.query_map(params![limit], |r| {
@@ -1006,6 +1581,9 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                                     "load1": r.get::<_, f64>(5)?,
                                     "diskReadMbS": r.get::<_, f64>(6)?,
                                     "diskWriteMbS": r.get::<_, f64>(7)?,
+                                    "psiCpuPct": r.get::<_, Option<f64>>(8)?,
+                                    "psiMemPct": r.get::<_, Option<f64>>(9)?,
+                                    "psiIoPct": r.get::<_, Option<f64>>(10)?,
                                 }))
                             }) {
                                 for item in iter.flatten() {
@@ -1031,7 +1609,7 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                     let mut rows = Vec::new();
                     if let Ok(conn) = state.db.lock() {
                         if let Ok(mut stmt) = conn.prepare(
-                            "SELECT id, ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value
+                            "SELECT id, ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value, top_process_pid, top_process_name
                              FROM anomalies ORDER BY ts DESC LIMIT ?1",
                         ) {
                             if let Ok(iter) = stmt.query_map(params![limit], |r| {
@@ -1046,6 +1624,8 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                                     "peakTs": r.get::<_, Option<i64>>(7)?,
                                     "endedTs": r.get::<_, Option<i64>>(8)?,
                                     "peakValue": r.get::<_, Option<f64>>(9)?,
+                                    "topProcessPid": r.get::<_, Option<i64>>(10)?,
+                                    "topProcessName": r.get::<_, Option<String>>(11)?,
                                 }))
                             }) {
                                 for item in iter.flatten() {
@@ -1055,6 +1635,48 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                         }
                     }
                     json!({ "host": state.hostname, "anomalies": rows })
+                }
+                "get_linux_sensors" => {
+                    let sensors = state
+                        .sensors
+                        .lock()
+                        .ok()
+                        .map(|guard| guard.clone())
+                        .unwrap_or_default();
+                    json!({ "host": state.hostname, "sensors": sensors })
+                }
+                "get_latest_postmortem" => {
+                    let incident = state.db.lock().ok().and_then(|conn| {
+                        conn.query_row(
+                            "SELECT id, session_id, detected_ts, last_heartbeat_ts, kind, peak_cpu_pct, peak_ram_pct, peak_psi_io_pct, top_process_name, summary_json
+                             FROM incidents ORDER BY id DESC LIMIT 1",
+                            [],
+                            |r| {
+                                let summary_raw: String = r.get(9)?;
+                                let summary_json: Value = serde_json::from_str(&summary_raw)
+                                    .unwrap_or(Value::String(summary_raw));
+                                Ok(json!({
+                                    "id": r.get::<_, i64>(0)?,
+                                    "sessionId": r.get::<_, i64>(1)?,
+                                    "detectedTs": r.get::<_, i64>(2)?,
+                                    "lastHeartbeatTs": r.get::<_, i64>(3)?,
+                                    "kind": r.get::<_, String>(4)?,
+                                    "peakCpuPct": r.get::<_, f64>(5)?,
+                                    "peakRamPct": r.get::<_, f64>(6)?,
+                                    "peakPsiIoPct": r.get::<_, Option<f64>>(7)?,
+                                    "topProcessName": r.get::<_, Option<String>>(8)?,
+                                    "summaryJson": summary_json,
+                                }))
+                            },
+                        )
+                        .ok()
+                    });
+                    let has_incident = incident.is_some();
+                    json!({
+                        "host": state.hostname,
+                        "hasIncident": has_incident,
+                        "incident": incident.unwrap_or(Value::Null),
+                    })
                 }
                 other => {
                     return Some(json!({
@@ -1205,7 +1827,18 @@ fn route_request(
         }
         ("GET", "/status") | ("HEAD", "/status") => {
             let latest = state.latest.lock().ok().and_then(|g| g.clone());
-            let body = json!({ "host": state.hostname, "latest": latest }).to_string();
+            let sensors = state
+                .sensors
+                .lock()
+                .ok()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
+            let body = json!({
+                "host": state.hostname,
+                "latest": latest,
+                "sensors": sensors,
+            })
+            .to_string();
             ("200 OK", body, method == "HEAD")
         }
         ("POST", "/mcp") => {
@@ -1384,6 +2017,10 @@ fn run_check(db_path: &Path) -> Result<String, String> {
     let conn = init_db(db_path).map_err(|err| format!("failed to open SQLite database: {err}"))?;
     let mut prev = PrevCounters::default();
     let sample = collect_sample(&mut prev);
+    let sensors = collect_sysfs_sensors(
+        Path::new("/sys/class/hwmon"),
+        Path::new("/sys/class/power_supply"),
+    );
     let journal_size_limit: i64 = conn
         .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
         .map_err(|err| format!("failed to read journal_size_limit: {err}"))?;
@@ -1391,6 +2028,7 @@ fn run_check(db_path: &Path) -> Result<String, String> {
         "host": read_hostname(),
         "db": db_path.display().to_string(),
         "sample": sample,
+        "sensors": sensors,
         "journal_size_limit": journal_size_limit,
     })
     .to_string())
@@ -1449,11 +2087,20 @@ fn run_daemon() {
         .filter(|s| !s.trim().is_empty());
     let db_path = default_db_path();
     let writer = init_db(&db_path).expect("failed to open SQLite database");
+    if let Err(err) = recover_and_start_session(&writer, read_boot_time(), now_ms()) {
+        eprintln!("blackboxd: failed to recover previous session: {err}");
+    }
     let reader = open_reader(&db_path).expect("failed to open SQLite reader connection");
+    let initial_sensors = collect_sysfs_sensors(
+        Path::new("/sys/class/hwmon"),
+        Path::new("/sys/class/power_supply"),
+    );
     let state = Arc::new(SharedState {
         db: Mutex::new(reader),
         hostname: read_hostname(),
         latest: Mutex::new(None),
+        sensors: Mutex::new(initial_sensors),
+        top_processes: Mutex::new(Vec::new()),
     });
 
     println!(
@@ -1482,15 +2129,74 @@ fn run_daemon() {
         let conn = writer;
         let mut prev = PrevCounters::default();
         let mut trackers = EpisodeTrackers::default();
-        #[cfg(target_os = "linux")]
-        let mut mining_alert_state = MiningAlertState::new();
         let mut tick = 0u64;
         let mut next_tick = Instant::now() + Duration::from_secs(1);
+        let mut sensors = LinuxSensors::default();
+        let mut top_processes: Vec<TopProcess> = Vec::new();
+        let mut prev_pid_ticks: HashMap<u32, u64> = HashMap::new();
+        let mut last_proc_cpu_total = 0u64;
+        #[cfg(target_os = "linux")]
+        let mut mining_alert_state = MiningAlertState::new();
         while !shutdown_requested() {
             let sample = collect_sample(&mut prev);
+            let refresh_proc_and_sensors = tick % SENSOR_REFRESH_TICKS == 0;
+            if refresh_proc_and_sensors {
+                sensors = collect_sysfs_sensors(
+                    Path::new("/sys/class/hwmon"),
+                    Path::new("/sys/class/power_supply"),
+                );
+                if let Ok(mut cached) = collector_state.sensors.lock() {
+                    *cached = sensors.clone();
+                }
+                let d_total_cpu = prev.cpu_total.saturating_sub(last_proc_cpu_total);
+                last_proc_cpu_total = prev.cpu_total;
+                top_processes = collect_top_processes(
+                    Path::new("/proc"),
+                    &mut prev_pid_ticks,
+                    d_total_cpu,
+                );
+                if let Ok(mut cached) = collector_state.top_processes.lock() {
+                    *cached = top_processes.clone();
+                }
+            }
+            let max_temp_c = match (sensors.cpu_temp_c, sensors.nvme_temp_c) {
+                (Some(cpu), Some(nvme)) => Some(cpu.max(nvme)),
+                (Some(cpu), None) => Some(cpu),
+                (None, Some(nvme)) => Some(nvme),
+                (None, None) => None,
+            };
             let mut alerts_sent = false;
-            match evaluate_and_persist(&conn, &sample, tick, &mut trackers) {
+            match evaluate_and_persist_with_temp(
+                &conn,
+                &sample,
+                tick,
+                &mut trackers,
+                max_temp_c,
+            ) {
                 Ok(alerts) => {
+                    if !alerts.is_empty() {
+                        if !refresh_proc_and_sensors {
+                            let d_total_cpu = prev.cpu_total.saturating_sub(last_proc_cpu_total);
+                            last_proc_cpu_total = prev.cpu_total;
+                            top_processes = collect_top_processes(
+                                Path::new("/proc"),
+                                &mut prev_pid_ticks,
+                                d_total_cpu,
+                            );
+                            if let Ok(mut cached) = collector_state.top_processes.lock() {
+                                *cached = top_processes.clone();
+                            }
+                        }
+                        if let Some(top) = top_processes.first() {
+                            for alert in &alerts {
+                                if let Err(err) = attach_top_process_to_alert(&conn, alert, top) {
+                                    DB_ERROR_LOG.warn(&format!(
+                                        "blackboxd: failed to attach top process: {err}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     if let Some(tx) = hub_tx.as_ref() {
                         for alert in alerts {
                             alerts_sent = true;
@@ -1604,6 +2310,11 @@ fn run_daemon() {
     drop(state);
     match collector_handle.join() {
         Ok(conn) => {
+            if shutdown_requested() {
+                if let Err(err) = mark_clean_shutdown(&conn, now_ms()) {
+                    eprintln!("blackboxd: failed to mark clean shutdown: {err}");
+                }
+            }
             if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
                 eprintln!("blackboxd: WAL checkpoint failed: {err}");
             }
@@ -1656,6 +2367,9 @@ mod tests {
             load1: 0.25,
             disk_read_mb_s: 0.0,
             disk_write_mb_s: 0.0,
+            psi_cpu_pct: None,
+            psi_mem_pct: None,
+            psi_io_pct: None,
         }
     }
 
@@ -1664,6 +2378,8 @@ mod tests {
             db: Mutex::new(test_conn()),
             hostname: "vps-test".into(),
             latest: Mutex::new(None),
+            sensors: Mutex::new(LinuxSensors::default()),
+            top_processes: Mutex::new(Vec::new()),
         }
     }
 
@@ -1729,7 +2445,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_rpc_exposes_three_tools_and_reads_persisted_samples() {
+    fn mcp_rpc_exposes_five_tools_and_reads_persisted_samples() {
         let conn = test_conn();
         let sample = Sample {
             ts: 1000,
@@ -1740,6 +2456,9 @@ mod tests {
             load1: 1.42,
             disk_read_mb_s: 0.5,
             disk_write_mb_s: 1.2,
+            psi_cpu_pct: Some(1.5),
+            psi_mem_pct: Some(2.5),
+            psi_io_pct: Some(30.0),
         };
         let mut trackers = EpisodeTrackers::default();
         evaluate_and_persist(&conn, &sample, 1, &mut trackers).unwrap();
@@ -1747,25 +2466,76 @@ mod tests {
             db: Mutex::new(conn),
             hostname: "vps-test".into(),
             latest: Mutex::new(Some(sample)),
+            sensors: Mutex::new(LinuxSensors::default()),
+            top_processes: Mutex::new(Vec::new()),
         };
 
         let list =
             handle_mcp_rpc(&state, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 5);
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        for expected in [
+            "get_current_health",
+            "get_recent_samples",
+            "get_anomalies",
+            "get_linux_sensors",
+            "get_latest_postmortem",
+        ] {
+            assert!(names.contains(&expected), "missing tool {expected}");
+        }
 
         let health = handle_mcp_rpc(
             &state,
             &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_current_health"}}),
         )
         .unwrap();
-        assert!(health["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("vps-test"));
+        let health_text = health["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(health_text.contains("vps-test"));
+        let health_json: Value = serde_json::from_str(health_text).unwrap();
+        assert!(health_json["sensors"].is_object());
+        assert!(health_json["topProcesses"].is_array());
+        assert_eq!(health_json["latest"]["psiIoPct"], 30.0);
+
+        let recent = handle_mcp_rpc(
+            &state,
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_recent_samples"}}),
+        )
+        .unwrap();
+        let recent_json: Value =
+            serde_json::from_str(recent["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(recent_json["samples"][0]["psiCpuPct"], 1.5);
+        assert_eq!(recent_json["samples"][0]["psiMemPct"], 2.5);
+        assert_eq!(recent_json["samples"][0]["psiIoPct"], 30.0);
+
+        let sensors = handle_mcp_rpc(
+            &state,
+            &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_linux_sensors"}}),
+        )
+        .unwrap();
+        let sensors_json: Value =
+            serde_json::from_str(sensors["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sensors_json["host"], "vps-test");
+        assert!(sensors_json["sensors"].is_object());
+
+        let postmortem = handle_mcp_rpc(
+            &state,
+            &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_latest_postmortem"}}),
+        )
+        .unwrap();
+        let postmortem_json: Value = serde_json::from_str(
+            postmortem["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(postmortem_json["hasIncident"], false);
+        assert!(postmortem_json["incident"].is_null());
 
         let anomalies = handle_mcp_rpc(
             &state,
-            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_anomalies"}}),
+            &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_anomalies"}}),
         )
         .unwrap();
         assert!(anomalies["result"]["content"][0]["text"]
@@ -2078,6 +2848,8 @@ mod tests {
             db: Mutex::new(conn),
             hostname: "vps-test".into(),
             latest: Mutex::new(None),
+            sensors: Mutex::new(LinuxSensors::default()),
+            top_processes: Mutex::new(Vec::new()),
         };
         let resp = handle_mcp_rpc(
             &state,
@@ -2384,6 +3156,372 @@ mod tests {
         ] {
             assert!(help.contains(variable));
         }
+    }
+
+    #[test]
+    fn psi_parser_and_io_stall_episode_lifecycle() {
+        assert_eq!(
+            parse_psi_some_avg10(
+                "some avg10=12.34 avg60=5.00 avg300=1.00 total=12345\nfull avg10=9.99 avg60=1.00 avg300=0.10 total=999\n"
+            ),
+            Some(12.34)
+        );
+        assert_eq!(
+            parse_psi_some_avg10("full avg10=9.99 avg60=1.00 avg300=0.10 total=999\n"),
+            None
+        );
+        assert_eq!(parse_psi_some_avg10("some avg60=5.00\n"), None);
+        assert_eq!(parse_psi_some_avg10(""), None);
+
+        let conn = test_conn();
+        let mut trackers = EpisodeTrackers::default();
+        let mut sample = sample_at(1000);
+        sample.psi_io_pct = Some(10.0);
+        let alerts = evaluate_and_persist(&conn, &sample, 1, &mut trackers).unwrap();
+        assert!(alerts.is_empty());
+
+        sample.ts = 2000;
+        sample.psi_io_pct = Some(25.0);
+        let alerts = evaluate_and_persist(&conn, &sample, 2, &mut trackers).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, "io_stall");
+        assert_eq!(alerts[0].severity, Severity::Warning);
+        assert_eq!(alerts[0].value, 25.0);
+
+        sample.ts = 3000;
+        sample.psi_io_pct = Some(55.0);
+        let alerts = evaluate_and_persist(&conn, &sample, 3, &mut trackers).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, "io_stall");
+        assert_eq!(alerts[0].severity, Severity::Critical);
+
+        sample.ts = 4000;
+        sample.psi_io_pct = Some(20.0);
+        let alerts = evaluate_and_persist(&conn, &sample, 4, &mut trackers).unwrap();
+        assert!(alerts.is_empty());
+        let ended: Option<i64> = conn
+            .query_row(
+                "SELECT ended_ts FROM anomalies WHERE kind = 'io_stall'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ended, None);
+
+        sample.ts = 5000;
+        sample.psi_io_pct = Some(14.9);
+        let alerts = evaluate_and_persist(&conn, &sample, 5, &mut trackers).unwrap();
+        assert!(alerts.is_empty());
+        let ended: Option<i64> = conn
+            .query_row(
+                "SELECT ended_ts FROM anomalies WHERE kind = 'io_stall'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ended, Some(5000));
+    }
+
+    #[test]
+    fn sysfs_sensors_read_coretemp_nvme_dell_smm_battery_and_ac() {
+        let dir = temp_test_dir("sysfs-sensors");
+        let hwmon = dir.join("hwmon");
+        let power = dir.join("power_supply");
+        let coretemp = hwmon.join("hwmon0");
+        let nvme = hwmon.join("hwmon1");
+        let dell_smm = hwmon.join("hwmon2");
+        let bat0 = power.join("BAT0");
+        let ac = power.join("AC");
+        for path in [&coretemp, &nvme, &dell_smm, &bat0, &ac] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        std::fs::write(coretemp.join("name"), "coretemp\n").unwrap();
+        std::fs::write(coretemp.join("temp1_input"), "45000\n").unwrap();
+        std::fs::write(coretemp.join("temp2_input"), "60000\n").unwrap();
+        std::fs::write(nvme.join("name"), "nvme\n").unwrap();
+        std::fs::write(nvme.join("temp1_input"), "42000\n").unwrap();
+        std::fs::write(dell_smm.join("name"), "dell_smm\n").unwrap();
+        std::fs::write(dell_smm.join("fan1_input"), "3200\n").unwrap();
+        std::fs::write(dell_smm.join("fan2_input"), "2800\n").unwrap();
+        std::fs::write(bat0.join("capacity"), "77\n").unwrap();
+        std::fs::write(bat0.join("status"), "Discharging\n").unwrap();
+        std::fs::write(bat0.join("voltage_now"), "12300000\n").unwrap();
+        std::fs::write(bat0.join("power_now"), "5500000\n").unwrap();
+        std::fs::write(bat0.join("energy_full"), "40000000\n").unwrap();
+        std::fs::write(bat0.join("energy_full_design"), "50000000\n").unwrap();
+        std::fs::write(ac.join("online"), "1\n").unwrap();
+
+        let sensors = collect_sysfs_sensors(&hwmon, &power);
+        assert_eq!(sensors.cpu_temp_c, Some(60.0));
+        assert_eq!(sensors.nvme_temp_c, Some(42.0));
+        assert_eq!(sensors.fan_rpm, Some(3200));
+        assert_eq!(sensors.battery_pct, Some(77.0));
+        assert_eq!(sensors.battery_status.as_deref(), Some("Discharging"));
+        assert_eq!(sensors.battery_voltage_v, Some(12.3));
+        assert_eq!(sensors.battery_power_w, Some(5.5));
+        assert_eq!(sensors.battery_health_pct, Some(80.0));
+        assert_eq!(sensors.ac_online, Some(true));
+
+        std::fs::remove_file(bat0.join("energy_full")).unwrap();
+        std::fs::remove_file(bat0.join("energy_full_design")).unwrap();
+        std::fs::remove_file(bat0.join("power_now")).unwrap();
+        std::fs::write(bat0.join("charge_full"), "3000000\n").unwrap();
+        std::fs::write(bat0.join("charge_full_design"), "4000000\n").unwrap();
+        std::fs::write(bat0.join("current_now"), "500000\n").unwrap();
+        std::fs::write(bat0.join("voltage_now"), "12000000\n").unwrap();
+        std::fs::write(ac.join("online"), "0\n").unwrap();
+        let fallback = collect_sysfs_sensors(&hwmon, &power);
+        assert_eq!(fallback.battery_health_pct, Some(75.0));
+        assert_eq!(fallback.battery_power_w, Some(6.0));
+        assert_eq!(fallback.battery_voltage_v, Some(12.0));
+        assert_eq!(fallback.ac_online, Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let acpitz_dir = temp_test_dir("sysfs-acpitz");
+        let acpitz_hwmon = acpitz_dir.join("hwmon");
+        let acpitz = acpitz_hwmon.join("hwmon0");
+        std::fs::create_dir_all(&acpitz).unwrap();
+        std::fs::write(acpitz.join("name"), "acpitz\n").unwrap();
+        std::fs::write(acpitz.join("temp1_input"), "55000\n").unwrap();
+        let acpitz_sensors = collect_sysfs_sensors(&acpitz_hwmon, &acpitz_dir.join("power"));
+        assert_eq!(acpitz_sensors.cpu_temp_c, Some(55.0));
+        let _ = std::fs::remove_dir_all(&acpitz_dir);
+    }
+
+    #[test]
+    fn thermal_episode_opens_escalates_and_closes_with_hysteresis() {
+        let conn = test_conn();
+        let mut trackers = EpisodeTrackers::default();
+        let sample = sample_at(1000);
+        let alerts =
+            evaluate_and_persist_with_temp(&conn, &sample, 1, &mut trackers, Some(89.9)).unwrap();
+        assert!(alerts.is_empty());
+
+        let alerts =
+            evaluate_and_persist_with_temp(&conn, &sample, 2, &mut trackers, Some(90.0)).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, "thermal");
+        assert_eq!(alerts[0].severity, Severity::Warning);
+
+        let alerts =
+            evaluate_and_persist_with_temp(&conn, &sample, 3, &mut trackers, Some(96.0)).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].severity, Severity::Critical);
+
+        let alerts =
+            evaluate_and_persist_with_temp(&conn, &sample, 4, &mut trackers, Some(86.0)).unwrap();
+        assert!(alerts.is_empty());
+        let ended: Option<i64> = conn
+            .query_row(
+                "SELECT ended_ts FROM anomalies WHERE kind = 'thermal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ended, None);
+
+        let alerts =
+            evaluate_and_persist_with_temp(&conn, &sample, 5, &mut trackers, Some(84.9)).unwrap();
+        assert!(alerts.is_empty());
+        let ended: Option<i64> = conn
+            .query_row(
+                "SELECT ended_ts FROM anomalies WHERE kind = 'thermal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ended, Some(1000));
+    }
+
+    #[test]
+    fn postmortem_startup_classification_dangling_closure_and_clean_shutdown() {
+        assert_eq!(
+            parse_boot_time_s("cpu 1 0 1 0\nbtime 1700000000\nprocesses 5\n"),
+            Some(1700000000)
+        );
+        assert_eq!(parse_boot_time_s("cpu 1 0 1 0\n"), None);
+        assert_eq!(classify_postmortem_kind(None, Some(10)), "unknown");
+        assert_eq!(classify_postmortem_kind(Some(10), None), "unknown");
+        assert_eq!(
+            classify_postmortem_kind(Some(1000), Some(1015)),
+            "daemon_terminated"
+        );
+        assert_eq!(
+            classify_postmortem_kind(Some(1000), Some(1016)),
+            "sudden_shutdown"
+        );
+
+        let conn = test_conn();
+        conn.execute(
+            "INSERT INTO sessions (started_ts, last_heartbeat_ts, ended_ts, status, boot_time_s)
+             VALUES (1000, 500000, NULL, 'ACTIVE', 1700000000)",
+            [],
+        )
+        .unwrap();
+        let insert_sample = |ts: i64, cpu: f64, ram: f64, psi_io: f64| {
+            conn.execute(
+                "INSERT INTO samples
+                     (ts, cpu_pct, ram_pct, ram_used_mb, ram_total_mb, load1, disk_read_mb_s, disk_write_mb_s, psi_cpu_pct, psi_mem_pct, psi_io_pct)
+                 VALUES (?1, ?2, ?3, 0, 0, 0, 0, 0, 0, 0, ?4)",
+                params![ts, cpu, ram, psi_io],
+            )
+            .unwrap();
+        };
+        insert_sample(100000, 99.0, 99.0, 99.0);
+        insert_sample(200000, 80.0, 60.0, 40.0);
+        insert_sample(450000, 70.0, 55.0, 20.0);
+        conn.execute(
+            "INSERT INTO anomalies (ts, kind, severity, value, threshold, message, top_process_name)
+             VALUES (450000, 'cpu_spike', 'warning', 91.0, 90.0, 'dangling', 'Web Content')",
+            [],
+        )
+        .unwrap();
+
+        recover_and_start_session(&conn, Some(1700000100), 600000).unwrap();
+        let (status, ended_ts): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT status, ended_ts FROM sessions WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "POSTMORTEM");
+        assert_eq!(ended_ts, Some(500000));
+
+        let (kind, peak_cpu, peak_ram, peak_psi, top_name, summary): (
+            String,
+            f64,
+            f64,
+            Option<f64>,
+            Option<String>,
+            String,
+        ) = conn
+            .query_row(
+                "SELECT kind, peak_cpu_pct, peak_ram_pct, peak_psi_io_pct, top_process_name, summary_json
+                 FROM incidents WHERE session_id = 1",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(kind, "sudden_shutdown");
+        assert_eq!(peak_cpu, 80.0);
+        assert_eq!(peak_ram, 60.0);
+        assert_eq!(peak_psi, Some(40.0));
+        assert_eq!(top_name.as_deref(), Some("Web Content"));
+        assert!(summary.contains("sudden_shutdown"));
+
+        let anomaly_ended: Option<i64> = conn
+            .query_row(
+                "SELECT ended_ts FROM anomalies WHERE message = 'dangling'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(anomaly_ended, Some(500000));
+
+        let (new_status, new_started, new_boot): (String, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT status, started_ts, boot_time_s FROM sessions WHERE id = 2",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(new_status, "ACTIVE");
+        assert_eq!(new_started, 600000);
+        assert_eq!(new_boot, Some(1700000100));
+
+        mark_clean_shutdown(&conn, 700000).unwrap();
+        let (clean_status, clean_ended): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT status, ended_ts FROM sessions WHERE id = 2",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(clean_status, "CLEAN_SHUTDOWN");
+        assert_eq!(clean_ended, Some(700000));
+
+        conn.execute(
+            "INSERT INTO sessions (started_ts, last_heartbeat_ts, ended_ts, status, boot_time_s)
+             VALUES (800000, 800000, NULL, 'ACTIVE', 1700000100)",
+            [],
+        )
+        .unwrap();
+        recover_and_start_session(&conn, Some(1700000100), 900000).unwrap();
+        let latest_kind: String = conn
+            .query_row(
+                "SELECT kind FROM incidents ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(latest_kind, "daemon_terminated");
+
+        mark_clean_shutdown(&conn, 950000).unwrap();
+        let state = SharedState {
+            db: Mutex::new(conn),
+            hostname: "vps-test".into(),
+            latest: Mutex::new(None),
+            sensors: Mutex::new(LinuxSensors::default()),
+            top_processes: Mutex::new(Vec::new()),
+        };
+        let resp = handle_mcp_rpc(
+            &state,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_latest_postmortem"}}),
+        )
+        .unwrap();
+        let payload: Value = serde_json::from_str(
+            resp["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["hasIncident"], true);
+        assert_eq!(payload["incident"]["kind"], "daemon_terminated");
+    }
+
+    #[test]
+    fn top_processes_parse_comm_with_spaces_and_parentheses_and_rank_cpu() {
+        let dir = temp_test_dir("proc");
+        let write_stat = |pid: u32, comm: &str, utime: u64, stime: u64| {
+            let proc_dir = dir.join(pid.to_string());
+            std::fs::create_dir_all(&proc_dir).unwrap();
+            let stat = format!("{pid} ({comm}) S 1 2 3 4 5 6 7 8 9 10 {utime} {stime} 0 0\n");
+            std::fs::write(proc_dir.join("stat"), stat).unwrap();
+        };
+        write_stat(100, "Web Content", 150, 100);
+        write_stat(101, "foo (bar)", 200, 100);
+        write_stat(102, "bash", 60, 40);
+        write_stat(103, "idle", 0, 0);
+
+        let mut prev = HashMap::new();
+        let first = collect_top_processes(&dir, &mut prev, 1000);
+        assert_eq!(first.len(), 3);
+        assert_eq!(first[0].pid, 101);
+        assert_eq!(first[0].name, "foo (bar)");
+        assert_eq!(first[0].cpu_pct, 30.0);
+        assert_eq!(first[1].pid, 100);
+        assert_eq!(first[1].name, "Web Content");
+        assert_eq!(first[1].cpu_pct, 25.0);
+        assert_eq!(first[2].pid, 102);
+        assert_eq!(first[2].cpu_pct, 10.0);
+
+        write_stat(100, "Web Content", 650, 100);
+        write_stat(101, "foo (bar)", 200, 100);
+        write_stat(102, "bash", 60, 40);
+        let second = collect_top_processes(&dir, &mut prev, 1000);
+        assert_eq!(second[0].pid, 100);
+        assert_eq!(second[0].cpu_pct, 50.0);
+        assert_eq!(second[1].name, "foo (bar)");
+        assert_eq!(second[1].cpu_pct, 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
