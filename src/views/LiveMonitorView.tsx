@@ -14,6 +14,8 @@ import type { LucideIcon } from "lucide-react";
 import { Sparkline } from "../components/charts/Sparkline";
 import { DvrBar, type DvrSelection } from "../components/dvr/DvrBar";
 import { ViewHeader } from "../components/layout/ViewHeader";
+import { FileText } from "lucide-react";
+import { openPrintableForensicReport } from "../lib/forensicReport";
 import { clock, fmtInt, fmtNum } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { api } from "../lib/ipc";
@@ -384,44 +386,41 @@ export function LiveMonitorView({
       <ViewHeader
         title={t("Live Monitor")}
         actions={
-          <div className="flex items-center gap-2 text-[11.5px] text-muted">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${isDvr ? "bg-warning" : "live-dot bg-healthy"}`}
-            />
+          <div className="flex items-center gap-3 text-[11.5px] text-muted">
+            {(() => {
+              const tones = [cpuTone, ramTone, diskTone];
+              const overall: Tone = tones.includes("critical")
+                ? "critical"
+                : tones.includes("warning")
+                  ? "warning"
+                  : "healthy";
+              const statusLabel =
+                overall === "critical"
+                  ? t("Alerta crítica")
+                  : overall === "warning"
+                    ? t("Carga elevada")
+                    : t("Equipo sano");
+              return (
+                <span className="inline-flex items-center gap-1.5 text-ink">
+                  <span className={`h-1.5 w-1.5 rounded-full ${toneDotClass[overall]}`} />
+                  <span>{statusLabel}</span>
+                </span>
+              );
+            })()}
+            <span className="text-faint">·</span>
             <span>{isDvr ? t("Historial") : t("En vivo")}</span>
             <span className="num text-faint">· {clock(sample.ts)}</span>
+            <button
+              type="button"
+              onClick={() => void openPrintableForensicReport({ sample, processes })}
+              className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-white/[0.04]"
+            >
+              <FileText className="h-3 w-3 text-muted" />
+              <span>{t("Informe Forense")}</span>
+            </button>
           </div>
         }
       />
-
-      {(() => {
-        const tones = [cpuTone, ramTone, diskTone];
-        const overall: Tone = tones.includes("critical")
-          ? "critical"
-          : tones.includes("warning")
-            ? "warning"
-            : "healthy";
-        const bannerText =
-          overall === "critical"
-            ? t("Alerta crítica · Revisa temperatura, CPU, RAM o disco")
-            : overall === "warning"
-              ? t("Atención · Algunos recursos están bajo carga elevada")
-              : t("Tu equipo está sano · Todos los sensores en rango normal");
-        const borderCls =
-          overall === "critical"
-            ? "border-critical/40 bg-critical/10 text-critical"
-            : overall === "warning"
-              ? "border-warning/40 bg-warning/10 text-warning"
-              : "border-healthy/30 bg-healthy/10 text-healthy";
-        return (
-          <div
-            className={`mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-[12px] font-medium ${borderCls}`}
-          >
-            <span className={`h-2 w-2 rounded-full ${toneDotClass[overall]}`} />
-            <span>{bannerText}</span>
-          </div>
-        );
-      })()}
 
       <DvrBar jumpTs={jumpTs} onClearJump={onClearJump} onSelectionChange={handleDvrChange} />
 
