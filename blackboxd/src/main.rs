@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 
 const DEFAULT_PORT: u16 = 47821;
 const RETENTION_SECONDS: i64 = 24 * 3600;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -391,7 +393,7 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                     return Some(json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "error": { "code": -32601, "message": format!("Unknown tool: {other}") }
+                        "error": { "code": -32602, "message": format!("Unknown tool: {other}") }
                     }));
                 }
             };
@@ -419,54 +421,98 @@ fn write_http(mut stream: TcpStream, status: &str, body: &str) {
     let _ = stream.write_all(resp.as_bytes());
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+}
+
+/// Reads one complete HTTP/1.x request, honoring `Content-Length` across
+/// arbitrary TCP segmentation. Chunked bodies are rejected explicitly.
+fn read_http_request<R: Read>(reader: &mut R) -> Result<String, (&'static str, &'static str)> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let header_end = loop {
-        let n = stream.read(&mut chunk).ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(pos) = find_header_end(&buf) {
             break pos;
         }
-        if buf.len() > 32 * 1024 {
-            return None;
+        if buf.len() > MAX_HEADER_BYTES {
+            return Err(("431 Request Header Fields Too Large", "headers too large"));
         }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let content_len = head
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                v.trim().parse::<usize>().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0)
-        .min(256 * 1024);
-
-    let body_start = header_end + 4;
-    while buf.len() < body_start + content_len {
-        let n = stream.read(&mut chunk).ok()?;
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|_| ("400 Bad Request", "failed to read request"))?;
         if n == 0 {
-            break;
+            return Err(("400 Bad Request", "incomplete request"));
         }
         buf.extend_from_slice(&chunk[..n]);
+    };
+    if header_end > MAX_HEADER_BYTES {
+        return Err(("431 Request Header Fields Too Large", "headers too large"));
     }
-    let body_end = (body_start + content_len).min(buf.len());
-    let body = String::from_utf8_lossy(&buf[body_start..body_end]).into_owned();
-    Some((head, body))
+
+    let head = String::from_utf8_lossy(&buf[..header_end]);
+    let mut content_length = 0usize;
+    for line in head.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") && !value.eq_ignore_ascii_case("identity") {
+            return Err(("501 Not Implemented", "transfer-encoding is not supported"));
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            content_length = value
+                .parse::<usize>()
+                .map_err(|_| ("400 Bad Request", "invalid Content-Length"))?;
+        }
+    }
+
+    let total = header_end
+        .checked_add(content_length)
+        .ok_or(("413 Payload Too Large", "request too large"))?;
+    if total > MAX_REQUEST_BYTES {
+        return Err(("413 Payload Too Large", "request too large"));
+    }
+    while buf.len() < total {
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|_| ("400 Bad Request", "failed to read request"))?;
+        if n == 0 {
+            return Err(("400 Bad Request", "incomplete body"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > MAX_REQUEST_BYTES {
+            return Err(("413 Payload Too Large", "request too large"));
+        }
+    }
+    buf.truncate(total);
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn respond_mcp(state: &SharedState, body: &str) -> (&'static str, String) {
+    let Ok(req) = serde_json::from_str::<Value>(body.trim()) else {
+        return ("400 Bad Request", r#"{"error":"invalid JSON"}"#.to_string());
+    };
+    if !req.is_object() {
+        // MCP 2025-06-18 has no JSON-RPC batching; reject arrays instead of faking a 202.
+        return ("400 Bad Request", r#"{"error":"invalid JSON-RPC request"}"#.to_string());
+    }
+    match handle_mcp_rpc(state, &req) {
+        Some(resp) => ("200 OK", resp.to_string()),
+        None => ("202 Accepted", String::new()),
+    }
 }
 
 fn handle_client(mut stream: TcpStream, state: &SharedState) {
-    let Some((head, body)) = read_http_request(&mut stream) else {
-        return;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let text = match read_http_request(&mut stream) {
+        Ok(text) => text,
+        Err((status, message)) => {
+            write_http(stream, status, &json!({ "error": message }).to_string());
+            return;
+        }
     };
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let mut line = head.lines().next().unwrap_or("").split_whitespace();
     let method = line.next().unwrap_or("");
     let path = line.next().unwrap_or("");
@@ -488,14 +534,8 @@ fn handle_client(mut stream: TcpStream, state: &SharedState) {
             );
         }
         ("POST", "/mcp") => {
-            let Ok(req) = serde_json::from_str::<Value>(body.trim()) else {
-                write_http(stream, "400 Bad Request", r#"{"error":"invalid JSON"}"#);
-                return;
-            };
-            match handle_mcp_rpc(state, &req) {
-                Some(resp) => write_http(stream, "200 OK", &resp.to_string()),
-                None => write_http(stream, "202 Accepted", ""),
-            }
+            let (status, resp) = respond_mcp(state, body);
+            write_http(stream, status, &resp);
         }
         ("GET", "/mcp") => write_http(stream, "405 Method Not Allowed", r#"{"error":"use POST"}"#),
         _ => write_http(stream, "404 Not Found", r#"{"error":"not found"}"#),
@@ -508,6 +548,17 @@ fn default_db_path() -> PathBuf {
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join(".local/share/blackbox/blackboxd.db")
+}
+
+/// Builds a curl `-K -` config line that carries the hub token on stdin so the
+/// secret never appears in `/proc/<pid>/cmdline`. Newlines are rejected to
+/// prevent curl config-directive injection.
+fn curl_header_config(token: &str) -> Option<String> {
+    if token.contains('\r') || token.contains('\n') {
+        return None;
+    }
+    let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
+    Some(format!("header = \"X-BlackBox-Token: {escaped}\"\n"))
 }
 
 fn push_to_hub(url: &str, token: &str, hostname: &str, sample: &Sample, anomaly: Option<Value>) {
@@ -526,8 +577,11 @@ fn push_to_hub(url: &str, token: &str, hostname: &str, sample: &Sample, anomaly:
     if let (Some(obj), Some(anom)) = (payload.as_object_mut(), anomaly) {
         obj.insert("anomaly".into(), anom);
     }
+    let Some(header_config) = curl_header_config(token) else {
+        return;
+    };
     let body = payload.to_string();
-    let _ = std::process::Command::new("curl")
+    let Ok(mut child) = std::process::Command::new("curl")
         .args([
             "-fsS",
             "--max-time",
@@ -537,14 +591,22 @@ fn push_to_hub(url: &str, token: &str, hostname: &str, sample: &Sample, anomaly:
             url,
             "-H",
             "Content-Type: application/json",
-            "-H",
-            &format!("X-BlackBox-Token: {token}"),
+            "-K",
+            "-",
             "-d",
             &body,
         ])
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(header_config.as_bytes());
+    }
+    let _ = child.wait();
 }
 
 fn main() {
@@ -632,14 +694,56 @@ fn main() {
 mod tests {
     use super::*;
 
+    const TEST_SCHEMA: &str = "CREATE TABLE samples (id INTEGER PRIMARY KEY, ts INTEGER, cpu_pct REAL, ram_pct REAL, ram_used_mb REAL, ram_total_mb REAL, load1 REAL, disk_read_mb_s REAL, disk_write_mb_s REAL);
+         CREATE TABLE anomalies (id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, severity TEXT, value REAL, threshold REAL, message TEXT);";
+
+    fn test_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TEST_SCHEMA).unwrap();
+        conn
+    }
+
+    fn sample_at(ts: i64) -> Sample {
+        Sample {
+            ts,
+            cpu_pct: 5.0,
+            ram_pct: 20.0,
+            ram_used_mb: 512.0,
+            ram_total_mb: 2048.0,
+            load1: 0.25,
+            disk_read_mb_s: 0.0,
+            disk_write_mb_s: 0.0,
+        }
+    }
+
+    fn test_state() -> SharedState {
+        SharedState {
+            db: Mutex::new(test_conn()),
+            hostname: "vps-test".into(),
+            latest: Mutex::new(None),
+        }
+    }
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        chunk: usize,
+    }
+
+    impl Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.chunk.min(self.data.len()).min(buf.len());
+            if n == 0 {
+                return Ok(0);
+            }
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
     #[test]
     fn mcp_rpc_exposes_three_tools_and_reads_persisted_samples() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE samples (id INTEGER PRIMARY KEY, ts INTEGER, cpu_pct REAL, ram_pct REAL, ram_used_mb REAL, ram_total_mb REAL, load1 REAL, disk_read_mb_s REAL, disk_write_mb_s REAL);
-             CREATE TABLE anomalies (id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, severity TEXT, value REAL, threshold REAL, message TEXT);",
-        )
-        .unwrap();
+        let conn = test_conn();
         let sample = Sample {
             ts: 1000,
             cpu_pct: 92.5,
@@ -673,5 +777,109 @@ mod tests {
         )
         .unwrap();
         assert!(anomalies["result"]["content"][0]["text"].as_str().unwrap().contains("cpu_spike"));
+    }
+
+    #[test]
+    fn retention_prunes_samples_older_than_24h_and_anomalies_older_than_7d() {
+        let conn = test_conn();
+        let now = 1_800_000_000_000i64;
+        let hour = 3600 * 1000i64;
+        let day = 24 * hour;
+        let old_sample = now - 25 * hour;
+        let fresh_sample = now - 23 * hour;
+        let old_anomaly = now - 8 * day;
+        let fresh_anomaly = now - 6 * day;
+        for ts in [old_sample, fresh_sample] {
+            conn.execute(
+                "INSERT INTO samples (ts, cpu_pct, ram_pct, ram_used_mb, ram_total_mb, load1, disk_read_mb_s, disk_write_mb_s)
+                 VALUES (?1, 1, 1, 1, 1, 1, 0, 0)",
+                params![ts],
+            )
+            .unwrap();
+        }
+        for ts in [old_anomaly, fresh_anomaly] {
+            conn.execute(
+                "INSERT INTO anomalies (ts, kind, severity, value, threshold, message)
+                 VALUES (?1, 'ram_pressure', 'warning', 91, 90, 'seeded')",
+                params![ts],
+            )
+            .unwrap();
+        }
+
+        evaluate_and_persist(&conn, &sample_at(now), 299).unwrap();
+        let count = |table: &str, ts: i64| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE ts = ?1"), params![ts], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(count("samples", old_sample), 1, "retention must not run off-schedule");
+        assert_eq!(count("anomalies", old_anomaly), 1, "retention must not run off-schedule");
+
+        evaluate_and_persist(&conn, &sample_at(now), 300).unwrap();
+        assert_eq!(count("samples", old_sample), 0);
+        assert_eq!(count("samples", fresh_sample), 1);
+        assert_eq!(count("anomalies", old_anomaly), 0);
+        assert_eq!(count("anomalies", fresh_anomaly), 1);
+    }
+
+    #[test]
+    fn http_reader_reassembles_split_requests_and_large_bodies() {
+        let body = format!("{{\"pad\":\"{}\"}}", "x".repeat(40_000));
+        let raw = format!(
+            "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let mut reader = ChunkedReader { data: raw.as_bytes(), chunk: 7 };
+        assert_eq!(read_http_request(&mut reader).unwrap(), raw);
+    }
+
+    #[test]
+    fn http_reader_rejects_truncated_oversized_and_chunked_requests() {
+        let truncated = b"POST /mcp HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc";
+        assert_eq!(read_http_request(&mut &truncated[..]).unwrap_err().0, "400 Bad Request");
+
+        let too_big = b"POST /mcp HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n";
+        assert_eq!(read_http_request(&mut &too_big[..]).unwrap_err().0, "413 Payload Too Large");
+
+        let chunked = b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert_eq!(read_http_request(&mut &chunked[..]).unwrap_err().0, "501 Not Implemented");
+    }
+
+    #[test]
+    fn mcp_http_rejects_non_object_json_and_accepts_notifications() {
+        let state = test_state();
+        assert_eq!(respond_mcp(&state, "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]").0, "400 Bad Request");
+        assert_eq!(respond_mcp(&state, "{nope").0, "400 Bad Request");
+        assert_eq!(
+            respond_mcp(&state, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).0,
+            "202 Accepted"
+        );
+        let (status, body) = respond_mcp(&state, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert_eq!(status, "200 OK");
+        assert!(body.contains("\"result\":{}"));
+    }
+
+    #[test]
+    fn unknown_tool_reports_invalid_params() {
+        let state = test_state();
+        let resp = handle_mcp_rpc(
+            &state,
+            &json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"nope"}}),
+        )
+        .unwrap();
+        assert_eq!(resp["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn curl_header_config_escapes_and_rejects_injection() {
+        assert_eq!(
+            curl_header_config("abc123").unwrap(),
+            "header = \"X-BlackBox-Token: abc123\"\n"
+        );
+        assert_eq!(
+            curl_header_config("a\"b\\c").unwrap(),
+            "header = \"X-BlackBox-Token: a\\\"b\\\\c\"\n"
+        );
+        assert!(curl_header_config("bad\ntoken").is_none());
+        assert!(curl_header_config("bad\rtoken").is_none());
     }
 }
