@@ -1,0 +1,105 @@
+//! Optional fire-and-forget BlackBox Hub upload worker.
+
+use std::io::Write;
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::domain::{Sample, HUB_QUEUE_CAPACITY};
+use crate::RateLimitedLog;
+
+pub struct HubJob {
+    pub sample: Sample,
+    pub anomaly: Option<Value>,
+}
+
+static HUB_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
+
+/// Builds a curl `-K -` config line that carries the hub token on stdin so the
+/// secret never appears in `/proc/<pid>/cmdline`. Newlines are rejected to
+/// prevent curl config-directive injection.
+pub fn curl_header_config(token: &str) -> Option<String> {
+    if token.contains('\r') || token.contains('\n') {
+        return None;
+    }
+    let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
+    Some(format!("header = \"X-BlackBox-Token: {escaped}\"\n"))
+}
+
+pub fn push_to_hub(
+    url: &str,
+    token: &str,
+    hostname: &str,
+    sample: &Sample,
+    anomaly: Option<Value>,
+) {
+    let mut payload = json!({
+        "machineId": hostname,
+        "hostname": hostname,
+        "os": std::env::consts::OS,
+        "cpuPct": sample.cpu_pct,
+        "ramPct": sample.ram_pct,
+        "ramUsedMb": sample.ram_used_mb,
+        "ramTotalMb": sample.ram_total_mb,
+        "load1": sample.load1,
+        "diskReadMbS": sample.disk_read_mb_s,
+        "diskWriteMbS": sample.disk_write_mb_s,
+    });
+    if let (Some(obj), Some(anom)) = (payload.as_object_mut(), anomaly) {
+        obj.insert("anomaly".into(), anom);
+    }
+    let Some(header_config) = curl_header_config(token) else {
+        return;
+    };
+    let body = payload.to_string();
+    let Ok(mut child) = std::process::Command::new("curl")
+        .args([
+            "-fsS",
+            "--max-time",
+            "5",
+            "-X",
+            "POST",
+            url,
+            "-H",
+            "Content-Type: application/json",
+            "-K",
+            "-",
+            "-d",
+            &body,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(header_config.as_bytes());
+    }
+    let _ = child.wait();
+}
+
+pub fn enqueue_hub_job(tx: &SyncSender<HubJob>, job: HubJob) {
+    match tx.try_send(job) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => {
+            HUB_FULL_LOG.warn("blackboxd: hub push queue full; dropping alert");
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            HUB_FULL_LOG.warn("blackboxd: hub push worker disconnected");
+        }
+    }
+}
+
+pub fn start_hub_worker(url: String, token: String, hostname: String) -> SyncSender<HubJob> {
+    let (tx, rx) = sync_channel::<HubJob>(HUB_QUEUE_CAPACITY);
+    thread::spawn(move || {
+        for job in rx {
+            push_to_hub(&url, &token, &hostname, &job.sample, job.anomaly);
+        }
+    });
+    tx
+}
