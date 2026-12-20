@@ -6,7 +6,8 @@
 //!   - `GET  /health` -> liveness JSON
 //!   - `GET  /status` -> latest sample + rolling summary
 //!   - `POST /mcp`    -> JSON-RPC 2.0 MCP endpoint (`get_current_health`,
-//!                       `get_recent_samples`, `get_anomalies`)
+//!                       `get_recent_samples`, `get_anomalies`,
+//!                       `get_latest_postmortem`)
 //!
 //! Designed for tiny VPS instances (~5 MB RSS, zero Tokio/GUI overhead).
 
@@ -305,7 +306,7 @@ fn scan_and_record_miners(
     conn: &Connection,
     alerts: &mut MiningAlertState,
     now_ms: i64,
-) -> Vec<Value> {
+) -> Vec<(Value, String)> {
     let mut hub_anomalies = Vec::new();
     alerts.prune(now_ms);
     for proc in scan_mining_processes() {
@@ -323,13 +324,16 @@ fn scan_and_record_miners(
         ) {
             DB_ERROR_LOG.warn(&format!("blackboxd: failed to persist crypto_mining anomaly: {err}"));
         }
-        hub_anomalies.push(json!({
-            "ts": now_ms,
-            "kind": "crypto_mining",
-            "severity": "critical",
-            "value": 1.0,
-            "message": message,
-        }));
+        hub_anomalies.push((
+            json!({
+                "ts": now_ms,
+                "kind": "crypto_mining",
+                "severity": "critical",
+                "value": 1.0,
+                "message": message,
+            }),
+            proc.name,
+        ));
     }
     hub_anomalies
 }
@@ -391,13 +395,6 @@ struct Sample {
 struct LinuxSensors {
     cpu_temp_c: Option<f64>,
     nvme_temp_c: Option<f64>,
-    fan_rpm: Option<u32>,
-    battery_pct: Option<f64>,
-    battery_status: Option<String>,
-    battery_voltage_v: Option<f64>,
-    battery_power_w: Option<f64>,
-    battery_health_pct: Option<f64>,
-    ac_online: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -639,6 +636,8 @@ impl Default for EpisodeTrackers {
 
 struct HubJob {
     sample: Sample,
+    cpu_temp_c: Option<f64>,
+    top_process: Option<String>,
     anomaly: Option<Value>,
 }
 
@@ -874,12 +873,11 @@ fn max_temp_c_from_dir(dir: &Path) -> Option<f64> {
     max
 }
 
-fn collect_sysfs_sensors(hwmon_root: &Path, power_root: &Path) -> LinuxSensors {
+fn collect_sysfs_sensors(hwmon_root: &Path) -> LinuxSensors {
     let mut sensors = LinuxSensors::default();
     let mut preferred_cpu: Option<f64> = None;
     let mut fallback_cpu: Option<f64> = None;
     let mut nvme_temp: Option<f64> = None;
-    let mut fan_rpm: Option<u32> = None;
 
     for dir in sorted_subdirs(hwmon_root) {
         let hwmon_name = read_trimmed(&dir.join("name")).unwrap_or_default();
@@ -903,77 +901,10 @@ fn collect_sysfs_sensors(hwmon_root: &Path, power_root: &Path) -> LinuxSensors {
                 }
             }
         }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let file_name = entry.file_name();
-                let name = file_name.to_string_lossy();
-                if !(name.starts_with("fan") && name.ends_with("_input")) {
-                    continue;
-                }
-                if let Some(value) = read_trimmed(&entry.path())
-                    .and_then(|text| text.parse::<u32>().ok())
-                {
-                    fan_rpm = Some(fan_rpm.map_or(value, |current| current.max(value)));
-                }
-            }
-        }
     }
 
     sensors.cpu_temp_c = preferred_cpu.or(fallback_cpu);
     sensors.nvme_temp_c = nvme_temp;
-    sensors.fan_rpm = fan_rpm;
-
-    let power_dirs = sorted_subdirs(power_root);
-    let mut battery_dir: Option<PathBuf> = None;
-    let mut ac_dirs: Vec<PathBuf> = Vec::new();
-    for dir in power_dirs {
-        let name = dir
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if battery_dir.is_none() && name.starts_with("BAT") {
-            battery_dir = Some(dir);
-        } else if name.starts_with("AC") {
-            ac_dirs.push(dir);
-        }
-    }
-
-    if let Some(dir) = battery_dir {
-        sensors.battery_pct = read_sensor_f64(&dir.join("capacity"));
-        sensors.battery_status = read_trimmed(&dir.join("status"));
-        let voltage_now = read_sensor_f64(&dir.join("voltage_now"));
-        sensors.battery_voltage_v = voltage_now.map(|value| value / 1_000_000.0);
-        let power_now = read_sensor_f64(&dir.join("power_now"));
-        sensors.battery_power_w = power_now.map(|value| value / 1_000_000.0).or_else(|| {
-            let current_now = read_sensor_f64(&dir.join("current_now"))?;
-            let voltage_now = voltage_now?;
-            Some((current_now * voltage_now) / 1e12)
-        });
-        let energy_health = match (
-            read_sensor_f64(&dir.join("energy_full")),
-            read_sensor_f64(&dir.join("energy_full_design")),
-        ) {
-            (Some(full), Some(design)) if design > 0.0 => Some(full / design * 100.0),
-            _ => None,
-        };
-        sensors.battery_health_pct = energy_health.or_else(|| {
-            let charge_full = read_sensor_f64(&dir.join("charge_full"))?;
-            let charge_design = read_sensor_f64(&dir.join("charge_full_design"))?;
-            if charge_design > 0.0 {
-                Some(charge_full / charge_design * 100.0)
-            } else {
-                None
-            }
-        });
-    }
-
-    for dir in ac_dirs {
-        if let Some(online) = read_sensor_f64(&dir.join("online")) {
-            let is_online = online == 1.0;
-            sensors.ac_online = Some(sensors.ac_online.unwrap_or(false) || is_online);
-        }
-    }
-
     sensors
 }
 
@@ -1488,11 +1419,6 @@ fn mcp_tools_list() -> Value {
                 }
             },
             {
-                "name": "get_linux_sensors",
-                "description": "Cached unprivileged Linux sysfs hardware and battery sensor readings.",
-                "inputSchema": { "type": "object", "properties": {} }
-            },
-            {
                 "name": "get_latest_postmortem",
                 "description": "Latest post-mortem incident recorded for an unclean previous daemon shutdown.",
                 "inputSchema": { "type": "object", "properties": {} }
@@ -1635,15 +1561,6 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                         }
                     }
                     json!({ "host": state.hostname, "anomalies": rows })
-                }
-                "get_linux_sensors" => {
-                    let sensors = state
-                        .sensors
-                        .lock()
-                        .ok()
-                        .map(|guard| guard.clone())
-                        .unwrap_or_default();
-                    json!({ "host": state.hostname, "sensors": sensors })
                 }
                 "get_latest_postmortem" => {
                     let incident = state.db.lock().ok().and_then(|conn| {
@@ -1833,10 +1750,17 @@ fn route_request(
                 .ok()
                 .map(|guard| guard.clone())
                 .unwrap_or_default();
+            let top_processes = state
+                .top_processes
+                .lock()
+                .ok()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
             let body = json!({
                 "host": state.hostname,
                 "latest": latest,
                 "sensors": sensors,
+                "topProcesses": top_processes,
             })
             .to_string();
             ("200 OK", body, method == "HEAD")
@@ -1899,13 +1823,8 @@ fn curl_header_config(token: &str) -> Option<String> {
     Some(format!("header = \"X-BlackBox-Token: {escaped}\"\n"))
 }
 
-fn push_to_hub(
-    url: &str,
-    token: &str,
-    hostname: &str,
-    sample: &Sample,
-    anomaly: Option<Value>,
-) {
+fn build_hub_payload(hostname: &str, job: &HubJob) -> Value {
+    let sample = &job.sample;
     let mut payload = json!({
         "machineId": hostname,
         "hostname": hostname,
@@ -1917,10 +1836,17 @@ fn push_to_hub(
         "load1": sample.load1,
         "diskReadMbS": sample.disk_read_mb_s,
         "diskWriteMbS": sample.disk_write_mb_s,
+        "cpuTempC": job.cpu_temp_c,
+        "topProcess": job.top_process,
     });
-    if let (Some(obj), Some(anom)) = (payload.as_object_mut(), anomaly) {
+    if let (Some(obj), Some(anom)) = (payload.as_object_mut(), job.anomaly.clone()) {
         obj.insert("anomaly".into(), anom);
     }
+    payload
+}
+
+fn push_to_hub(url: &str, token: &str, hostname: &str, job: &HubJob) {
+    let payload = build_hub_payload(hostname, job);
     let Some(header_config) = curl_header_config(token) else {
         return;
     };
@@ -2017,10 +1943,9 @@ fn run_check(db_path: &Path) -> Result<String, String> {
     let conn = init_db(db_path).map_err(|err| format!("failed to open SQLite database: {err}"))?;
     let mut prev = PrevCounters::default();
     let sample = collect_sample(&mut prev);
-    let sensors = collect_sysfs_sensors(
-        Path::new("/sys/class/hwmon"),
-        Path::new("/sys/class/power_supply"),
-    );
+    let sensors = collect_sysfs_sensors(Path::new("/sys/class/hwmon"));
+    let mut prev_pid_ticks: HashMap<u32, u64> = HashMap::new();
+    let top_processes = collect_top_processes(Path::new("/proc"), &mut prev_pid_ticks, 0);
     let journal_size_limit: i64 = conn
         .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
         .map_err(|err| format!("failed to read journal_size_limit: {err}"))?;
@@ -2029,6 +1954,7 @@ fn run_check(db_path: &Path) -> Result<String, String> {
         "db": db_path.display().to_string(),
         "sample": sample,
         "sensors": sensors,
+        "topProcesses": top_processes,
         "journal_size_limit": journal_size_limit,
     })
     .to_string())
@@ -2091,10 +2017,7 @@ fn run_daemon() {
         eprintln!("blackboxd: failed to recover previous session: {err}");
     }
     let reader = open_reader(&db_path).expect("failed to open SQLite reader connection");
-    let initial_sensors = collect_sysfs_sensors(
-        Path::new("/sys/class/hwmon"),
-        Path::new("/sys/class/power_supply"),
-    );
+    let initial_sensors = collect_sysfs_sensors(Path::new("/sys/class/hwmon"));
     let state = Arc::new(SharedState {
         db: Mutex::new(reader),
         hostname: read_hostname(),
@@ -2116,7 +2039,7 @@ fn run_daemon() {
             let push_host = state.hostname.clone();
             thread::spawn(move || {
                 for job in rx {
-                    push_to_hub(&url, &token, &push_host, &job.sample, job.anomaly);
+                    push_to_hub(&url, &token, &push_host, &job);
                 }
             });
             Some(tx)
@@ -2141,10 +2064,7 @@ fn run_daemon() {
             let sample = collect_sample(&mut prev);
             let refresh_proc_and_sensors = tick % SENSOR_REFRESH_TICKS == 0;
             if refresh_proc_and_sensors {
-                sensors = collect_sysfs_sensors(
-                    Path::new("/sys/class/hwmon"),
-                    Path::new("/sys/class/power_supply"),
-                );
+                sensors = collect_sysfs_sensors(Path::new("/sys/class/hwmon"));
                 if let Ok(mut cached) = collector_state.sensors.lock() {
                     *cached = sensors.clone();
                 }
@@ -2204,6 +2124,8 @@ fn run_daemon() {
                                 tx,
                                 HubJob {
                                     sample: sample.clone(),
+                                    cpu_temp_c: sensors.cpu_temp_c,
+                                    top_process: top_processes.first().map(|p| p.name.clone()),
                                     anomaly: Some(alert.to_json()),
                                 },
                             );
@@ -2221,14 +2143,18 @@ fn run_daemon() {
                 Vec::new()
             };
             #[cfg(not(target_os = "linux"))]
-            let mining_alerts: Vec<Value> = Vec::new();
+            let mining_alerts: Vec<(Value, String)> = Vec::new();
             if let Some(tx) = hub_tx.as_ref() {
-                for mining_anomaly in mining_alerts {
+                for (mining_anomaly, proc_name) in mining_alerts {
                     alerts_sent = true;
                     enqueue_hub_job(
                         tx,
                         HubJob {
                             sample: sample.clone(),
+                            cpu_temp_c: sensors.cpu_temp_c,
+                            top_process: Some(proc_name).or_else(|| {
+                                top_processes.first().map(|p| p.name.clone())
+                            }),
                             anomaly: Some(mining_anomaly),
                         },
                     );
@@ -2238,6 +2164,8 @@ fn run_daemon() {
                         tx,
                         HubJob {
                             sample: sample.clone(),
+                            cpu_temp_c: sensors.cpu_temp_c,
+                            top_process: top_processes.first().map(|p| p.name.clone()),
                             anomaly: None,
                         },
                     );
@@ -2445,7 +2373,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_rpc_exposes_five_tools_and_reads_persisted_samples() {
+    fn mcp_rpc_exposes_four_tools_and_reads_persisted_samples() {
         let conn = test_conn();
         let sample = Sample {
             ts: 1000,
@@ -2473,7 +2401,7 @@ mod tests {
         let list =
             handle_mcp_rpc(&state, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 4);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -2482,7 +2410,6 @@ mod tests {
             "get_current_health",
             "get_recent_samples",
             "get_anomalies",
-            "get_linux_sensors",
             "get_latest_postmortem",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
@@ -2510,16 +2437,6 @@ mod tests {
         assert_eq!(recent_json["samples"][0]["psiCpuPct"], 1.5);
         assert_eq!(recent_json["samples"][0]["psiMemPct"], 2.5);
         assert_eq!(recent_json["samples"][0]["psiIoPct"], 30.0);
-
-        let sensors = handle_mcp_rpc(
-            &state,
-            &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_linux_sensors"}}),
-        )
-        .unwrap();
-        let sensors_json: Value =
-            serde_json::from_str(sensors["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(sensors_json["host"], "vps-test");
-        assert!(sensors_json["sensors"].is_object());
 
         let postmortem = handle_mcp_rpc(
             &state,
@@ -3223,16 +3140,12 @@ mod tests {
     }
 
     #[test]
-    fn sysfs_sensors_read_coretemp_nvme_dell_smm_battery_and_ac() {
+    fn sysfs_sensors_read_server_cpu_and_nvme_temps_and_degrade_on_vps() {
         let dir = temp_test_dir("sysfs-sensors");
         let hwmon = dir.join("hwmon");
-        let power = dir.join("power_supply");
         let coretemp = hwmon.join("hwmon0");
         let nvme = hwmon.join("hwmon1");
-        let dell_smm = hwmon.join("hwmon2");
-        let bat0 = power.join("BAT0");
-        let ac = power.join("AC");
-        for path in [&coretemp, &nvme, &dell_smm, &bat0, &ac] {
+        for path in [&coretemp, &nvme] {
             std::fs::create_dir_all(path).unwrap();
         }
         std::fs::write(coretemp.join("name"), "coretemp\n").unwrap();
@@ -3240,42 +3153,21 @@ mod tests {
         std::fs::write(coretemp.join("temp2_input"), "60000\n").unwrap();
         std::fs::write(nvme.join("name"), "nvme\n").unwrap();
         std::fs::write(nvme.join("temp1_input"), "42000\n").unwrap();
-        std::fs::write(dell_smm.join("name"), "dell_smm\n").unwrap();
-        std::fs::write(dell_smm.join("fan1_input"), "3200\n").unwrap();
-        std::fs::write(dell_smm.join("fan2_input"), "2800\n").unwrap();
-        std::fs::write(bat0.join("capacity"), "77\n").unwrap();
-        std::fs::write(bat0.join("status"), "Discharging\n").unwrap();
-        std::fs::write(bat0.join("voltage_now"), "12300000\n").unwrap();
-        std::fs::write(bat0.join("power_now"), "5500000\n").unwrap();
-        std::fs::write(bat0.join("energy_full"), "40000000\n").unwrap();
-        std::fs::write(bat0.join("energy_full_design"), "50000000\n").unwrap();
-        std::fs::write(ac.join("online"), "1\n").unwrap();
 
-        let sensors = collect_sysfs_sensors(&hwmon, &power);
+        let sensors = collect_sysfs_sensors(&hwmon);
         assert_eq!(sensors.cpu_temp_c, Some(60.0));
         assert_eq!(sensors.nvme_temp_c, Some(42.0));
-        assert_eq!(sensors.fan_rpm, Some(3200));
-        assert_eq!(sensors.battery_pct, Some(77.0));
-        assert_eq!(sensors.battery_status.as_deref(), Some("Discharging"));
-        assert_eq!(sensors.battery_voltage_v, Some(12.3));
-        assert_eq!(sensors.battery_power_w, Some(5.5));
-        assert_eq!(sensors.battery_health_pct, Some(80.0));
-        assert_eq!(sensors.ac_online, Some(true));
-
-        std::fs::remove_file(bat0.join("energy_full")).unwrap();
-        std::fs::remove_file(bat0.join("energy_full_design")).unwrap();
-        std::fs::remove_file(bat0.join("power_now")).unwrap();
-        std::fs::write(bat0.join("charge_full"), "3000000\n").unwrap();
-        std::fs::write(bat0.join("charge_full_design"), "4000000\n").unwrap();
-        std::fs::write(bat0.join("current_now"), "500000\n").unwrap();
-        std::fs::write(bat0.join("voltage_now"), "12000000\n").unwrap();
-        std::fs::write(ac.join("online"), "0\n").unwrap();
-        let fallback = collect_sysfs_sensors(&hwmon, &power);
-        assert_eq!(fallback.battery_health_pct, Some(75.0));
-        assert_eq!(fallback.battery_power_w, Some(6.0));
-        assert_eq!(fallback.battery_voltage_v, Some(12.0));
-        assert_eq!(fallback.ac_online, Some(false));
         let _ = std::fs::remove_dir_all(&dir);
+
+        let missing = temp_test_dir("sysfs-vps-missing").join("hwmon");
+        let degraded = collect_sysfs_sensors(&missing);
+        assert_eq!(
+            degraded,
+            LinuxSensors {
+                cpu_temp_c: None,
+                nvme_temp_c: None,
+            }
+        );
 
         let acpitz_dir = temp_test_dir("sysfs-acpitz");
         let acpitz_hwmon = acpitz_dir.join("hwmon");
@@ -3283,9 +3175,63 @@ mod tests {
         std::fs::create_dir_all(&acpitz).unwrap();
         std::fs::write(acpitz.join("name"), "acpitz\n").unwrap();
         std::fs::write(acpitz.join("temp1_input"), "55000\n").unwrap();
-        let acpitz_sensors = collect_sysfs_sensors(&acpitz_hwmon, &acpitz_dir.join("power"));
+        let acpitz_sensors = collect_sysfs_sensors(&acpitz_hwmon);
         assert_eq!(acpitz_sensors.cpu_temp_c, Some(55.0));
         let _ = std::fs::remove_dir_all(&acpitz_dir);
+    }
+
+    #[test]
+    fn hub_payload_includes_cpu_temp_and_top_process_matching_fleet_hub_schema() {
+        let job = HubJob {
+            sample: Sample {
+                ts: 1000,
+                cpu_pct: 92.5,
+                ram_pct: 64.0,
+                ram_used_mb: 1024.0,
+                ram_total_mb: 1600.0,
+                load1: 1.42,
+                disk_read_mb_s: 0.5,
+                disk_write_mb_s: 1.2,
+                psi_cpu_pct: Some(1.5),
+                psi_mem_pct: Some(2.5),
+                psi_io_pct: Some(30.0),
+            },
+            cpu_temp_c: Some(61.5),
+            top_process: Some("xmrig".into()),
+            anomaly: Some(json!({
+                "ts": 1000,
+                "kind": "cpu_spike",
+                "severity": "critical",
+                "value": 92.5,
+                "message": "CPU spike: 92.5% (load1 1.42)",
+            })),
+        };
+        let payload = build_hub_payload("vps-test", &job);
+        assert_eq!(payload["machineId"], "vps-test");
+        assert_eq!(payload["hostname"], "vps-test");
+        assert_eq!(payload["os"], std::env::consts::OS);
+        assert_eq!(payload["cpuPct"], 92.5);
+        assert_eq!(payload["ramPct"], 64.0);
+        assert_eq!(payload["ramUsedMb"], 1024.0);
+        assert_eq!(payload["ramTotalMb"], 1600.0);
+        assert_eq!(payload["load1"], 1.42);
+        assert_eq!(payload["diskReadMbS"], 0.5);
+        assert_eq!(payload["diskWriteMbS"], 1.2);
+        assert_eq!(payload["cpuTempC"], 61.5);
+        assert_eq!(payload["topProcess"], "xmrig");
+        assert_eq!(payload["anomaly"]["kind"], "cpu_spike");
+        assert_eq!(payload["anomaly"]["severity"], "critical");
+
+        let heartbeat = HubJob {
+            sample: sample_at(2000),
+            cpu_temp_c: None,
+            top_process: None,
+            anomaly: None,
+        };
+        let heartbeat_payload = build_hub_payload("vps-test", &heartbeat);
+        assert!(heartbeat_payload.get("anomaly").is_none());
+        assert!(heartbeat_payload["cpuTempC"].is_null());
+        assert!(heartbeat_payload["topProcess"].is_null());
     }
 
     #[test]
