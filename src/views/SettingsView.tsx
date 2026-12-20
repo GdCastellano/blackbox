@@ -672,6 +672,36 @@ export function SettingsView({
                 </div>
               </div>
             </SettingsSection>
+
+            <SettingsSection
+              title={t("Detección de minería")}
+              description={t(
+                "Busca procesos con señales de minero (binario conocido o línea de comandos con Stratum/pool) y consumo sostenido de CPU; alerta a Hermes para investigar.",
+              )}
+            >
+              <div className="grid grid-cols-1 gap-x-6 gap-y-5 lg:grid-cols-2">
+                <NumberField
+                  label={t("CPU mínima")}
+                  unit="%"
+                  value={draft.cryptoMiningCpuPct}
+                  step={1}
+                  min={0.1}
+                  max={100}
+                  onChange={(value) => update({ cryptoMiningCpuPct: value })}
+                  hint={t("Consumo mínimo del proceso para considerarlo activo.")}
+                />
+                <NumberField
+                  label={t("Duración mínima")}
+                  unit="s"
+                  value={draft.cryptoMiningSeconds}
+                  step={1}
+                  min={1}
+                  max={600}
+                  onChange={(value) => update({ cryptoMiningSeconds: Math.round(value) })}
+                  hint={t("Segundos consecutivos por encima del mínimo antes de registrar el episodio.")}
+                />
+              </div>
+            </SettingsSection>
           </>
         ) : null}
 

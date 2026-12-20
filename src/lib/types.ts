@@ -88,7 +88,8 @@ export type AnomalyKind =
   | "ram_pressure"
   | "thermal"
   | "fan_load"
-  | "cpu_throttle";
+  | "cpu_throttle"
+  | "crypto_mining";
 export type AnomalySeverity = "warning" | "critical";
 
 export interface Anomaly {
@@ -225,6 +226,8 @@ export interface Settings {
   cpuThrottleLoadPct: number;
   cpuThrottleMaxMhz: number;
   cpuThrottleSeconds: number;
+  cryptoMiningCpuPct: number;
+  cryptoMiningSeconds: number;
   retentionTelemetryHours: number;
   retentionAnomaliesDays: number;
   retentionIncidentsDays: number;

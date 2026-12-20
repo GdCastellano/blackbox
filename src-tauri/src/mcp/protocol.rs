@@ -76,7 +76,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": TOOL_TODAY,
-            "description": "Resumen de las micro-anomalías registradas hoy (hora local): total, conteo por tipo (latencia SSD, CPU sostenida, presión de RAM, térmica, ventilador/carga sostenida y CPU limitada/throttling), el pico más grave con su hora y procesos involucrados, más la lista de anomalías recientes. Solo lectura.",
+            "description": "Resumen de las micro-anomalías registradas hoy (hora local): total, conteo por tipo (latencia SSD, CPU sostenida, presión de RAM, térmica, ventilador/carga sostenida, CPU limitada/throttling y posible minería `crypto_mining`), el pico más grave con su hora y procesos involucrados, más la lista de anomalías recientes. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

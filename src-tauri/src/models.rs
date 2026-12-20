@@ -419,6 +419,8 @@ pub struct Settings {
     pub cpu_throttle_load_pct: f64,
     pub cpu_throttle_max_mhz: f64,
     pub cpu_throttle_seconds: u64,
+    pub crypto_mining_cpu_pct: f64,
+    pub crypto_mining_seconds: u64,
     pub ram_pressure_pct: f64,
     pub ram_critical_pct: f64,
     pub thermal_limit_c: f64,
@@ -454,6 +456,8 @@ impl Default for Settings {
             cpu_throttle_load_pct: 50.0,
             cpu_throttle_max_mhz: 1600.0,
             cpu_throttle_seconds: 5,
+            crypto_mining_cpu_pct: 1.0,
+            crypto_mining_seconds: 3,
             ram_pressure_pct: 90.0,
             ram_critical_pct: 97.0,
             thermal_limit_c: 90.0,
@@ -562,6 +566,16 @@ impl Settings {
                 "anomaly.cpu_throttle.seconds" => {
                     if let Some(v) = parse_u64(raw) {
                         settings.cpu_throttle_seconds = v;
+                    }
+                }
+                "anomaly.crypto_mining.cpu_pct" => {
+                    if let Some(v) = parse_f64(raw) {
+                        settings.crypto_mining_cpu_pct = v;
+                    }
+                }
+                "anomaly.crypto_mining.seconds" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.crypto_mining_seconds = v;
                     }
                 }
                 "anomaly.ram.pressure_pct" => {
@@ -695,6 +709,14 @@ impl Settings {
                 "anomaly.cpu_throttle.seconds",
                 self.cpu_throttle_seconds.to_string(),
             ),
+            (
+                "anomaly.crypto_mining.cpu_pct",
+                self.crypto_mining_cpu_pct.to_string(),
+            ),
+            (
+                "anomaly.crypto_mining.seconds",
+                self.crypto_mining_seconds.to_string(),
+            ),
             ("anomaly.ram.pressure_pct", self.ram_pressure_pct.to_string()),
             ("anomaly.ram.critical_pct", self.ram_critical_pct.to_string()),
             ("anomaly.thermal.limit_c", self.thermal_limit_c.to_string()),
@@ -786,6 +808,12 @@ impl Settings {
         if !(1..=600).contains(&self.cpu_throttle_seconds) {
             return Err("La duración de CPU limitada debe estar entre 1 y 600 segundos.".into());
         }
+        if !(self.crypto_mining_cpu_pct > 0.0 && self.crypto_mining_cpu_pct <= 100.0) {
+            return Err("El umbral de CPU mínima de minería debe estar entre 0 y 100 %.".into());
+        }
+        if !(1..=600).contains(&self.crypto_mining_seconds) {
+            return Err("La duración mínima de minería debe estar entre 1 y 600 segundos.".into());
+        }
         if !(self.ram_pressure_pct > 0.0 && self.ram_pressure_pct <= 100.0) {
             return Err("El umbral de presión de RAM debe estar entre 0 y 100 %.".into());
         }
@@ -861,6 +889,8 @@ mod tests {
         s.cpu_sustained_seconds = 15;
         s.mcp_enabled = false;
         s.ram_pressure_pct = 85.5;
+        s.crypto_mining_cpu_pct = 2.5;
+        s.crypto_mining_seconds = 7;
         let pairs: Vec<(String, String)> = s
             .to_pairs()
             .into_iter()
@@ -889,6 +919,18 @@ mod tests {
         s.ssd_latency_critical_ms = 500.0;
         s.ram_pressure_pct = 101.0;
         assert!(s.validate().is_err());
+        s.ram_pressure_pct = 90.0;
+        s.crypto_mining_cpu_pct = 0.0;
+        assert!(s.validate().is_err(), "mining CPU threshold must be > 0");
+        s.crypto_mining_cpu_pct = 101.0;
+        assert!(s.validate().is_err(), "mining CPU threshold must be <= 100");
+        s.crypto_mining_cpu_pct = 1.0;
+        s.crypto_mining_seconds = 0;
+        assert!(s.validate().is_err(), "mining duration must be >= 1 s");
+        s.crypto_mining_seconds = 601;
+        assert!(s.validate().is_err(), "mining duration must be <= 600 s");
+        s.crypto_mining_seconds = 3;
+        assert!(s.validate().is_ok());
     }
 
     #[test]

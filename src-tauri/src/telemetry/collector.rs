@@ -30,6 +30,7 @@ use crate::models::*;
 use crate::state::SettingsStore;
 use crate::storage::{repository, retention, Db};
 
+use super::mining::MiningHit;
 use super::pdh::DiskSampler;
 use super::processes::SysinfoSampler;
 use super::sensors::SensorHandle;
@@ -56,6 +57,7 @@ struct TickSample {
     sample: Sample,
     top_processes: Vec<ProcessUsage>,
     extras: Vec<ExtraSensor>,
+    mining_hits: Vec<MiningHit>,
 }
 
 /// Gathers one second of telemetry. Lives on the sampler thread because PDH
@@ -79,7 +81,10 @@ impl Sampler {
         })
     }
 
-    pub fn sample(&mut self, ts: i64) -> (Sample, Vec<ProcessUsage>, Vec<ExtraSensor>) {
+    pub fn sample(
+        &mut self,
+        ts: i64,
+    ) -> (Sample, Vec<ProcessUsage>, Vec<ExtraSensor>, Vec<MiningHit>) {
         let sys = self.sysinfo.sample();
         let disk = self.disk.sample();
         let sensors = self.sensors.latest();
@@ -106,7 +111,12 @@ impl Sampler {
             ssd_temp_c: sensors.ssd_temp_c.map(round1),
             fan_rpm: sensors.fan_rpm.map(round1),
         };
-        (sample, sys.top_processes, sensors.extras)
+        (
+            sample,
+            sys.top_processes,
+            sensors.extras,
+            sys.mining_hits,
+        )
     }
 }
 
@@ -144,6 +154,7 @@ fn persist_tick(
     let after_persist = Instant::now();
 
     evaluator.observe_sensor_extras(&tick.extras);
+    evaluator.observe_mining_hits(&tick.mining_hits);
     let anomaly_changes = evaluator.evaluate(&conn, &tick.sample, &tick.top_processes, settings)?;
     let eval_ms = after_persist.elapsed().as_millis();
 
@@ -313,11 +324,12 @@ pub fn spawn_collector(
                 let ts = now_ms().max(last_ts + 1);
                 last_ts = ts;
 
-                let (sample, top_processes, extras) = sampler.sample(ts);
+                let (sample, top_processes, extras, mining_hits) = sampler.sample(ts);
                 match sender.try_send(TickSample {
                     sample,
                     top_processes,
                     extras,
+                    mining_hits,
                 }) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => log::warn!(
@@ -396,6 +408,7 @@ mod phase8_regression_tests {
                 },
                 top_processes: Vec::new(),
                 extras: Vec::new(),
+                mining_hits: Vec::new(),
             };
             persist_tick(
                 &db,

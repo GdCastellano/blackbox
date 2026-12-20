@@ -69,6 +69,14 @@ export const settingsEn: Record<string, string> = {
   "Carga mín.": "Min. load",
   "Clock máx.": "Max clock",
   Duración: "Duration",
+  "Detección de minería": "Mining detection",
+  "Busca procesos con señales de minero (binario conocido o línea de comandos con Stratum/pool) y consumo sostenido de CPU; alerta a Hermes para investigar.":
+    "Looks for processes with miner signals (known binary or Stratum/pool command line) and sustained CPU use; alerts Hermes to investigate.",
+  "CPU mínima": "Minimum CPU",
+  "Consumo mínimo del proceso para considerarlo activo.":
+    "Minimum process CPU usage to consider it active.",
+  "Segundos consecutivos por encima del mínimo antes de registrar el episodio.":
+    "Consecutive seconds above the minimum before recording the episode.",
 
   // Integrations tab — MCP server
   "Servidor MCP local": "Local MCP server",

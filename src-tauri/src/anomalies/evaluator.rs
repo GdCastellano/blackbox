@@ -27,6 +27,7 @@ use serde_json::{json, Value as JsonValue};
 use crate::error::AppResult;
 use crate::models::*;
 use crate::storage::repository;
+use crate::telemetry::mining::MiningHit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RuleKind {
@@ -36,6 +37,7 @@ enum RuleKind {
     Thermal,
     FanLoad,
     CpuThrottle,
+    CryptoMining,
 }
 
 impl RuleKind {
@@ -47,6 +49,7 @@ impl RuleKind {
             RuleKind::Thermal => "thermal",
             RuleKind::FanLoad => "fan_load",
             RuleKind::CpuThrottle => "cpu_throttle",
+            RuleKind::CryptoMining => "crypto_mining",
         }
     }
 }
@@ -98,6 +101,14 @@ struct ThrottleRun {
     episode: Option<Anomaly>,
 }
 
+#[derive(Debug, Clone)]
+struct MiningRun {
+    pid: u32,
+    name: String,
+    start_ts: i64,
+    last_ts: i64,
+}
+
 #[derive(Debug, Default)]
 pub struct AnomalyEvaluator {
     active: HashMap<RuleKind, ActiveEpisode>,
@@ -105,6 +116,8 @@ pub struct AnomalyEvaluator {
     fan_window: VecDeque<FanWindowPoint>,
     cpu_clock_mhz: Option<f64>,
     throttle_run: Option<ThrottleRun>,
+    mining_hits: Vec<MiningHit>,
+    mining_run: Option<MiningRun>,
 }
 
 fn score(value: f64, threshold: f64) -> f64 {
@@ -209,6 +222,13 @@ impl AnomalyEvaluator {
             .filter(|value| value.is_finite() && *value > 0.0);
     }
 
+    /// Keeps the mining-signal hits scanned by the sampler for this tick.
+    /// Called by the collector before `evaluate`.
+    pub fn observe_mining_hits(&mut self, hits: &[MiningHit]) {
+        self.mining_hits.clear();
+        self.mining_hits.extend_from_slice(hits);
+    }
+
     /// Evaluates all rules for one persisted sample and returns the episode
     /// changes to surface in the UI feed.
     pub fn evaluate(
@@ -225,6 +245,7 @@ impl AnomalyEvaluator {
         self.eval_thermal(conn, sample, processes, settings, &mut changes)?;
         self.eval_fan_load(conn, sample, processes, settings, &mut changes)?;
         self.eval_throttle(conn, sample, processes, settings, &mut changes)?;
+        self.eval_mining(conn, sample, processes, settings, &mut changes)?;
         Ok(changes)
     }
 
@@ -625,6 +646,94 @@ impl AnomalyEvaluator {
             });
         }
         Ok(())
+    }
+
+    // -- Crypto-mining guard -------------------------------------------------
+
+    /// Requires a miner signal (binary name, Stratum URL, pool host or miner
+    /// flags) kept at or above the configured process CPU threshold for the
+    /// configured duration. Dominant hit wins; candidate changes reset the run.
+    fn eval_mining(
+        &mut self,
+        conn: &Connection,
+        sample: &Sample,
+        processes: &[ProcessUsage],
+        settings: &Settings,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        let candidate = self
+            .mining_hits
+            .iter()
+            .filter(|hit| {
+                hit.cpu_pct.is_finite() && hit.cpu_pct >= settings.crypto_mining_cpu_pct
+            })
+            .max_by(|a, b| {
+                a.cpu_pct
+                    .partial_cmp(&b.cpu_pct)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| b.pid.cmp(&a.pid))
+            })
+            .cloned();
+
+        let draft = match candidate {
+            Some(hit) => {
+                let same = self
+                    .mining_run
+                    .as_ref()
+                    .is_some_and(|run| run.pid == hit.pid && run.name == hit.name);
+                if !same {
+                    self.mining_run = Some(MiningRun {
+                        pid: hit.pid,
+                        name: hit.name.clone(),
+                        start_ts: sample.ts,
+                        last_ts: sample.ts,
+                    });
+                } else if let Some(run) = self.mining_run.as_mut() {
+                    run.last_ts = sample.ts;
+                }
+                let run = self.mining_run.as_ref().expect("mining run exists");
+                let elapsed = sample.ts - run.start_ts;
+                let needed = (settings.crypto_mining_seconds as i64).saturating_mul(1000);
+                if elapsed >= needed {
+                    let top = processes.iter().find(|p| p.pid == hit.pid);
+                    let mut context = snapshot_context(sample, processes, top);
+                    if let Some(obj) = context.as_object_mut() {
+                        obj.insert(
+                            "mining".into(),
+                            json!({
+                                "pid": hit.pid,
+                                "name": hit.name,
+                                "indicators": &hit.indicators,
+                                "evidence": &hit.evidence,
+                                "cpuPct": hit.cpu_pct,
+                            }),
+                        );
+                    }
+                    Some(RuleDraft {
+                        value: hit.cpu_pct,
+                        threshold: settings.crypto_mining_cpu_pct,
+                        unit: "%",
+                        critical: false,
+                        message: format!(
+                            "Posible minero: {} — {} · CPU {:.1}%",
+                            hit.name,
+                            hit.indicators.join(", "),
+                            hit.cpu_pct
+                        ),
+                        top: Some((hit.pid, hit.name.clone())),
+                        context,
+                        peak_at: sample.ts,
+                    })
+                } else {
+                    None
+                }
+            }
+            None => {
+                self.mining_run = None;
+                None
+            }
+        };
+        self.apply_hit_rule(conn, RuleKind::CryptoMining, draft, sample, changes)
     }
 
     // -- Shared episode lifecycle (SSD, RAM, thermal) -----------------------
@@ -1371,5 +1480,174 @@ mod tests {
         assert_eq!(change.action, AnomalyAction::Closed);
         assert_eq!(change.anomaly.ended_at, Some(throttled_start + 6_000));
         assert_eq!(fx.anomalies().len(), 1);
+    }
+
+    fn mining_hit(pid: u32, name: &str, cpu: f64, indicators: &[&'static str]) -> MiningHit {
+        MiningHit {
+            pid,
+            name: name.into(),
+            cpu_pct: cpu,
+            indicators: indicators.to_vec(),
+            evidence: vec!["scheme: stratum+tcp://".into()],
+        }
+    }
+
+    #[test]
+    fn crypto_mining_episode_requires_sustained_cpu_updates_peak_and_closes() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default(); // mining: cpu >= 1 %, 3 s
+        let procs = vec![proc(77, "xmrig.exe", 42.0, 60.0, 0.0)];
+        let start = fx.ts;
+
+        // Two seconds of a miner signal above threshold: still pending.
+        for i in 0..3i64 {
+            fx.ts = start + i * 1_000;
+            let cpu = 40.0 + i as f64;
+            eval.observe_mining_hits(&[mining_hit(
+                77,
+                "xmrig.exe",
+                cpu,
+                &["miner_binary", "stratum_url"],
+            )]);
+            let s = fx.persist(base_sample(fx.ts), &procs);
+            let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+            assert!(
+                changes.iter().all(|c| c.anomaly.kind != "crypto_mining"),
+                "must wait 3 s before opening the episode (tick {i})"
+            );
+        }
+
+        // Third second: Created with the current peak.
+        fx.ts = start + 3_000;
+        eval.observe_mining_hits(&[mining_hit(
+            77,
+            "xmrig.exe",
+            42.0,
+            &["miner_binary", "stratum_url"],
+        )]);
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        let created = changes
+            .iter()
+            .find(|c| c.anomaly.kind == "crypto_mining")
+            .expect("crypto_mining created");
+        assert_eq!(created.action, AnomalyAction::Created);
+        let anomaly = &created.anomaly;
+        assert_eq!(anomaly.severity, "warning");
+        assert_eq!(anomaly.unit, "%");
+        assert_eq!(anomaly.value, 42.0);
+        assert_eq!(anomaly.threshold, 1.0);
+        assert_eq!(anomaly.started_at, start + 3_000);
+        assert_eq!(anomaly.top_process_name.as_deref(), Some("xmrig.exe"));
+        assert_eq!(anomaly.top_process_pid, Some(77));
+        assert!(anomaly.message.contains("Posible minero: xmrig.exe"));
+        assert!(anomaly.message.contains("miner_binary, stratum_url"));
+        assert!(anomaly.message.contains("CPU 42.0%"));
+        let indicators = anomaly.context["mining"]["indicators"]
+            .as_array()
+            .expect("mining indicators in context");
+        assert!(indicators.iter().any(|value| value == "miner_binary"));
+        assert_eq!(anomaly.context["mining"]["evidence"][0], "scheme: stratum+tcp://");
+        let created_id = anomaly.id;
+        assert_eq!(fx.anomalies().len(), 1);
+
+        // Higher CPU while the same miner runs: Updated peak on the same row.
+        fx.ts = start + 4_000;
+        eval.observe_mining_hits(&[mining_hit(
+            77,
+            "xmrig.exe",
+            55.5,
+            &["miner_binary", "stratum_url"],
+        )]);
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        let updated = changes
+            .iter()
+            .find(|c| c.anomaly.kind == "crypto_mining")
+            .expect("crypto_mining updated");
+        assert_eq!(updated.action, AnomalyAction::Updated);
+        assert_eq!(updated.anomaly.id, created_id);
+        assert_eq!(updated.anomaly.value, 55.5);
+        assert!(updated.anomaly.message.contains("CPU 55.5%"));
+
+        // CPU drops below the minimum threshold: Closed at the last valid tick.
+        fx.ts = start + 5_000;
+        eval.observe_mining_hits(&[mining_hit(77, "xmrig.exe", 0.5, &["miner_binary"])]);
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        let closed = changes
+            .iter()
+            .find(|c| c.anomaly.kind == "crypto_mining")
+            .expect("crypto_mining closed");
+        assert_eq!(closed.action, AnomalyAction::Closed);
+        assert_eq!(closed.anomaly.ended_at, Some(start + 4_000));
+        assert_eq!(fx.anomalies().len(), 1);
+    }
+
+    #[test]
+    fn crypto_mining_candidate_change_resets_the_run_and_threshold_gates_idle_hits() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default();
+        let procs = vec![
+            proc(77, "xmrig.exe", 30.0, 50.0, 0.0),
+            proc(88, "helper.exe", 25.0, 40.0, 0.0),
+        ];
+        let start = fx.ts;
+
+        // Below the 1 % CPU threshold: never opens even with a miner name.
+        for i in 0..5i64 {
+            fx.ts = start + i * 1_000;
+            eval.observe_mining_hits(&[mining_hit(77, "xmrig.exe", 0.5, &["miner_binary"])]);
+            let s = fx.persist(base_sample(fx.ts), &procs);
+            let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+            assert!(changes.iter().all(|c| c.anomaly.kind != "crypto_mining"));
+        }
+
+        // Candidate A runs 2 s, then candidate B replaces it: the run resets.
+        let base = start + 10_000;
+        for (offset, hit) in [
+            (0i64, mining_hit(77, "xmrig.exe", 30.0, &["miner_binary"])),
+            (1_000, mining_hit(77, "xmrig.exe", 31.0, &["miner_binary"])),
+            (2_000, mining_hit(88, "helper.exe", 25.0, &["miner_flags"])),
+            (3_000, mining_hit(88, "helper.exe", 26.0, &["miner_flags"])),
+            (4_000, mining_hit(88, "helper.exe", 27.0, &["miner_flags"])),
+        ] {
+            fx.ts = base + offset;
+            eval.observe_mining_hits(&[hit]);
+            let s = fx.persist(base_sample(fx.ts), &procs);
+            let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+            assert!(
+                changes.iter().all(|c| c.anomaly.kind != "crypto_mining"),
+                "no episode before B reaches 3 s (offset {offset})"
+            );
+        }
+
+        fx.ts = base + 5_000;
+        eval.observe_mining_hits(&[mining_hit(88, "helper.exe", 28.0, &["miner_flags"])]);
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        let created = changes
+            .iter()
+            .find(|c| c.anomaly.kind == "crypto_mining")
+            .expect("B episode created after its own 3 s");
+        assert_eq!(created.action, AnomalyAction::Created);
+        assert_eq!(created.anomaly.top_process_name.as_deref(), Some("helper.exe"));
+        assert_eq!(created.anomaly.top_process_pid, Some(88));
+        assert_eq!(created.anomaly.value, 28.0);
+        assert!(created.anomaly.message.contains("miner_flags"));
+
+        // No hits at all: the open episode closes and the run clears.
+        fx.ts = base + 6_000;
+        eval.observe_mining_hits(&[]);
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        let closed = changes
+            .iter()
+            .find(|c| c.anomaly.kind == "crypto_mining")
+            .expect("closed when signal disappears");
+        assert_eq!(closed.action, AnomalyAction::Closed);
+        assert_eq!(closed.anomaly.ended_at, Some(base + 5_000));
     }
 }

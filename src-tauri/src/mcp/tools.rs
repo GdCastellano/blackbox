@@ -193,6 +193,7 @@ fn get_today_anomalies(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
         "thermal",
         "fan_load",
         "cpu_throttle",
+        "crypto_mining",
     ] {
         by_kind.insert(kind.to_string(), json!(0));
     }
@@ -473,7 +474,9 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
             "fanLoadWindowSeconds": settings.fan_load_window_seconds,
             "cpuThrottleLoadPct": settings.cpu_throttle_load_pct,
             "cpuThrottleMaxMhz": settings.cpu_throttle_max_mhz,
-            "cpuThrottleSeconds": settings.cpu_throttle_seconds
+            "cpuThrottleSeconds": settings.cpu_throttle_seconds,
+            "cryptoMiningCpuPct": settings.crypto_mining_cpu_pct,
+            "cryptoMiningSeconds": settings.crypto_mining_seconds
         }),
     );
 
@@ -1315,6 +1318,7 @@ mod tests {
         assert_eq!(result["byKind"]["ram_pressure"], 1);
         assert_eq!(result["byKind"]["cpu_sustained"], 1);
         assert_eq!(result["byKind"]["thermal"], 0);
+        assert_eq!(result["byKind"]["crypto_mining"], 0);
         assert_eq!(result["bySeverity"]["critical"], 1);
         assert_eq!(result["bySeverity"]["warning"], 2);
         let most = &result["mostSevere"];
@@ -1362,6 +1366,8 @@ mod tests {
         assert_eq!(top[2]["name"], "chrome.exe");
         assert_eq!(result["thresholds"]["cpuSustainedPct"], 90.0);
         assert_eq!(result["thresholds"]["ssdLatencyMs"], 100.0);
+        assert_eq!(result["thresholds"]["cryptoMiningCpuPct"], 1.0);
+        assert_eq!(result["thresholds"]["cryptoMiningSeconds"], 3);
         assert_eq!(result["ramTotalGb"], 16.0);
         let _ = std::fs::remove_dir_all(&dir);
     }

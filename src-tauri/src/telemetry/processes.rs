@@ -7,10 +7,12 @@ use std::time::Instant;
 
 use sysinfo::{
     CpuRefreshKind, MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System,
+    UpdateKind,
 };
 
 use crate::error::{AppError, AppResult};
 use crate::models::ProcessUsage;
+use super::mining::{build_hit, MiningHit};
 use super::{GIB, MIB};
 
 const TOP_N: usize = 5;
@@ -34,6 +36,7 @@ pub struct SysSnapshot {
     pub ram_used_gb: f64,
     pub ram_pct: f64,
     pub top_processes: Vec<ProcessUsage>,
+    pub mining_hits: Vec<MiningHit>,
 }
 
 fn round2(value: f64) -> f64 {
@@ -53,6 +56,9 @@ fn process_refresh_kind() -> ProcessRefreshKind {
         .with_cpu()
         .with_memory()
         .with_disk_usage()
+        // Cached after the first refresh per process (mining-signal matcher).
+        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_cmd(UpdateKind::OnlyIfNotSet)
 }
 
 /// Union of the top `top_n` processes by CPU and the top `top_n` by disk I/O
@@ -228,22 +234,38 @@ impl SysinfoSampler {
             0.0
         };
 
-        let raw: Vec<RawProcess> = self
-            .system
-            .processes()
-            .iter()
-            .map(|(pid, process)| {
-                let disk = process.disk_usage();
-                RawProcess {
-                    pid: pid.as_u32(),
-                    name: process.name().to_string_lossy().into_owned(),
-                    cpu_pct: process.cpu_usage() as f64,
-                    ram_mb: process.memory() as f64 / MIB,
-                    read_bytes: disk.read_bytes,
-                    write_bytes: disk.written_bytes,
-                }
-            })
-            .collect();
+        let mut raw: Vec<RawProcess> = Vec::with_capacity(self.system.processes().len());
+        let mut mining_hits: Vec<MiningHit> = Vec::new();
+        for (pid, process) in self.system.processes() {
+            let disk = process.disk_usage();
+            let name = process.name().to_string_lossy().into_owned();
+            let cpu_pct = process.cpu_usage() as f64;
+            let exe_path = process.exe().map(|path| path.to_string_lossy().into_owned());
+            let cmd_line = process
+                .cmd()
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some(hit) = build_hit(
+                pid.as_u32(),
+                &name,
+                cpu_pct,
+                exe_path.as_deref(),
+                &cmd_line,
+            ) {
+                mining_hits.push(hit);
+            }
+            raw.push(RawProcess {
+                pid: pid.as_u32(),
+                name,
+                cpu_pct,
+                ram_mb: process.memory() as f64 / MIB,
+                read_bytes: disk.read_bytes,
+                write_bytes: disk.written_bytes,
+            });
+        }
+        mining_hits.sort_by_key(|hit| hit.pid);
 
         let top_processes =
             rank_top_processes(&raw, elapsed, TOP_N, MIN_CPU_PCT, MIN_IO_MB_S);
@@ -254,6 +276,7 @@ impl SysinfoSampler {
             ram_used_gb,
             ram_pct,
             top_processes,
+            mining_hits,
         }
     }
 }

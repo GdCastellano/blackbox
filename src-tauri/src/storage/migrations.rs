@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
@@ -24,6 +24,8 @@ const SCHEMA_V7: &str = include_str!("../../migrations/007_cpu_throttle.sql");
 const SCHEMA_V8: &str = include_str!("../../migrations/008_manual_bookmarks.sql");
 /// v9: per-anomaly Hermes AI analyses displayed in the UI.
 const SCHEMA_V9: &str = include_str!("../../migrations/009_hermes_analyses.sql");
+/// v10: crypto_mining anomaly kind + mining detector settings.
+const SCHEMA_V10: &str = include_str!("../../migrations/010_crypto_mining.sql");
 
 /// Applies pending migrations inside a transaction. The SQL files themselves
 /// set `PRAGMA user_version`.
@@ -83,6 +85,11 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
     if version < 9 {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V9)?;
+        tx.commit()?;
+    }
+    if version < 10 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V10)?;
         tx.commit()?;
     }
     Ok(())
@@ -467,6 +474,101 @@ mod tests {
                 ("anomaly.fan_load.window_seconds".to_string(), "60".to_string()),
             ]
         );
+        for index in [
+            "idx_anomalies_started",
+            "idx_anomalies_kind_started",
+            "idx_anomalies_top_process",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
+    }
+
+    #[test]
+    fn v9_database_upgrades_to_v10_preserving_anomalies_and_adds_crypto_mining_kind() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for schema in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+            SCHEMA_V8, SCHEMA_V9,
+        ] {
+            conn.execute_batch(schema).unwrap();
+        }
+        let before: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, 9);
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1000, 1000, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+             VALUES (12, 1, 'cpu_throttle', 'warning', 1000, 1000, 1100.0, 1600.0, 'MHz', 0.6875, 'cpu limitada', 'rustc.exe', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, context_json)
+             VALUES (13, 1, 'fan_load', 'warning', 2000, 2000, 50.0, 40.0, '%', 1.25, 'carga', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM anomalies WHERE id = 13", []).unwrap();
+        apply(&mut conn).unwrap();
+        let after: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, SCHEMA_VERSION);
+        let preserved: (i64, String, f64) = conn
+            .query_row(
+                "SELECT id, kind, value FROM anomalies WHERE id = 12",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(preserved, (12, "cpu_throttle".to_string(), 1100.0));
+        let settings: Vec<(String, String)> = conn
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'anomaly.crypto_mining.%' ORDER BY key")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            settings,
+            vec![
+                ("anomaly.crypto_mining.cpu_pct".to_string(), "1".to_string()),
+                ("anomaly.crypto_mining.seconds".to_string(), "3".to_string()),
+            ]
+        );
+        conn.execute(
+            "INSERT INTO anomalies (session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, top_process_name, context_json)
+             VALUES (1, 'crypto_mining', 'warning', 3000, 3000, 42.0, 1.0, '%', 42.0, 'posible minero', 'xmrig.exe', '{}')",
+            [],
+        )
+        .unwrap();
+        let mining_id: i64 = conn
+            .query_row("SELECT MAX(id) FROM anomalies", [], |row| row.get(0))
+            .unwrap();
+        assert!(
+            mining_id > 13,
+            "AUTOINCREMENT must continue past deleted ids after the v10 rebuild, got id {mining_id}"
+        );
+        let bad = conn.execute(
+            "INSERT INTO anomalies (session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, context_json)
+             VALUES (1, 'unknown_kind', 'warning', 4000, 4000, 1.0, 1.0, '%', 1.0, 'x', '{}')",
+            [],
+        );
+        assert!(bad.is_err(), "unknown anomaly kinds must still be rejected");
         for index in [
             "idx_anomalies_started",
             "idx_anomalies_kind_started",

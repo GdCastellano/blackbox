@@ -36,6 +36,7 @@ export const sharedEn: Record<string, string> = {
   Térmica: "Thermal",
   Ventilador: "Fan",
   "CPU limitada": "CPU throttled",
+  Minería: "Mining",
   Crítico: "Critical",
   Advertencia: "Warning",
   "Apagado súbito / congelamiento": "Sudden shutdown / freeze",
@@ -62,6 +63,8 @@ export const sharedEn: Record<string, string> = {
   "CPU limitada: {mhz} MHz con carga {pct}% durante {seconds} s":
     "CPU throttled: {mhz} MHz at {pct}% load for {seconds} s",
   " · {temp} °C": " · {temp} °C",
+  "Posible minero: {process} — {signals} · CPU {cpu}%":
+    "Possible miner: {process} — {signals} · CPU {cpu}%",
 
   // Engine-generated incident headlines (display-only translations)
   "Congelamiento o apagado súbito detectado": "Freeze or sudden shutdown detected",

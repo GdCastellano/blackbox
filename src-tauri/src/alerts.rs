@@ -1059,6 +1059,34 @@ mod tests {
     }
 
     #[test]
+    fn crypto_mining_warning_is_enqueued_for_hermes() {
+        let conn = test_connection();
+        let settings = test_settings();
+        let mut change = anomaly_change(
+            AnomalyAction::Created,
+            303,
+            "crypto_mining",
+            "warning",
+            Some("xmrig.exe"),
+        );
+        change.anomaly.value = 55.0;
+        change.anomaly.threshold = 1.0;
+        change.anomaly.unit = "%".to_string();
+        change.anomaly.score = 55.0;
+        change.anomaly.message =
+            "Posible minero: xmrig.exe — miner_binary, stratum_url · CPU 55.0%".to_string();
+        assert_eq!(
+            enqueue_anomaly_alerts(&conn, &settings, &[change], 10_000).unwrap(),
+            1,
+            "crypto_mining must be delivered to Hermes, unlike record-only kinds"
+        );
+        let kind: String = conn
+            .query_row("SELECT kind FROM alert_outbox LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kind, "anomaly");
+    }
+
+    #[test]
     fn learned_rule_suppresses_repeats_but_escalates_worsening_and_critical() {
         let conn = test_connection();
         let settings = test_settings();
