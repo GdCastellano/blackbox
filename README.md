@@ -40,6 +40,7 @@ All local endpoints bind **only** to `127.0.0.1:47821/mcp`:
 - **Codex (`~/.codex/config.toml`):** `[mcp_servers.blackbox]` with `url = "http://127.0.0.1:47821/mcp"`
 - **Gemini CLI (`~/.gemini/settings.json`):** `{"mcpServers":{"blackbox":{"httpUrl":"http://127.0.0.1:47821/mcp"}}}`
 - **Cursor / Grok / generic HTTP:** copy-ready snippets inside **Settings → MCP y Hermes**.
+- **Agent orchestrators (T3 Code, Orca, Herdr):** any Claude Code, Codex, or Gemini agent running inside these workspaces automatically gets BlackBox telemetry/forensics once the agent's MCP config points to `http://127.0.0.1:47821/mcp` (useful for catching RAM/SSD/thermal bottlenecks during parallel builds).
 
 ### Multi-machine Fleet Hub + PWA (\$0 BYOH on Cloudflare)
 
