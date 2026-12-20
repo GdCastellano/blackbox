@@ -136,12 +136,11 @@ fn max_temp_c_from_dir(dir: &Path) -> Option<f64> {
     max
 }
 
-pub fn collect_sysfs_sensors(hwmon_root: &Path, power_root: &Path) -> LinuxSensors {
+pub fn collect_sysfs_sensors(hwmon_root: &Path) -> LinuxSensors {
     let mut sensors = LinuxSensors::default();
     let mut preferred_cpu: Option<f64> = None;
     let mut fallback_cpu: Option<f64> = None;
     let mut nvme_temp: Option<f64> = None;
-    let mut fan_rpm: Option<u32> = None;
 
     for dir in sorted_subdirs(hwmon_root) {
         let hwmon_name = read_trimmed(&dir.join("name")).unwrap_or_default();
@@ -165,77 +164,10 @@ pub fn collect_sysfs_sensors(hwmon_root: &Path, power_root: &Path) -> LinuxSenso
                 }
             }
         }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let file_name = entry.file_name();
-                let name = file_name.to_string_lossy();
-                if !(name.starts_with("fan") && name.ends_with("_input")) {
-                    continue;
-                }
-                if let Some(value) = read_trimmed(&entry.path())
-                    .and_then(|text| text.parse::<u32>().ok())
-                {
-                    fan_rpm = Some(fan_rpm.map_or(value, |current| current.max(value)));
-                }
-            }
-        }
     }
 
     sensors.cpu_temp_c = preferred_cpu.or(fallback_cpu);
     sensors.nvme_temp_c = nvme_temp;
-    sensors.fan_rpm = fan_rpm;
-
-    let power_dirs = sorted_subdirs(power_root);
-    let mut battery_dir: Option<PathBuf> = None;
-    let mut ac_dirs: Vec<PathBuf> = Vec::new();
-    for dir in power_dirs {
-        let name = dir
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if battery_dir.is_none() && name.starts_with("BAT") {
-            battery_dir = Some(dir);
-        } else if name.starts_with("AC") {
-            ac_dirs.push(dir);
-        }
-    }
-
-    if let Some(dir) = battery_dir {
-        sensors.battery_pct = read_sensor_f64(&dir.join("capacity"));
-        sensors.battery_status = read_trimmed(&dir.join("status"));
-        let voltage_now = read_sensor_f64(&dir.join("voltage_now"));
-        sensors.battery_voltage_v = voltage_now.map(|value| value / 1_000_000.0);
-        let power_now = read_sensor_f64(&dir.join("power_now"));
-        sensors.battery_power_w = power_now.map(|value| value / 1_000_000.0).or_else(|| {
-            let current_now = read_sensor_f64(&dir.join("current_now"))?;
-            let voltage_now = voltage_now?;
-            Some((current_now * voltage_now) / 1e12)
-        });
-        let energy_health = match (
-            read_sensor_f64(&dir.join("energy_full")),
-            read_sensor_f64(&dir.join("energy_full_design")),
-        ) {
-            (Some(full), Some(design)) if design > 0.0 => Some(full / design * 100.0),
-            _ => None,
-        };
-        sensors.battery_health_pct = energy_health.or_else(|| {
-            let charge_full = read_sensor_f64(&dir.join("charge_full"))?;
-            let charge_design = read_sensor_f64(&dir.join("charge_full_design"))?;
-            if charge_design > 0.0 {
-                Some(charge_full / charge_design * 100.0)
-            } else {
-                None
-            }
-        });
-    }
-
-    for dir in ac_dirs {
-        if let Some(online) = read_sensor_f64(&dir.join("online")) {
-            let is_online = online == 1.0;
-            sensors.ac_online = Some(sensors.ac_online.unwrap_or(false) || is_online);
-        }
-    }
-
     sensors
 }
 

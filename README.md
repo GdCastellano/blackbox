@@ -111,6 +111,9 @@ cargo build --release
 
 Install with systemd using `blackboxd/blackboxd.service` (`MemoryMax=64M`). To reach MCP on a remote VPS safely, tunnel over SSH: `ssh -L 47821:127.0.0.1:47821 user@your-vps`.
 
+- Smoke-check health and config: `blackboxd --check`.
+- VPS install from checkout: `scripts/install.sh --from-source` (default system-wide); use `--user` on unprivileged hosts.
+
 ### Connect an AI agent (MCP)
 
 Every local endpoint binds **only** to `127.0.0.1:47821/mcp`:

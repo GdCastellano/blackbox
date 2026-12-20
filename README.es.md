@@ -111,6 +111,9 @@ cargo build --release
 
 Se instala con systemd usando `blackboxd/blackboxd.service` (`MemoryMax=64M`). Para acceder al MCP de una VPS remota de forma segura, crea un túnel SSH: `ssh -L 47821:127.0.0.1:47821 user@your-vps`.
 
+- Comprueba configuración y salud: `blackboxd --check`.
+- Instalación en VPS desde el repo: `scripts/install.sh --from-source` (sistema por defecto); usa `--user` en hosts sin privilegios.
+
 ### Conectar un agente de IA (MCP)
 
 Todos los endpoints locales escuchan **solo** en `127.0.0.1:47821/mcp`:

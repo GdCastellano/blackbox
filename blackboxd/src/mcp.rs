@@ -32,11 +32,6 @@ pub fn mcp_tools_list() -> Value {
                 }
             },
             {
-                "name": "get_linux_sensors",
-                "description": "Cached unprivileged Linux sysfs hardware and battery sensor readings.",
-                "inputSchema": { "type": "object", "properties": {} }
-            },
-            {
                 "name": "get_latest_postmortem",
                 "description": "Latest post-mortem incident recorded for an unclean previous daemon shutdown.",
                 "inputSchema": { "type": "object", "properties": {} }
@@ -140,15 +135,6 @@ pub fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                         })
                         .unwrap_or_default();
                     json!({ "host": state.hostname, "anomalies": rows })
-                }
-                "get_linux_sensors" => {
-                    let sensors = state
-                        .sensors
-                        .lock()
-                        .ok()
-                        .map(|guard| guard.clone())
-                        .unwrap_or_default();
-                    json!({ "host": state.hostname, "sensors": sensors })
                 }
                 "get_latest_postmortem" => {
                     let incident = state

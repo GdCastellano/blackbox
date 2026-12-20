@@ -13,6 +13,8 @@ use crate::RateLimitedLog;
 pub struct HubJob {
     pub sample: Sample,
     pub anomaly: Option<Value>,
+    pub cpu_temp_c: Option<f64>,
+    pub top_process: Option<String>,
 }
 
 static HUB_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
@@ -28,28 +30,29 @@ pub fn curl_header_config(token: &str) -> Option<String> {
     Some(format!("header = \"X-BlackBox-Token: {escaped}\"\n"))
 }
 
-pub fn push_to_hub(
-    url: &str,
-    token: &str,
-    hostname: &str,
-    sample: &Sample,
-    anomaly: Option<Value>,
-) {
+pub fn build_hub_payload(hostname: &str, job: &HubJob) -> Value {
     let mut payload = json!({
         "machineId": hostname,
         "hostname": hostname,
         "os": std::env::consts::OS,
-        "cpuPct": sample.cpu_pct,
-        "ramPct": sample.ram_pct,
-        "ramUsedMb": sample.ram_used_mb,
-        "ramTotalMb": sample.ram_total_mb,
-        "load1": sample.load1,
-        "diskReadMbS": sample.disk_read_mb_s,
-        "diskWriteMbS": sample.disk_write_mb_s,
+        "cpuPct": job.sample.cpu_pct,
+        "ramPct": job.sample.ram_pct,
+        "ramUsedMb": job.sample.ram_used_mb,
+        "ramTotalMb": job.sample.ram_total_mb,
+        "load1": job.sample.load1,
+        "diskReadMbS": job.sample.disk_read_mb_s,
+        "diskWriteMbS": job.sample.disk_write_mb_s,
+        "cpuTempC": job.cpu_temp_c,
+        "topProcess": job.top_process,
     });
-    if let (Some(obj), Some(anom)) = (payload.as_object_mut(), anomaly) {
-        obj.insert("anomaly".into(), anom);
+    if let (Some(obj), Some(anom)) = (payload.as_object_mut(), job.anomaly.as_ref()) {
+        obj.insert("anomaly".into(), anom.clone());
     }
+    payload
+}
+
+pub fn push_to_hub(url: &str, token: &str, hostname: &str, job: &HubJob) {
+    let payload = build_hub_payload(hostname, job);
     let Some(header_config) = curl_header_config(token) else {
         return;
     };
@@ -98,7 +101,7 @@ pub fn start_hub_worker(url: String, token: String, hostname: String) -> SyncSen
     let (tx, rx) = sync_channel::<HubJob>(HUB_QUEUE_CAPACITY);
     thread::spawn(move || {
         for job in rx {
-            push_to_hub(&url, &token, &hostname, &job.sample, job.anomaly);
+            push_to_hub(&url, &token, &hostname, &job);
         }
     });
     tx

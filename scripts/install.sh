@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # BlackBox — hardened Linux installer for `blackboxd`
-# Defaults to unprivileged user-level install (zero sudo).
+# Defaults to system-wide VPS/VM install (`--user` is opt-in unprivileged mode).
 
 set -euo pipefail
 
 REPO="${BLACKBOX_REPO:-GdCastellano/blackbox}"
 MCP_PORT="${BLACKBOX_MCP_PORT:-47821}"
-MODE="user"
+MODE="system"
 FROM_SOURCE=0
 DRY_RUN=0
 
@@ -17,8 +17,8 @@ Usage: install.sh [OPTIONS]
 Install the headless `blackboxd` Linux telemetry daemon and systemd unit.
 
 Options:
-  --user          Install for the current user (~/.local/bin + systemd --user, no sudo) [default]
-  --system        Install system-wide (/usr/local/bin + /etc/systemd/system/blackboxd.service)
+  --system        Install system-wide (/usr/local/bin + /etc/systemd/system/blackboxd.service) [default]
+  --user          Opt-in unprivileged install (~/.local/bin + systemd --user, no sudo)
   --from-source   Build `blackboxd` locally via `cargo build --release` instead of downloading a release tarball
   --dry-run       Print planned actions without modifying the system
   -h, --help      Show this help message and exit
@@ -116,6 +116,7 @@ if (( DRY_RUN == 1 )); then
   if [[ "$MODE" == "user" ]]; then
     run_cmd systemctl --user daemon-reload
     run_cmd systemctl --user enable --now blackboxd.service
+    echo "Tip: for headless hosts, run 'loginctl enable-linger ${USER:-$(id -un)}' so the user service starts at boot."
   else
     run_cmd systemctl daemon-reload
     run_cmd systemctl enable --now blackboxd.service
@@ -160,7 +161,7 @@ else
 fi
 
 if [[ "$MODE" == "system" && "${EUID:-$(id -u)}" -ne 0 ]]; then
-  echo "Error: --system requires root privileges (run with sudo or use default --user)." >&2
+  echo "Error: --system requires root privileges (run with sudo or use --user for an unprivileged install)." >&2
   exit 1
 fi
 
@@ -177,6 +178,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -f "$UNIT_DEST" ]]; then
   if [[ "$MODE" == "user" ]]; then
     systemctl --user daemon-reload
     systemctl --user enable --now blackboxd.service
+    echo "Tip: for headless hosts, run 'loginctl enable-linger ${USER:-$(id -un)}' so the user service starts at boot."
   else
     systemctl daemon-reload
     systemctl enable --now blackboxd.service

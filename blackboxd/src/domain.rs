@@ -46,13 +46,6 @@ pub struct Sample {
 pub struct LinuxSensors {
     pub cpu_temp_c: Option<f64>,
     pub nvme_temp_c: Option<f64>,
-    pub fan_rpm: Option<u32>,
-    pub battery_pct: Option<f64>,
-    pub battery_status: Option<String>,
-    pub battery_voltage_v: Option<f64>,
-    pub battery_power_w: Option<f64>,
-    pub battery_health_pct: Option<f64>,
-    pub ac_online: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
