@@ -1,5 +1,7 @@
 import { useId } from "react";
 
+import { useI18n } from "../../lib/i18n";
+
 export function Sparkline({
   values,
   color,
@@ -14,6 +16,7 @@ export function Sparkline({
   max?: number;
 }) {
   const gradientId = `spark-${useId().replace(/:/g, "")}`;
+  const { t } = useI18n();
   const W = 240;
   const H = 40;
 
@@ -24,7 +27,7 @@ export function Sparkline({
         className="flex items-center text-[10.5px] text-faint"
         style={{ height }}
       >
-        Esperando más muestras…
+        {t("Esperando más muestras…")}
       </div>
     );
   }

@@ -1,0 +1,48 @@
+/**
+ * Spanish → English entries for the Live Monitor view.
+ * Keys are the exact Spanish UI copy.
+ */
+export const liveEn: Record<string, string> = {
+  // Sensors bar
+  CPU: "CPU",
+  SSD: "SSD",
+  Sensores: "Sensors",
+  Ocultar: "Hide",
+  "+{n} más": "+{n} more",
+
+  // Process table
+  "Sin procesos con actividad relevante en este segundo.":
+    "No processes with relevant activity in this second.",
+  Proceso: "Process",
+  "CPU %": "CPU %",
+  "RAM MB": "RAM MB",
+  Lectura: "Read",
+  Escritura: "Write",
+  "Clic para abrir inspector forense": "Click to open forensic inspector",
+
+  // Header and live/history indicator
+  "Live Monitor": "Live Monitor",
+  "Esperando la primera muestra...": "Waiting for the first sample...",
+  Historial: "History",
+  "En vivo": "Live",
+
+  // Metric cards and tooltips
+  "frecuencia —": "frequency —",
+  "{freq} · {threads} hilos": "{freq} · {threads} threads",
+  "{freq} · {threads} hilos lógicos · umbral {pct}% por {secs} s":
+    "{freq} · {threads} logical threads · threshold {pct}% for {secs} s",
+  "{used} GB usados de {total} GB{commit}": "{used} GB used of {total} GB{commit}",
+  "Cola {queue} · L/E {read}/{write} ms": "Queue {queue} · R/W {read}/{write} ms",
+  "Latencia promedio {latency} ms · cola {queue} · umbral {threshold} ms":
+    "Average latency {latency} ms · queue {queue} · threshold {threshold} ms",
+  "L {read} · E {write} MB/s": "R {read} · W {write} MB/s",
+  "Lectura {read} MB/s · escritura {write} MB/s · disco activo {busy}%":
+    "Read {read} MB/s · write {write} MB/s · disk busy {busy}%",
+  "Memoria RAM": "RAM",
+  "Latencia de disco": "Disk latency",
+  "Actividad I/O": "I/O activity",
+
+  // Process section header
+  "Top procesos": "Top processes",
+  "clic para inspeccionar": "click to inspect",
+};

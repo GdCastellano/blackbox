@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type uPlot from "uplot";
 
 import { clock } from "../../lib/format";
+import { useI18n } from "../../lib/i18n";
 import { palette } from "../../lib/theme";
 import type { Sample } from "../../lib/types";
 import { UChart } from "./UChart";
@@ -84,6 +85,7 @@ export function PostMortemCharts({
   lastHeartbeatAt: number;
   onSelectIndex: (index: number) => void;
 }) {
+  const { t } = useI18n();
   const xs = useMemo(
     () => samples.map((sample) => (sample.ts - lastHeartbeatAt) / 1000),
     [samples, lastHeartbeatAt],
@@ -109,14 +111,14 @@ export function PostMortemCharts({
       series: [
         { label: "x" },
         {
-          label: "CPU %",
+          label: t("CPU %"),
           stroke: palette.healthy,
           width: 1.6,
           fill: "rgba(16,185,129,0.07)",
           points: { show: false },
         },
         {
-          label: "RAM %",
+          label: t("RAM %"),
           stroke: palette.seriesNeutral,
           width: 1.4,
           points: { show: false },
@@ -132,7 +134,7 @@ export function PostMortemCharts({
         },
       ],
     } satisfies Omit<uPlot.Options, "width" | "height">;
-  }, [lastHeartbeatAt]);
+  }, [lastHeartbeatAt, t]);
 
   const diskOptions = useMemo(() => {
     return {
@@ -155,7 +157,7 @@ export function PostMortemCharts({
       series: [
         { label: "x" },
         {
-          label: "Latencia ms",
+          label: t("Latencia ms"),
           scale: "ms",
           stroke: palette.warning,
           width: 1.6,
@@ -163,7 +165,7 @@ export function PostMortemCharts({
           points: { show: false },
         },
         {
-          label: "Cola",
+          label: t("Cola"),
           scale: "queue",
           stroke: palette.seriesMuted,
           width: 1.3,
@@ -176,7 +178,7 @@ export function PostMortemCharts({
         { ...BASE_AXIS, side: 1, scale: "queue", size: 28 },
       ],
     } satisfies Omit<uPlot.Options, "width" | "height">;
-  }, [lastHeartbeatAt]);
+  }, [lastHeartbeatAt, t]);
 
   const ioOptions = useMemo(() => {
     return {
@@ -193,14 +195,14 @@ export function PostMortemCharts({
       series: [
         { label: "x" },
         {
-          label: "Lectura MB/s",
+          label: t("Lectura MB/s"),
           stroke: palette.healthy,
           width: 1.6,
           fill: "rgba(16,185,129,0.06)",
           points: { show: false },
         },
         {
-          label: "Escritura MB/s",
+          label: t("Escritura MB/s"),
           stroke: palette.seriesMuted,
           width: 1.3,
           points: { show: false },
@@ -211,7 +213,7 @@ export function PostMortemCharts({
         { ...BASE_AXIS, side: 3, size: 38 },
       ],
     } satisfies Omit<uPlot.Options, "width" | "height">;
-  }, [lastHeartbeatAt]);
+  }, [lastHeartbeatAt, t]);
 
   const handleCursor = (index: number | null) => {
     if (index != null) onSelectIndex(index);
@@ -220,31 +222,31 @@ export function PostMortemCharts({
   return (
     <div className="flex flex-col gap-2.5">
       <ChartBlock
-        title="CPU y RAM"
+        title={t("CPU y RAM")}
         hint="%"
         legend={[
-          { label: "CPU", color: palette.healthy },
-          { label: "RAM", color: palette.seriesNeutral },
+          { label: t("CPU"), color: palette.healthy },
+          { label: t("RAM"), color: palette.seriesNeutral },
         ]}
       >
         <UChart data={cpuData} options={cpuOptions} height={100} onCursorIndex={handleCursor} />
       </ChartBlock>
       <ChartBlock
-        title="Disco"
-        hint="ms / cola"
+        title={t("Disco")}
+        hint={t("ms / cola")}
         legend={[
-          { label: "Latencia (ms)", color: palette.warning },
-          { label: "Cola", color: palette.seriesMuted },
+          { label: t("Latencia (ms)"), color: palette.warning },
+          { label: t("Cola"), color: palette.seriesMuted },
         ]}
       >
         <UChart data={diskData} options={diskOptions} height={100} />
       </ChartBlock>
       <ChartBlock
-        title="Actividad de disco"
+        title={t("Actividad de disco")}
         hint="MB/s"
         legend={[
-          { label: "Lectura", color: palette.healthy },
-          { label: "Escritura", color: palette.seriesMuted },
+          { label: t("Lectura"), color: palette.healthy },
+          { label: t("Escritura"), color: palette.seriesMuted },
         ]}
       >
         <UChart data={ioData} options={ioOptions} height={100} />

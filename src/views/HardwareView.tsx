@@ -11,6 +11,7 @@ import { ViewHeader } from "../components/layout/ViewHeader";
 import { Badge, type BadgeTone } from "../components/ui/Badge";
 import { BrandWordmark } from "../components/ui/BrandLogos";
 import { clock, fmtInt, fmtNum } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { api } from "../lib/ipc";
 import { toneDotClass, type Tone } from "../lib/theme";
 import type {
@@ -23,19 +24,14 @@ import type {
   Settings,
 } from "../lib/types";
 
-const COMPONENTS: { id: HardwareComponentId; label: string }[] = [
-  { id: "cpu", label: "CPU" },
-  { id: "fan", label: "Ventilador" },
-  { id: "ram", label: "RAM" },
-  { id: "ssd", label: "SSD NVMe" },
-  { id: "battery", label: "Batería" },
-];
-
-function toneBadge(tone: Tone): { label: string; badge: BadgeTone } {
-  if (tone === "critical") return { label: "Crítico", badge: "critical" };
-  if (tone === "warning") return { label: "Exigido", badge: "warning" };
-  if (tone === "healthy") return { label: "Normal", badge: "healthy" };
-  return { label: "Sin sensor", badge: "neutral" };
+function toneBadge(
+  tone: Tone,
+  t: (text: string) => string,
+): { label: string; badge: BadgeTone } {
+  if (tone === "critical") return { label: t("Crítico"), badge: "critical" };
+  if (tone === "warning") return { label: t("Exigido"), badge: "warning" };
+  if (tone === "healthy") return { label: t("Normal"), badge: "healthy" };
+  return { label: t("Sin sensor"), badge: "neutral" };
 }
 
 function levelTone(value: number | null | undefined, warn: number, critical: number): Tone {
@@ -74,6 +70,14 @@ export function HardwareView({
   settings: Settings;
   onInspectProcess: (target: ProcessInspectionTarget) => void;
 }) {
+  const { t } = useI18n();
+  const components: { id: HardwareComponentId; label: string }[] = [
+    { id: "cpu", label: t("CPU") },
+    { id: "fan", label: t("Ventilador") },
+    { id: "ram", label: t("RAM") },
+    { id: "ssd", label: t("SSD NVMe") },
+    { id: "battery", label: t("Batería") },
+  ];
   const [selected, setSelected] = useState<HardwareComponentId>("cpu");
   const [extras, setExtras] = useState<ExtraSensor[]>([]);
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
@@ -133,10 +137,10 @@ export function HardwareView({
   if (!live || !sample || !session) {
     return (
       <div>
-        <ViewHeader title="Hardware" />
+        <ViewHeader title={t("Hardware")} />
         <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
           <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-          Esperando telemetría del equipo...
+          {t("Esperando telemetría del equipo...")}
         </div>
       </div>
     );
@@ -189,10 +193,13 @@ export function HardwareView({
   const systemLabel =
     profile && (profile.systemVendor || profile.systemModel)
       ? `${profile.systemVendor} ${profile.systemModel}`.trim()
-      : "Sistema detectado";
+      : t("Sistema detectado");
   const shortCpu = profile?.cpuName
     ? profile.cpuName.replace(/\(R\)|\(TM\)|@.*/gi, "").replace(/\s+/g, " ").trim().slice(0, 24)
-    : `${session.cpuCores} hilos`;
+    : t("{n} hilos", { n: session.cpuCores });
+
+  const batHealth =
+    batDegradation != null ? (100 - batDegradation).toFixed(0) : null;
 
   const chassis: ChassisTelemetry = {
     systemLabel,
@@ -204,13 +211,18 @@ export function HardwareView({
     ramRightLabel: ram1
       ? `${ram1.manufacturer} · ${ram1.capacityGb.toFixed(0)} GB`
       : profile && profile.ramModules.length === 1
-        ? "Slot libre"
-        : "SO-DIMM",
-    ssdLabel: primaryDisk ? `${primaryDisk.brand} ${primaryDisk.sizeGb.toFixed(0)} GB` : "NVMe SSD",
-    ssdSubLabel: `${throughput.toFixed(1)} MB/s · cola ${fmtNum(sample.diskQueueLength, 1)}`,
+        ? t("Slot libre")
+        : t("SO-DIMM"),
+    ssdLabel: primaryDisk
+      ? `${primaryDisk.brand} ${primaryDisk.sizeGb.toFixed(0)} GB`
+      : t("NVMe SSD"),
+    ssdSubLabel: t("{rate} MB/s · cola {queue}", {
+      rate: throughput.toFixed(1),
+      queue: fmtNum(sample.diskQueueLength, 1),
+    }),
     batteryLabel: profile?.batteryName
       ? `${profile.systemVendor ? `${profile.systemVendor.toUpperCase()} · ` : ""}${profile.batteryName}`
-      : "BATERÍA",
+      : t("BATERÍA"),
     cpu: {
       tone: cpuTone,
       primaryText: `${sample.cpuPct.toFixed(0)}%`,
@@ -219,7 +231,7 @@ export function HardwareView({
           ? `${cpuTemp.toFixed(0)} °C${cpuPower != null ? ` · ${cpuPower.toFixed(1)} W` : ""}`
           : cpuClock != null
             ? `${(cpuClock / 1000).toFixed(2)} GHz`
-            : `${session.cpuCores} hilos`,
+            : t("{n} hilos", { n: session.cpuCores }),
       loadRatio: sample.cpuPct / 100,
     },
     fan: {
@@ -228,10 +240,10 @@ export function HardwareView({
         sample.fanRpm != null
           ? `${Math.round(sample.fanRpm)} rpm`
           : fanTone === "critical"
-            ? "ALTA"
+            ? t("ALTA")
             : fanTone === "warning"
-              ? "ACTIVO"
-              : "SUAVE",
+              ? t("ACTIVO")
+              : t("SUAVE"),
       loadRatio: fanIntensity,
       spinDurationSec: fanSpinSec,
     },
@@ -244,7 +256,10 @@ export function HardwareView({
     ssd: {
       tone: diskTone,
       primaryText: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "—",
-      secondaryText: `${throughput.toFixed(1)} MB/s · cola ${fmtNum(sample.diskQueueLength, 1)}`,
+      secondaryText: t("{rate} MB/s · cola {queue}", {
+        rate: throughput.toFixed(1),
+        queue: fmtNum(sample.diskQueueLength, 1),
+      }),
       loadRatio: Math.min(1, (sample.diskLatencyMs ?? 0) / settings.ssdLatencyCriticalMs),
     },
     battery: {
@@ -252,10 +267,15 @@ export function HardwareView({
       primaryText: batCharge != null ? `${batCharge.toFixed(0)}%` : "—",
       secondaryText:
         batPower != null
-          ? `${batPower.toFixed(1)} W${batDegradation != null ? ` · salud ${(100 - batDegradation).toFixed(0)}%` : ""}`
-          : batDegradation != null
-            ? `Salud ${(100 - batDegradation).toFixed(0)}%`
-            : "Requiere LHM 0.9.4",
+          ? batHealth != null
+            ? t("{power} W · salud {health}%", {
+                power: batPower.toFixed(1),
+                health: batHealth,
+              })
+            : `${batPower.toFixed(1)} W`
+          : batHealth != null
+            ? t("Salud {health}%", { health: batHealth })
+            : t("Requiere LHM 0.9.4"),
       loadRatio: batCharge != null ? batCharge / 100 : 0,
     },
   };
@@ -274,107 +294,122 @@ export function HardwareView({
   }, [processes, selected]);
 
   const activeVisual = chassis[selected];
-  const badgeInfo = toneBadge(activeVisual.tone);
+  const badgeInfo = toneBadge(activeVisual.tone, t);
 
   const detailRows: { label: string; value: string }[] = (() => {
     switch (selected) {
       case "cpu":
         return [
-          { label: "Uso actual", value: `${sample.cpuPct.toFixed(1)}%` },
-          { label: "Temperatura", value: cpuTemp != null ? `${cpuTemp.toFixed(1)} °C` : "—" },
-          { label: "Frecuencia", value: cpuClock != null ? `${fmtInt(cpuClock)} MHz` : "—" },
-          { label: "Potencia", value: cpuPower != null ? `${cpuPower.toFixed(1)} W` : "—" },
-          { label: "GPU integrada", value: gpuLoad != null ? `${gpuLoad.toFixed(0)}%` : "—" },
+          { label: t("Uso actual"), value: `${sample.cpuPct.toFixed(1)}%` },
+          { label: t("Temperatura"), value: cpuTemp != null ? `${cpuTemp.toFixed(1)} °C` : "—" },
+          { label: t("Frecuencia"), value: cpuClock != null ? `${fmtInt(cpuClock)} MHz` : "—" },
+          { label: t("Potencia"), value: cpuPower != null ? `${cpuPower.toFixed(1)} W` : "—" },
+          { label: t("GPU integrada"), value: gpuLoad != null ? `${gpuLoad.toFixed(0)}%` : "—" },
           {
-            label: "Umbral aviso / crítico",
+            label: t("Umbral aviso / crítico"),
             value: `${settings.cpuSustainedPct}% / ${settings.cpuCriticalPct}%`,
           },
         ];
       case "fan":
         return [
           {
-            label: "Velocidad RPM",
-            value: sample.fanRpm != null ? `${Math.round(sample.fanRpm)} rpm` : "Proxy por carga",
+            label: t("Velocidad RPM"),
+            value:
+              sample.fanRpm != null
+                ? `${Math.round(sample.fanRpm)} rpm`
+                : t("Proxy por carga"),
           },
-          { label: "Carga CPU actual", value: `${sample.cpuPct.toFixed(1)}%` },
-          { label: "Temperatura CPU", value: cpuTemp != null ? `${cpuTemp.toFixed(1)} °C` : "—" },
+          { label: t("Carga CPU actual"), value: `${sample.cpuPct.toFixed(1)}%` },
+          { label: t("Temperatura CPU"), value: cpuTemp != null ? `${cpuTemp.toFixed(1)} °C` : "—" },
           {
-            label: "Umbral carga sostenida",
-            value: `> ${settings.fanLoadCpuPct}% en ${settings.fanLoadWindowSeconds} s`,
+            label: t("Umbral carga sostenida"),
+            value: t("> {pct}% en {secs} s", {
+              pct: settings.fanLoadCpuPct,
+              secs: settings.fanLoadWindowSeconds,
+            }),
           },
         ];
       case "ram":
         return [
-          { label: "En uso", value: `${sample.ramUsedGb.toFixed(2)} GB (${sample.ramPct.toFixed(1)}%)` },
-          { label: "Total instalada", value: `${session.ramTotalGb.toFixed(1)} GB` },
           {
-            label: "Memoria commit",
+            label: t("En uso"),
+            value: `${sample.ramUsedGb.toFixed(2)} GB (${sample.ramPct.toFixed(1)}%)`,
+          },
+          { label: t("Total instalada"), value: `${session.ramTotalGb.toFixed(1)} GB` },
+          {
+            label: t("Memoria commit"),
             value:
               sample.commitPct != null
                 ? `${fmtNum(sample.commitUsedGb, 1)} GB (${sample.commitPct.toFixed(0)}%)`
                 : "—",
           },
           {
-            label: "Umbral aviso / crítico",
+            label: t("Umbral aviso / crítico"),
             value: `${settings.ramPressurePct}% / ${settings.ramCriticalPct}%`,
           },
         ];
       case "ssd":
         return [
           {
-            label: "Latencia promedio",
+            label: t("Latencia promedio"),
             value: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "—",
           },
           {
-            label: "Latencia L / E",
+            label: t("Latencia L / E"),
             value: `${fmtNum(sample.diskReadLatencyMs, 1)} / ${fmtNum(sample.diskWriteLatencyMs, 1)} ms`,
           },
           {
-            label: "Lectura / Escritura",
+            label: t("Lectura / Escritura"),
             value: `${fmtNum(sample.diskReadMbS, 2)} / ${fmtNum(sample.diskWriteMbS, 2)} MB/s`,
           },
-          { label: "Cola de disco", value: fmtNum(sample.diskQueueLength, 2) },
+          { label: t("Cola de disco"), value: fmtNum(sample.diskQueueLength, 2) },
           {
-            label: "Temperatura SSD",
+            label: t("Temperatura SSD"),
             value: sample.ssdTempC != null ? `${sample.ssdTempC.toFixed(1)} °C` : "—",
           },
           {
-            label: "Umbral aviso / crítico",
+            label: t("Umbral aviso / crítico"),
             value: `${settings.ssdLatencyMs} / ${settings.ssdLatencyCriticalMs} ms`,
           },
         ];
       case "battery":
         return [
-          { label: "Carga actual", value: batCharge != null ? `${batCharge.toFixed(1)}%` : "—" },
           {
-            label: "Salud estimada",
+            label: t("Carga actual"),
+            value: batCharge != null ? `${batCharge.toFixed(1)}%` : "—",
+          },
+          {
+            label: t("Salud estimada"),
             value: batDegradation != null ? `${(100 - batDegradation).toFixed(1)}%` : "—",
           },
-          { label: "Consumo / carga", value: batPower != null ? `${batPower.toFixed(1)} W` : "—" },
           {
-            label: "Capacidad restante",
+            label: t("Consumo / carga"),
+            value: batPower != null ? `${batPower.toFixed(1)} W` : "—",
+          },
+          {
+            label: t("Capacidad restante"),
             value: batRemainingMwh != null ? `${(batRemainingMwh / 1000).toFixed(1)} Wh` : "—",
           },
           {
-            label: "Diseño original",
+            label: t("Diseño original"),
             value: batDesignedMwh != null ? `${(batDesignedMwh / 1000).toFixed(1)} Wh` : "41.0 Wh",
           },
         ];
     }
   })();
 
-  const selectedMeta = COMPONENTS.find((c) => c.id === selected) ?? COMPONENTS[0];
+  const selectedMeta = components.find((c) => c.id === selected) ?? components[0];
 
   return (
     <div>
       <ViewHeader
-        title="Hardware"
+        title={t("Hardware")}
         actions={
           <div className="flex items-center gap-2 text-[11.5px] text-muted">
             <span
               className={`h-1.5 w-1.5 rounded-full ${isDvr ? "bg-warning" : "live-dot bg-healthy"}`}
             />
-            <span>{isDvr ? "Historial" : "En vivo"}</span>
+            <span>{isDvr ? t("Historial") : t("En vivo")}</span>
             <span className="num text-faint">· {clock(sample.ts)}</span>
           </div>
         }
@@ -383,7 +418,7 @@ export function HardwareView({
       <DvrBar onSelectionChange={handleDvrChange} />
 
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
-        {COMPONENTS.map(({ id, label }) => {
+        {components.map(({ id, label }) => {
           const active = selected === id;
           const comp = chassis[id];
           return (
@@ -474,13 +509,13 @@ export function HardwareView({
             <div className="border-t border-line-soft pt-3">
               <div className="label mb-2">
                 {selected === "ssd"
-                  ? "Procesos con más I/O"
+                  ? t("Procesos con más I/O")
                   : selected === "ram"
-                    ? "Procesos con más RAM"
-                    : "Procesos con más CPU"}
+                    ? t("Procesos con más RAM")
+                    : t("Procesos con más CPU")}
               </div>
               {relevantProcesses.length === 0 ? (
-                <div className="text-[11.5px] text-faint">Sin actividad destacada.</div>
+                <div className="text-[11.5px] text-faint">{t("Sin actividad destacada.")}</div>
               ) : (
                 <div className="flex flex-col gap-1">
                   {relevantProcesses.map((proc) => (

@@ -14,10 +14,12 @@ import { SettingsView } from "./views/SettingsView";
 import { startOfTodayMs } from "./lib/format";
 import { api, errorMessage, onAnomaly, onTick } from "./lib/ipc";
 import type { LiveSnapshot, ProcessInspectionTarget, RuntimeInfo, Settings } from "./lib/types";
+import { useI18n } from "./lib/i18n";
 
 const HISTORY_SECONDS = 120;
 
 export default function App() {
+  const { t } = useI18n();
   const [view, setView] = useState<ViewId>("live");
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -132,14 +134,14 @@ export default function App() {
     setBookmarkBusy(true);
     try {
       const incident = await api.createBookmark(null, 120);
-      showToast(`Marcador #${incident.id} guardado (últimos 2 min congelados en Post-Mortem)`, "success");
+      showToast(t("Marcador #{id} guardado (últimos 2 min congelados en Post-Mortem)", { id: incident.id }), "success");
       void refreshCounts();
     } catch (err) {
-      showToast(`No se pudo crear el marcador: ${errorMessage(err)}`, "error");
+      showToast(t("No se pudo crear el marcador: {error}", { error: errorMessage(err) }), "error");
     } finally {
       setBookmarkBusy(false);
     }
-  }, [bookmarkBusy, refreshCounts, showToast]);
+  }, [bookmarkBusy, refreshCounts, showToast, t]);
 
   // Global Ctrl+Shift+B shortcut to drop a BlackBox bookmark anytime.
   useEffect(() => {
@@ -164,7 +166,7 @@ export default function App() {
         <div className="panel max-w-md px-6 py-5">
           <div className="flex items-center gap-2 text-[13px] font-medium text-critical">
             <CircleAlert className="h-4 w-4" />
-            No se pudo iniciar la interfaz
+            {t("No se pudo iniciar la interfaz")}
           </div>
           <p className="mt-2 text-[12px] leading-relaxed break-words text-muted">
             {bootstrapError}
@@ -174,7 +176,7 @@ export default function App() {
             onClick={() => window.location.reload()}
             className="mt-4 inline-flex h-8 items-center rounded-md border border-line bg-white/[0.03] px-3 text-[11.5px] text-zinc-200 transition-colors hover:bg-white/[0.06]"
           >
-            Reintentar
+            {t("Reintentar")}
           </button>
         </div>
       </div>
@@ -185,7 +187,7 @@ export default function App() {
     return (
       <div className="flex h-full items-center justify-center gap-2.5 text-[12.5px] text-muted">
         <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-        Iniciando BlackBox…
+        {t("Iniciando BlackBox…")}
       </div>
     );
   }

@@ -13,6 +13,7 @@ pub mod shutdown;
 pub mod state;
 pub mod storage;
 pub mod telemetry;
+pub mod tray;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,7 @@ use crate::state::{AppState, SettingsStore};
 use crate::storage::{repository, Db};
 use crate::telemetry::collector;
 use crate::telemetry::sensors::SensorHandle;
+use crate::tray::{system_language, tray_texts, TrayMenu};
 
 pub const MAIN_WINDOW: &str = "main";
 pub const TRAY_ID: &str = "blackbox-tray";
@@ -144,15 +146,20 @@ fn fit_main_window(window: &tauri::WebviewWindow) {
 
 /// Tray icon: left click opens the window, right click shows Open / Quit.
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, "open", "Abrir BlackBox", true, None::<&str>)?;
-    let bookmark_item =
-        MenuItem::with_id(app, "bookmark", "Marcar momento (Caja Negra)", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+    let texts = tray_texts(system_language());
+    let open_item = MenuItem::with_id(app, "open", texts.open, true, None::<&str>)?;
+    let bookmark_item = MenuItem::with_id(app, "bookmark", texts.bookmark, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", texts.quit, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &bookmark_item, &quit_item])?;
+    app.manage(TrayMenu {
+        open: open_item.clone(),
+        bookmark: bookmark_item.clone(),
+        quit: quit_item.clone(),
+    });
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip("BlackBox — monitor de telemetría")
+        .tooltip(texts.tooltip)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app),
@@ -419,6 +426,7 @@ pub fn run() {
             commands::list_anomaly_analyses,
             commands::request_hermes_analysis,
             commands::get_hardware_profile,
+            commands::set_tray_language,
         ]);
 
     let app = builder

@@ -1,3 +1,5 @@
+import { translate, type Lang } from "./i18n";
+
 function pad2(value: number): string {
   return value < 10 ? `0${value}` : String(value);
 }
@@ -78,64 +80,171 @@ export function episodeDurationLabel(startedAt: number, endedAt: number | null, 
   return rest > 0 ? `${minutes} min ${rest} s` : `${minutes} min`;
 }
 
-export const ANOMALY_KIND_LABELS: Record<string, string> = {
-  ssd_latency: "Latencia SSD",
-  cpu_sustained: "CPU sostenida",
-  ram_pressure: "Presión de RAM",
-  thermal: "Térmica",
-  fan_load: "Ventilador",
-  cpu_throttle: "CPU limitada",
-};
-
-export function kindLabel(kind: string): string {
-  return ANOMALY_KIND_LABELS[kind] ?? kind;
+export function kindLabel(kind: string, lang: Lang = "es"): string {
+  switch (kind) {
+    case "ssd_latency":
+      return translate(lang, "Latencia SSD");
+    case "cpu_sustained":
+      return translate(lang, "CPU sostenida");
+    case "ram_pressure":
+      return translate(lang, "Presión de RAM");
+    case "thermal":
+      return translate(lang, "Térmica");
+    case "fan_load":
+      return translate(lang, "Ventilador");
+    case "cpu_throttle":
+      return translate(lang, "CPU limitada");
+    default:
+      return kind;
+  }
 }
 
-export function severityLabel(severity: string): string {
+export function severityLabel(severity: string, lang: Lang = "es"): string {
   switch (severity) {
     case "critical":
-      return "Crítico";
+      return translate(lang, "Crítico");
     case "warning":
-      return "Advertencia";
+      return translate(lang, "Advertencia");
     default:
       return severity;
   }
 }
 
-export function incidentKindLabel(kind: string): string {
+export function incidentKindLabel(kind: string, lang: Lang = "es"): string {
   switch (kind) {
     case "sudden_shutdown":
-      return "Apagado súbito / congelamiento";
+      return translate(lang, "Apagado súbito / congelamiento");
     case "app_terminated":
-      return "Cierre anormal de la app";
+      return translate(lang, "Cierre anormal de la app");
     case "manual_bookmark":
-      return "Marcador manual";
+      return translate(lang, "Marcador manual");
     default:
-      return "Cierre inesperado";
+      return translate(lang, "Cierre inesperado");
   }
 }
 
-export function eventScopeLabel(scope: string): string {
+export function eventScopeLabel(scope: string, lang: Lang = "es"): string {
   switch (scope) {
     case "around_heartbeat":
-      return "Alrededor del último latido";
+      return translate(lang, "Alrededor del último latido");
     case "boot":
-      return "Arranque siguiente";
+      return translate(lang, "Arranque siguiente");
     default:
       return scope;
   }
 }
 
-export function eventLevelLabel(level: number): string {
+export function eventLevelLabel(level: number, lang: Lang = "es"): string {
   switch (level) {
     case 1:
-      return "Crítico";
+      return translate(lang, "Crítico");
     case 2:
-      return "Error";
+      return translate(lang, "Error");
     case 3:
-      return "Advertencia";
+      return translate(lang, "Advertencia");
     default:
-      return "Información";
+      return translate(lang, "Información");
+  }
+}
+
+/**
+ * Display-only English rendering of engine-generated anomaly messages
+ * (the stored record stays untouched and remains the source of truth). Unknown
+ * patterns — Hermes text, user notes — fall back to the original message.
+ */
+export function anomalyMessage(kind: string, message: string, lang: Lang = "es"): string {
+  if (lang !== "en") return message;
+  let match: RegExpMatchArray | null;
+  switch (kind) {
+    case "ssd_latency":
+      match = message.match(
+        /^Pico de latencia SSD: ([\d.]+) ms con solo ([\d.]+) MB\/s(?: — Proceso top: (.+))?$/,
+      );
+      if (!match) break;
+      return (
+        translate(lang, "Pico de latencia SSD: {ms} ms con solo {mbps} MB/s", {
+          ms: match[1],
+          mbps: match[2],
+        }) + (match[3] ? translate(lang, " — Proceso top: {process}", { process: match[3] }) : "")
+      );
+    case "ram_pressure":
+      match = message.match(/^Presión de memoria: ([\d.]+)% de RAM en uso(?: — Proceso top: (.+))?$/);
+      if (!match) break;
+      return (
+        translate(lang, "Presión de memoria: {pct}% de RAM en uso", { pct: match[1] }) +
+        (match[2] ? translate(lang, " — Proceso top: {process}", { process: match[2] }) : "")
+      );
+    case "thermal":
+      match = message.match(/^Temperatura elevada: ([\d.]+) °C \((.+)\)$/);
+      if (!match) break;
+      return translate(lang, "Temperatura elevada: {value} °C ({sensor})", {
+        value: match[1],
+        sensor: match[2],
+      });
+    case "cpu_sustained":
+      match = message.match(
+        /^CPU sostenida: pico de ([\d.]+)% durante ([\d.]+) s(?: — Proceso top: (.+))?$/,
+      );
+      if (!match) break;
+      return (
+        translate(lang, "CPU sostenida: pico de {value}% durante {seconds} s", {
+          value: match[1],
+          seconds: match[2],
+        }) + (match[3] ? translate(lang, " — Proceso top: {process}", { process: match[3] }) : "")
+      );
+    case "fan_load":
+      match = message.match(
+        /^Carga sostenida de CPU: ([\d.]+)% promedio en ([\d.]+) s(?: — Proceso top: (.+))? \(posible ventilador alto\)(?: · Ventilador: (\d+) rpm)?$/,
+      );
+      if (!match) break;
+      return (
+        translate(lang, "Carga sostenida de CPU: {value}% promedio en {seconds} s", {
+          value: match[1],
+          seconds: match[2],
+        }) +
+        (match[3] ? translate(lang, " — Proceso top: {process}", { process: match[3] }) : "") +
+        translate(lang, " (posible ventilador alto)") +
+        (match[4] ? translate(lang, " · Ventilador: {rpm} rpm", { rpm: match[4] }) : "")
+      );
+    case "cpu_throttle":
+      match = message.match(
+        /^CPU limitada: ([\d.]+) MHz con carga ([\d.]+)% durante ([\d.]+) s(?: · (\d+) °C)?(?: — Proceso top: (.+))?$/,
+      );
+      if (!match) break;
+      return (
+        translate(lang, "CPU limitada: {mhz} MHz con carga {pct}% durante {seconds} s", {
+          mhz: match[1],
+          pct: match[2],
+          seconds: match[3],
+        }) +
+        (match[4] ? translate(lang, " · {temp} °C", { temp: match[4] }) : "") +
+        (match[5] ? translate(lang, " — Proceso top: {process}", { process: match[5] }) : "")
+      );
+    default:
+      break;
+  }
+  return message;
+}
+
+/** Display-only English rendering of engine-generated incident headlines. */
+export function incidentHeadline(kind: string, headline: string, lang: Lang = "es"): string {
+  if (lang !== "en") return headline;
+  switch (kind) {
+    case "sudden_shutdown":
+      return translate(lang, "Congelamiento o apagado súbito detectado");
+    case "app_terminated":
+      return translate(lang, "La aplicación terminó de forma anormal (Windows siguió encendido)");
+    case "manual_bookmark": {
+      if (headline === "Marcador manual de Caja Negra") {
+        return translate(lang, "Marcador manual de Caja Negra");
+      }
+      const match = headline.match(/^Marcador: (.+)$/);
+      return match
+        ? translate(lang, "Marcador: {note}", { note: match[1] })
+        : headline;
+    }
+    default:
+      return translate(lang, "Cierre inesperado detectado");
   }
 }
 

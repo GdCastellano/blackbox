@@ -18,11 +18,13 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Toast, useToast } from "../components/ui/Toast";
 import { useAnomalies } from "../hooks/useAnomalies";
 import {
+  anomalyMessage,
   episodeDurationLabel,
   fmtNum,
   kindLabel,
   smartTime,
 } from "../lib/format";
+import { translate, useI18n, type Lang } from "../lib/i18n";
 import { api, errorMessage, onAnomaly } from "../lib/ipc";
 import type {
   AlertSuppression,
@@ -33,36 +35,23 @@ import type {
   Settings,
 } from "../lib/types";
 
-function analysisVerdictMeta(verdict: string): { label: string; tone: BadgeTone } {
+function analysisVerdictMeta(
+  verdict: string,
+  lang: Lang,
+): { label: string; tone: BadgeTone } {
   switch (verdict) {
     case "benign":
-      return { label: "Normal", tone: "healthy" };
+      return { label: translate(lang, "Normal"), tone: "healthy" };
     case "expected":
-      return { label: "Esperada", tone: "healthy" };
+      return { label: translate(lang, "Esperada"), tone: "healthy" };
     case "suspicious":
-      return { label: "Sospechosa", tone: "warning" };
+      return { label: translate(lang, "Sospechosa"), tone: "warning" };
     case "malicious":
-      return { label: "Maliciosa", tone: "critical" };
+      return { label: translate(lang, "Maliciosa"), tone: "critical" };
     default:
-      return { label: "Info", tone: "neutral" };
+      return { label: translate(lang, "Info"), tone: "neutral" };
   }
 }
-
-const KIND_FILTERS = [
-  { value: "all", label: "Todas" },
-  { value: "ssd_latency", label: "SSD" },
-  { value: "cpu_sustained", label: "CPU" },
-  { value: "ram_pressure", label: "RAM" },
-  { value: "thermal", label: "Térmica" },
-  { value: "fan_load", label: "Ventilador" },
-  { value: "cpu_throttle", label: "CPU limitada" },
-];
-
-const SEVERITY_FILTERS = [
-  { value: "all", label: "Todas" },
-  { value: "warning", label: "Advertencia" },
-  { value: "critical", label: "Crítico" },
-];
 
 function Segmented({
   options,
@@ -121,34 +110,35 @@ function AnomalyDetails({
   onInspectProcess: (target: ProcessInspectionTarget) => void;
   onJumpToTimeline: (ts: number) => void;
 }) {
+  const { t, lang } = useI18n();
   const context: AnomalyContext = anomaly.context ?? {};
   const chips: { label: string; value: string }[] = [
-    { label: "CPU", value: context.cpuPct != null ? `${context.cpuPct.toFixed(1)} %` : "—" },
-    { label: "RAM", value: context.ramPct != null ? `${context.ramPct.toFixed(1)} %` : "—" },
+    { label: t("CPU"), value: context.cpuPct != null ? `${context.cpuPct.toFixed(1)} %` : "—" },
+    { label: t("RAM"), value: context.ramPct != null ? `${context.ramPct.toFixed(1)} %` : "—" },
     {
-      label: "Latencia disco",
+      label: t("Latencia disco"),
       value: context.diskLatencyMs != null ? `${context.diskLatencyMs.toFixed(1)} ms` : "—",
     },
-    { label: "Cola de disco", value: fmtNum(context.diskQueueLength, 2) },
+    { label: t("Cola de disco"), value: fmtNum(context.diskQueueLength, 2) },
     {
-      label: "Lectura / Escritura",
+      label: t("Lectura / Escritura"),
       value: `${fmtNum(context.diskReadMbS, 2)} / ${fmtNum(context.diskWriteMbS, 2)} MB/s`,
     },
     {
-      label: "Disco activo",
+      label: t("Disco activo"),
       value: context.diskBusyPct != null ? `${context.diskBusyPct.toFixed(0)} %` : "—",
     },
     {
-      label: "Temp CPU / SSD",
+      label: t("Temp CPU / SSD"),
       value:
         context.cpuTempC != null || context.ssdTempC != null
           ? `${fmtNum(context.cpuTempC, 1)} / ${fmtNum(context.ssdTempC, 1)} °C`
           : "—",
     },
-    { label: "Pico", value: smartTime(anomaly.peakAt) },
+    { label: t("Pico"), value: smartTime(anomaly.peakAt) },
   ];
   if (context.fanRpm != null) {
-    chips.push({ label: "Ventilador", value: `${Math.round(context.fanRpm)} rpm` });
+    chips.push({ label: t("Ventilador"), value: `${Math.round(context.fanRpm)} rpm` });
   }
 
   const processes = context.topProcesses ?? (context.topProcess ? [context.topProcess] : []);
@@ -160,13 +150,13 @@ function AnomalyDetails({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <HermesIcon size={18} />
-              <span className="label text-zinc-200">Opinión de Hermes</span>
-              <Badge tone={analysisVerdictMeta(analysis.verdict).tone}>
-                {analysisVerdictMeta(analysis.verdict).label}
+              <span className="label text-zinc-200">{t("Opinión de Hermes")}</span>
+              <Badge tone={analysisVerdictMeta(analysis.verdict, lang).tone}>
+                {analysisVerdictMeta(analysis.verdict, lang).label}
               </Badge>
               {analysis.confidence != null ? (
                 <span className="num text-[10.5px] text-faint">
-                  {Math.round(analysis.confidence * 100)}% conf.
+                  {t("{pct}% conf.", { pct: Math.round(analysis.confidence * 100) })}
                 </span>
               ) : null}
             </div>
@@ -177,13 +167,13 @@ function AnomalyDetails({
             <dl className="mt-2 grid grid-cols-1 gap-2 border-t border-line-soft/70 pt-2 text-[11.5px] sm:grid-cols-2">
               {analysis.rootCause ? (
                 <div>
-                  <dt className="label">Causa probable</dt>
+                  <dt className="label">{t("Causa probable")}</dt>
                   <dd className="mt-0.5 text-muted">{analysis.rootCause}</dd>
                 </div>
               ) : null}
               {analysis.recommendation ? (
                 <div>
-                  <dt className="label">Recomendación</dt>
+                  <dt className="label">{t("Recomendación")}</dt>
                   <dd className="mt-0.5 text-zinc-200">{analysis.recommendation}</dd>
                 </div>
               ) : null}
@@ -193,7 +183,9 @@ function AnomalyDetails({
       ) : null}
 
       {anomaly.message ? (
-        <p className="mb-3 text-[12px] leading-snug text-zinc-200">{anomaly.message}</p>
+        <p className="mb-3 text-[12px] leading-snug text-zinc-200">
+          {anomalyMessage(anomaly.kind, anomaly.message, lang)}
+        </p>
       ) : null}
 
       <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-4">
@@ -207,7 +199,7 @@ function AnomalyDetails({
 
       {processes.length > 0 ? (
         <div className="mt-3">
-          <div className="label mb-1.5">Procesos involucrados</div>
+          <div className="label mb-1.5">{t("Procesos involucrados")}</div>
           <div className="flex flex-col gap-1">
             {processes.map((process) => (
               <button
@@ -223,7 +215,7 @@ function AnomalyDetails({
                 <span>CPU {process.cpuPct.toFixed(1)}%</span>
                 <span>RAM {process.ramMb.toFixed(1)} MB</span>
                 <span>
-                  L/E {process.diskReadMbS.toFixed(2)}/{process.diskWriteMbS.toFixed(2)} MB/s
+                  {t("L/E")} {process.diskReadMbS.toFixed(2)}/{process.diskWriteMbS.toFixed(2)} MB/s
                 </span>
                 <Search className="h-3 w-3 text-faint opacity-0 transition-opacity group-hover:opacity-100" />
               </button>
@@ -236,13 +228,16 @@ function AnomalyDetails({
         <div className="mt-3 flex items-start gap-2 rounded-md border border-line-soft bg-white/[0.015] px-3 py-2 text-[11.5px] leading-relaxed text-muted">
           <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full bg-healthy" />
           <span>
-            Suprimida por aprendizaje ({smartTime(suppression.createdAt)}): {suppression.reason}
+            {t("Suprimida por aprendizaje ({time}): {reason}", {
+              time: smartTime(suppression.createdAt),
+              reason: suppression.reason,
+            })}
           </span>
         </div>
       ) : null}
 
       <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line-soft pt-3">
-        <span className="label">Feedback</span>
+        <span className="label">{t("Feedback")}</span>
         <button
           type="button"
           disabled={feedbackBusy}
@@ -254,7 +249,7 @@ function AnomalyDetails({
           ) : (
             <Check className="h-3.5 w-3.5" />
           )}
-          Es normal
+          {t("Es normal")}
         </button>
         <button
           type="button"
@@ -263,7 +258,7 @@ function AnomalyDetails({
           className="inline-flex h-7 items-center gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2.5 text-[11.5px] font-medium text-warning transition-colors hover:bg-warning/20 disabled:opacity-40"
         >
           <ShieldAlert className="h-3.5 w-3.5" />
-          Sospechosa
+          {t("Sospechosa")}
         </button>
         <button
           type="button"
@@ -276,7 +271,7 @@ function AnomalyDetails({
           ) : (
             <HermesIcon size={14} />
           )}
-          {analysis ? "Re-analizar con Hermes" : "Analizar con Hermes"}
+          {analysis ? t("Re-analizar con Hermes") : t("Analizar con Hermes")}
         </button>
         <button
           type="button"
@@ -284,7 +279,7 @@ function AnomalyDetails({
           className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:bg-white/[0.06]"
         >
           <History className="h-3.5 w-3.5 text-faint" />
-          Ver en línea de tiempo
+          {t("Ver en línea de tiempo")}
         </button>
       </div>
     </div>
@@ -316,6 +311,7 @@ function AnomalyRow({
   onInspectProcess: (target: ProcessInspectionTarget) => void;
   onJumpToTimeline: (ts: number) => void;
 }) {
+  const { t, lang } = useI18n();
   const critical = anomaly.severity === "critical";
   const ongoing = anomaly.endedAt == null;
   const tone: BadgeTone = critical ? "critical" : "warning";
@@ -336,20 +332,22 @@ function AnomalyRow({
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <Badge tone={tone}>{kindLabel(anomaly.kind)}</Badge>
+            <Badge tone={tone}>{kindLabel(anomaly.kind, lang)}</Badge>
             {anomaly.topProcessName ? (
               <span className="truncate text-[12.5px] font-medium text-ink">
                 {anomaly.topProcessName}
               </span>
             ) : (
-              <span className="truncate text-[12.5px] text-zinc-200">{anomaly.message}</span>
+              <span className="truncate text-[12.5px] text-zinc-200">
+                {anomalyMessage(anomaly.kind, anomaly.message, lang)}
+              </span>
             )}
-            {ongoing ? <Badge tone="warning">en curso</Badge> : null}
-            {suppression ? <Badge tone="neutral">suprimida</Badge> : null}
+            {ongoing ? <Badge tone="warning">{t("en curso")}</Badge> : null}
+            {suppression ? <Badge tone="neutral">{t("suprimida")}</Badge> : null}
             {analysis ? (
-              <Badge tone={analysisVerdictMeta(analysis.verdict).tone}>
+              <Badge tone={analysisVerdictMeta(analysis.verdict, lang).tone}>
                 <HermesIcon size={12} />
-                Hermes · {analysisVerdictMeta(analysis.verdict).label}
+                Hermes · {analysisVerdictMeta(analysis.verdict, lang).label}
               </Badge>
             ) : null}
           </div>
@@ -358,7 +356,11 @@ function AnomalyRow({
               {fmtNum(anomaly.value, digits)} {anomaly.unit}
             </span>
             <span className="text-faint">
-              umbral {fmtNum(anomaly.threshold, digits)} {anomaly.unit} ({fmtNum(anomaly.score, 2)}×)
+              {t("umbral {value} {unit} ({score}×)", {
+                value: fmtNum(anomaly.threshold, digits),
+                unit: anomaly.unit,
+                score: fmtNum(anomaly.score, 2),
+              })}
             </span>
             <span className="text-faint">
               {episodeDurationLabel(anomaly.startedAt, anomaly.endedAt, anomaly.peakAt)}
@@ -398,6 +400,7 @@ export function AnomaliesView({
   onInspectProcess: (target: ProcessInspectionTarget) => void;
   onJumpToTimeline: (ts: number) => void;
 }) {
+  const { t, lang } = useI18n();
   const [kind, setKind] = useState("all");
   const [severity, setSeverity] = useState("all");
   const [showRules, setShowRules] = useState(false);
@@ -408,6 +411,20 @@ export function AnomaliesView({
   const [analysisBusyId, setAnalysisBusyId] = useState<number | null>(null);
   const { items, loading, error, reload } = useAnomalies(kind, severity);
   const { toast, showToast, dismiss } = useToast();
+  const kindFilters = [
+    { value: "all", label: t("Todas") },
+    { value: "ssd_latency", label: t("SSD") },
+    { value: "cpu_sustained", label: t("CPU") },
+    { value: "ram_pressure", label: t("RAM") },
+    { value: "thermal", label: t("Térmica") },
+    { value: "fan_load", label: t("Ventilador") },
+    { value: "cpu_throttle", label: t("CPU limitada") },
+  ];
+  const severityFilters = [
+    { value: "all", label: t("Todas") },
+    { value: "warning", label: t("Advertencia") },
+    { value: "critical", label: t("Crítico") },
+  ];
 
   const refreshMeta = useCallback(() => {
     api
@@ -456,16 +473,21 @@ export function AnomaliesView({
       const result = await api.requestHermesAnalysis(anomaly.id);
       if (result.ok) {
         showToast(
-          "Enviada a Hermes. Su diagnóstico aparecerá acá apenas termine la investigación.",
+          t("Enviada a Hermes. Su diagnóstico aparecerá acá apenas termine la investigación."),
           "success",
         );
         window.setTimeout(refreshMeta, 4000);
         window.setTimeout(refreshMeta, 10000);
       } else {
-        showToast(`Hermes no aceptó la solicitud: ${result.error ?? "error"}`, "error");
+        showToast(
+          t("Hermes no aceptó la solicitud: {error}", {
+            error: result.error ?? t("error"),
+          }),
+          "error",
+        );
       }
     } catch (err) {
-      showToast(`No se pudo contactar a Hermes: ${errorMessage(err)}`, "error");
+      showToast(t("No se pudo contactar a Hermes: {error}", { error: errorMessage(err) }), "error");
     } finally {
       setAnalysisBusyId(null);
     }
@@ -481,22 +503,27 @@ export function AnomaliesView({
       const rule = await api.recordFeedback(anomaly.id, verdict, reason);
       if (verdict === "benign") {
         showToast(
-          `Aprendido: ${kindLabel(rule.kind)} en ${rule.processName}. ` +
-            (rule.autoSuppress
-              ? "Las próximas alertas iguales se suprimirán."
-              : "Hace falta otra confirmación para suprimir automáticamente."),
+          t("Aprendido: {kind} en {process}. {next}", {
+            kind: kindLabel(rule.kind, lang),
+            process: rule.processName,
+            next: rule.autoSuppress
+              ? t("Las próximas alertas iguales se suprimirán.")
+              : t("Hace falta otra confirmación para suprimir automáticamente."),
+          }),
           "success",
         );
       } else {
         showToast(
-          `Marcada como sospechosa: ${rule.processName}. Las próximas alertas iguales te seguirán avisando.`,
+          t("Marcada como sospechosa: {process}. Las próximas alertas iguales te seguirán avisando.", {
+            process: rule.processName,
+          }),
           "info",
         );
       }
       refreshMeta();
       reload();
     } catch (err) {
-      showToast(`No se pudo registrar el feedback: ${errorMessage(err)}`, "error");
+      showToast(t("No se pudo registrar el feedback: {error}", { error: errorMessage(err) }), "error");
     } finally {
       setFeedbackBusyId(null);
     }
@@ -505,11 +532,11 @@ export function AnomaliesView({
   return (
     <div>
       <ViewHeader
-        title="Anomalías"
+        title={t("Anomalías")}
         actions={
           <div className="flex items-center gap-2">
             <span className="num text-[11px] text-faint">
-              {items.length} evento{items.length === 1 ? "" : "s"}
+              {items.length === 1 ? t("1 evento") : t("{n} eventos", { n: items.length })}
             </span>
             <button
               type="button"
@@ -522,7 +549,7 @@ export function AnomaliesView({
               }`}
             >
               <SlidersHorizontal className="h-3 w-3" />
-              Umbrales
+              {t("Umbrales")}
             </button>
             <button
               type="button"
@@ -530,8 +557,8 @@ export function AnomaliesView({
                 reload();
                 refreshMeta();
               }}
-              title="Actualizar"
-              aria-label="Actualizar feed de anomalías"
+              title={t("Actualizar")}
+              aria-label={t("Actualizar feed de anomalías")}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-white/[0.02] text-muted transition-colors hover:bg-white/[0.05] hover:text-ink"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -542,50 +569,59 @@ export function AnomaliesView({
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
         <Segmented
-          options={KIND_FILTERS}
+          options={kindFilters}
           value={kind}
           onChange={setKind}
-          ariaLabel="Filtrar por tipo de anomalía"
+          ariaLabel={t("Filtrar por tipo de anomalía")}
         />
         <Segmented
-          options={SEVERITY_FILTERS}
+          options={severityFilters}
           value={severity}
           onChange={setSeverity}
-          ariaLabel="Filtrar por severidad"
+          ariaLabel={t("Filtrar por severidad")}
         />
       </div>
 
       {showRules ? (
         <div className="panel mb-3 grid grid-cols-2 gap-x-4 gap-y-2 px-4 py-3 text-[11px] sm:grid-cols-3">
           <div>
-            <span className="label">SSD</span>
+            <span className="label">{t("SSD")}</span>
             <div className="num mt-0.5 text-muted">
               &gt; {settings.ssdLatencyMs} ms (&lt; {settings.ssdThroughputCeilingMbS} MB/s)
             </div>
           </div>
           <div>
-            <span className="label">CPU sostenida</span>
+            <span className="label">{t("CPU sostenida")}</span>
             <div className="num mt-0.5 text-muted">
-              &gt; {settings.cpuSustainedPct}% por {settings.cpuSustainedSeconds} s
+              {t("> {pct}% por {secs} s", {
+                pct: settings.cpuSustainedPct,
+                secs: settings.cpuSustainedSeconds,
+              })}
             </div>
           </div>
           <div>
-            <span className="label">RAM / Térmica</span>
+            <span className="label">{t("RAM / Térmica")}</span>
             <div className="num mt-0.5 text-muted">
               &gt; {settings.ramPressurePct}% · &gt; {settings.thermalLimitC} °C
             </div>
           </div>
           <div>
-            <span className="label">Ventilador</span>
+            <span className="label">{t("Ventilador")}</span>
             <div className="num mt-0.5 text-muted">
-              CPU &gt; {settings.fanLoadCpuPct}% en {settings.fanLoadWindowSeconds} s
+              {t("CPU > {pct}% en {secs} s", {
+                pct: settings.fanLoadCpuPct,
+                secs: settings.fanLoadWindowSeconds,
+              })}
             </div>
           </div>
           <div className="col-span-2">
-            <span className="label">CPU limitada</span>
+            <span className="label">{t("CPU limitada")}</span>
             <div className="num mt-0.5 text-muted">
-              ≤ {settings.cpuThrottleMaxMhz} MHz con carga ≥ {settings.cpuThrottleLoadPct}% por{" "}
-              {settings.cpuThrottleSeconds} s
+              {t("≤ {mhz} MHz con carga ≥ {load}% por {secs} s", {
+                mhz: settings.cpuThrottleMaxMhz,
+                load: settings.cpuThrottleLoadPct,
+                secs: settings.cpuThrottleSeconds,
+              })}
             </div>
           </div>
         </div>
@@ -593,18 +629,20 @@ export function AnomaliesView({
 
       {error ? (
         <div className="panel border-critical/30 px-4 py-5 text-[12.5px] text-critical">
-          No se pudieron cargar las anomalías: {error}
+          {t("No se pudieron cargar las anomalías: {error}", { error })}
         </div>
       ) : loading && items.length === 0 ? (
         <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
           <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-          Cargando anomalías...
+          {t("Cargando anomalías...")}
         </div>
       ) : items.length === 0 ? (
         <EmptyState
           icon={Radar}
-          title="Sin anomalías para estos filtros"
-          description="Cuando se supere un umbral, el episodio aparecerá acá con su pico, duración y proceso principal."
+          title={t("Sin anomalías para estos filtros")}
+          description={t(
+            "Cuando se supere un umbral, el episodio aparecerá acá con su pico, duración y proceso principal.",
+          )}
         />
       ) : (
         <div className="panel overflow-hidden">
