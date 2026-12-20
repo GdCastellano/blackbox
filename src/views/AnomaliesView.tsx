@@ -140,6 +140,9 @@ function AnomalyDetails({
   if (context.fanRpm != null) {
     chips.push({ label: t("Ventilador"), value: `${Math.round(context.fanRpm)} rpm` });
   }
+  if (context.acOnline != null) {
+    chips.push({ label: t("Energía"), value: context.acOnline ? t("AC") : t("Batería") });
+  }
 
   const processes = context.topProcesses ?? (context.topProcess ? [context.topProcess] : []);
 

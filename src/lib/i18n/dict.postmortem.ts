@@ -128,4 +128,12 @@ export const postmortemEn: Record<string, string> = {
   "7 d:": "7 d:",
   muestras: "samples",
   "anomalías": "anomalies",
+
+  // Power source summary and charger-change marker
+  "Energía al latido": "Power at heartbeat",
+  "Último cambio de energía": "Last power change",
+  "Cambio de energía {from} → {to} ({when})": "Power change {from} → {to} ({when})",
+  "Cambio de energía reciente": "Recent power change",
+  "en el último segundo": "in the last second",
+  "{seconds} s antes del latido": "{seconds} s before the heartbeat",
 };

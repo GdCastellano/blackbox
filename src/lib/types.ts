@@ -20,6 +20,7 @@ export interface Sample {
   cpuTempC: number | null;
   ssdTempC: number | null;
   fanRpm: number | null;
+  acOnline: boolean | null;
 }
 
 export interface ProcessUsage {
@@ -78,6 +79,7 @@ export interface AnomalyContext {
   cpuTempC?: number | null;
   ssdTempC?: number | null;
   fanRpm?: number | null;
+  acOnline?: boolean | null;
   topProcess?: ContextProcess | null;
   topProcesses?: ContextProcess[];
 }
@@ -134,12 +136,25 @@ export interface IncidentPeaks {
   temperatureC?: number | null;
 }
 
+export interface IncidentPowerChange {
+  from: "ac" | "battery";
+  to: "ac" | "battery";
+  at: number;
+  beforeLastHeartbeatMs: number;
+}
+
+export interface IncidentPowerSource {
+  atHeartbeat: "ac" | "battery" | null;
+  lastChange: IncidentPowerChange | null;
+}
+
 export interface IncidentSummary {
   sampleCount?: number;
   windowSeconds?: number;
   downtimeMs?: number;
   lastSample?: Sample | null;
   topProcessesAtHeartbeat?: ContextProcess[];
+  powerSource?: IncidentPowerSource | null;
   peaks?: IncidentPeaks;
 }
 

@@ -122,6 +122,7 @@ function SensorsBar({
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const sample = latest?.sample;
+  const powerLabel = sample?.acOnline == null ? null : sample.acOnline ? t("AC") : t("Batería");
 
   const primary: { key: string; label: string; value: string }[] = [];
   if (sample?.cpuTempC != null) {
@@ -157,6 +158,11 @@ function SensorsBar({
     <div className="mt-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px]">
         <span className="label mr-1">{t("Sensores")}</span>
+        {powerLabel ? (
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-muted">
+            {t("Energía")} <span className="num text-ink">{powerLabel}</span>
+          </span>
+        ) : null}
         {primary.length > 0 ? (
           <>
             {primary.map((item) => (

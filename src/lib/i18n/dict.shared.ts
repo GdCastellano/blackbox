@@ -73,4 +73,8 @@ export const sharedEn: Record<string, string> = {
   "Cierre inesperado detectado": "Unexpected exit detected",
   "Marcador manual de Caja Negra": "Manual BlackBox bookmark",
   "Marcador: {note}": "Bookmark: {note}",
+
+  // Power source labels (Live Monitor, Anomalies, Post-Mortem)
+  "Energía": "Power",
+  "AC": "AC",
 };
