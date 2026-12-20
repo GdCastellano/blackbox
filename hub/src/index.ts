@@ -7,11 +7,24 @@
  * Endpoints:
  *   GET  /                     -> Installable dark-mode Fleet PWA
  *   GET  /manifest.webmanifest -> Web App Manifest
+ *   GET  /icon-192.png, /icon-512.png -> PWA icons
+ *   GET  /sw.js                -> Service worker (pass-through)
  *   GET  /health               -> Public liveness check
  *   POST /api/ingest           -> Machine heartbeat + optional anomaly (auth)
  *   GET  /api/fleet            -> Fleet snapshot + recent anomalies (auth)
  *   POST /mcp                  -> Fleet MCP JSON-RPC 2.0 endpoint (auth)
  */
+
+import {
+  ANOMALY_RETENTION_MS,
+  MANIFEST,
+  SW_JS,
+  handleMcpRpc,
+  isAuthorized,
+  jsonResponse,
+  parseIngest,
+  type FleetSnapshot,
+} from "./lib";
 
 interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
@@ -23,50 +36,32 @@ interface D1Database {
   prepare(query: string): D1PreparedStatement;
 }
 
-export interface Env {
+interface Env {
   DB: D1Database;
   HUB_SECRET?: string;
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+
+const ICON_192_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAYAAABS3GwHAAAEIElEQVR42u3dMZbTQBBF0U7nkLBllsXWnEBMAkiWu35X3eCFjA/yv/ZYtjzr6+vbL2lqy0EQABIAEgASABIAEgASABIAEgASABIAEgASABIAEgASABIAEgASABIAEgASAM/0er0UGAAGr8NALMPXZAjL8DUZwjJ8TYawjF+TESzD12QI68TxO3/d66TFSABGD0PC/bvSD44xzYEAgOGPhjACgPFDkHTfL+PX5A1EATAQCNoCMH4l7iECgEFA0BqAR3+l7mJ59NfkZ4Hl0V+TnwWWR39NfhYAQAAAIACMv7TvP3/8EQR7tgJA2PCnIgDA+EcjAACA0QgAAAAAAAAAAADjBwAAAAAAAIAxCAAAAAAAAAAAAAAAAMD4AQAAgDEIAAAAAAByxwoAAKMAfHKEAABw9K8oAADQFsCnx3h3/N0RAAAAAAAAAAAArT+hCQAALQDcHSMAAEQC2DXGdwF0RQDAAABPjB8AAAAAAIATP5oAAACtAFwdIwAAAAABAEkAdg3xyfEDAAAAAABQPf4rYwQAAAAAAAAAAAAIALB7jFd+1kQEADQGcPVn7YAHAADbEFz9GbvgATAUwNPjTwRw2q9RAIRe9dUdQAoCAEKv+koG8LfbPe2sEgAAPPYrzImnVgEIvej93QHd/fcVACoRABB80fuOMT75IvbEN9kAACAGQAUCAIK/8ycZwF2saQgACP7Onx3/dveL5zQEAGx80+qTpxWfPBefAGAXIAACxl8FoOKMVRoCAALGD0AdAgCCx58O4M6bdmnHF4AmACo/1Jb+jAHAwQBO+FBb+otmAIIBVH2KdDeAyuMNQPCL4NTLGtNe5HsR3PA0aOqFNKlXrjkN2uiNsORLKdOvX/ZGWLO/ENMdgG+FAAAAAAAAAAAADvlCrVM/3w9AUwBVj8gAAAAAAAAAAAAAALT7JmkAhiHYeXsAAHA8gFO/8AoAAAAAAIAqAP5ABgAAAABAGgIAABgLoOoLvgAAAAAAAAAAAAAAAACAGgQV33ANAAAtAPzvbQIAQCSAXbcJAABtAfzrdk88jgAMQfDp2z31GAIAwOgAAAAAAAAAAIC2AAwdgJYAup6aBAAAAAAAYOq5eQAAeBuCcQMwDoAAAEAAACAAABAAAAgAAAQAAAIAAAHgThcAEgASAAIAAAEAgAAAQAAcDwACpW8EAAEAgAAo+M9BoOp9rO7C5dE/GgAExt8egGcBpW5iTdIuj/5lACBQ4g6iAEBg/K0BQGD8aff9ciA0+T6PBQDCnOGPA3D1wIDQe/iV9+866SDB0Gv0CffnOvWgqUfV+1unP3rI8FsAgMD4xwMAwfABAMHwAQDB8AEAwuABkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkAAQAA6CAJAAkKb1G81ARrW1akYEAAAAAElFTkSuQmCC";
+const ICON_512_PNG_BASE64 = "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";
+
+async function readJsonBody(request: Request): Promise<{ ok: true; value: unknown } | { ok: false }> {
+  try {
+    return { ok: true, value: await request.json() };
+  } catch {
+    return { ok: false };
   }
-  return diff === 0;
 }
 
-function isAuthorized(request: Request, env: Env): boolean {
-  const expected = env.HUB_SECRET?.trim();
-  if (!expected) return false;
-  const headerToken = request.headers.get("X-BlackBox-Token")?.trim();
-  const auth = request.headers.get("Authorization")?.trim();
-  const bearer = auth?.startsWith("Bearer ") ? auth.slice(7).trim() : null;
-  const provided = headerToken || bearer || "";
-  return provided.length > 0 && timingSafeEqual(provided, expected);
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
+function pngResponse(base64: string): Response {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  return new Response(bytes, {
     headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
+      "Content-Type": "image/png",
+      "Cache-Control": "public, max-age=86400",
     },
   });
 }
-
-const MANIFEST = {
-  name: "BlackBox Fleet",
-  short_name: "BlackBox",
-  description: "Monitor privado de tu laptop y tus VPS (BYOH, 100% tuyo).",
-  start_url: "/",
-  display: "standalone",
-  background_color: "#09090b",
-  theme_color: "#09090b",
-  icons: [],
-};
 
 const PWA_HTML = `<!doctype html>
 <html lang="es">
@@ -75,6 +70,7 @@ const PWA_HTML = `<!doctype html>
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#09090b" />
   <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
   <title>BlackBox Fleet</title>
   <style>
     :root { --bg:#09090b; --panel:#111113; --line:#27272a; --ink:#fafafa; --muted:#a1a1aa; --ok:#10b981; --warn:#f59e0b; --crit:#ef4444; }
@@ -196,11 +192,12 @@ const PWA_HTML = `<!doctype html>
     document.getElementById('refresh').onclick = load;
     load();
     setInterval(load, 10000);
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   </script>
 </body>
 </html>`;
 
-async function getFleetSnapshot(env: Env) {
+async function getFleetSnapshot(env: Env): Promise<FleetSnapshot> {
   const machinesRes = await env.DB.prepare(
     `SELECT machine_id AS machineId, hostname, os, cpu_pct AS cpuPct, ram_pct AS ramPct,
             ram_used_mb AS ramUsedMb, ram_total_mb AS ramTotalMb, load1,
@@ -221,169 +218,112 @@ async function getFleetSnapshot(env: Env) {
   };
 }
 
+async function handleIngest(request: Request, env: Env): Promise<Response> {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return jsonResponse({ error: "invalid JSON" }, 400);
+  const now = Date.now();
+  const result = parseIngest(parsed.value, now);
+  if (!result.ok) return jsonResponse({ error: result.error }, 400);
+  const d = result.data;
+
+  await env.DB.prepare(
+    `INSERT INTO machines (
+       machine_id, hostname, os, cpu_pct, ram_pct, ram_used_mb, ram_total_mb,
+       load1, disk_latency_ms, disk_read_mb_s, disk_write_mb_s, cpu_temp_c,
+       top_process, last_seen_ms
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(machine_id) DO UPDATE SET
+       hostname = excluded.hostname,
+       os = excluded.os,
+       cpu_pct = excluded.cpu_pct,
+       ram_pct = excluded.ram_pct,
+       ram_used_mb = excluded.ram_used_mb,
+       ram_total_mb = excluded.ram_total_mb,
+       load1 = excluded.load1,
+       disk_latency_ms = excluded.disk_latency_ms,
+       disk_read_mb_s = excluded.disk_read_mb_s,
+       disk_write_mb_s = excluded.disk_write_mb_s,
+       cpu_temp_c = excluded.cpu_temp_c,
+       top_process = excluded.top_process,
+       last_seen_ms = excluded.last_seen_ms`,
+  )
+    .bind(
+      d.machineId,
+      d.hostname,
+      d.os,
+      d.cpuPct,
+      d.ramPct,
+      d.ramUsedMb,
+      d.ramTotalMb,
+      d.load1,
+      d.diskLatencyMs,
+      d.diskReadMbS,
+      d.diskWriteMbS,
+      d.cpuTempC,
+      d.topProcess,
+      now,
+    )
+    .run();
+
+  if (d.anomaly) {
+    const a = d.anomaly;
+    // Cap unbounded growth: anomalies older than the retention window are pruned on write.
+    await env.DB.prepare("DELETE FROM fleet_anomalies WHERE ts < ?").bind(now - ANOMALY_RETENTION_MS).run();
+    await env.DB.prepare(
+      `INSERT INTO fleet_anomalies (machine_id, hostname, ts, kind, severity, value, message)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(d.machineId, d.hostname, a.ts, a.kind, a.severity, a.value, a.message)
+      .run();
+  }
+
+  return jsonResponse({ ok: true, ts: now });
+}
+
+async function handleMcp(request: Request, env: Env): Promise<Response> {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return jsonResponse({ error: "invalid JSON" }, 400);
+  return handleMcpRpc(parsed.value, () => getFleetSnapshot(env));
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const path = url.pathname;
 
-    if (request.method === "GET" && url.pathname === "/") {
-      return new Response(PWA_HTML, {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      });
-    }
-
-    if (request.method === "GET" && url.pathname === "/manifest.webmanifest") {
-      return jsonResponse(MANIFEST);
-    }
-
-    if (request.method === "GET" && url.pathname === "/health") {
-      return jsonResponse({ status: "ok", service: "blackbox-hub" });
-    }
-
-    if (!isAuthorized(request, env)) {
-      return jsonResponse({ error: "unauthorized" }, 401);
-    }
-
-    if (request.method === "POST" && url.pathname === "/api/ingest") {
-      const body = (await request.json()) as Record<string, unknown>;
-      const now = Date.now();
-      const machineId = String(body.machineId ?? body.hostname ?? "unknown").slice(0, 128);
-      const hostname = String(body.hostname ?? machineId).slice(0, 128);
-      const os = String(body.os ?? "linux").slice(0, 32);
-      const cpuPct = Number(body.cpuPct ?? 0);
-      const ramPct = Number(body.ramPct ?? 0);
-      const ramUsedMb = Number(body.ramUsedMb ?? 0);
-      const ramTotalMb = Number(body.ramTotalMb ?? 0);
-      const load1 = body.load1 != null ? Number(body.load1) : null;
-      const diskLatencyMs = body.diskLatencyMs != null ? Number(body.diskLatencyMs) : null;
-      const diskReadMbS = body.diskReadMbS != null ? Number(body.diskReadMbS) : null;
-      const diskWriteMbS = body.diskWriteMbS != null ? Number(body.diskWriteMbS) : null;
-      const cpuTempC = body.cpuTempC != null ? Number(body.cpuTempC) : null;
-      const topProcess = body.topProcess ? String(body.topProcess).slice(0, 128) : null;
-
-      await env.DB.prepare(
-        `INSERT INTO machines (
-           machine_id, hostname, os, cpu_pct, ram_pct, ram_used_mb, ram_total_mb,
-           load1, disk_latency_ms, disk_read_mb_s, disk_write_mb_s, cpu_temp_c,
-           top_process, last_seen_ms
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(machine_id) DO UPDATE SET
-           hostname = excluded.hostname,
-           os = excluded.os,
-           cpu_pct = excluded.cpu_pct,
-           ram_pct = excluded.ram_pct,
-           ram_used_mb = excluded.ram_used_mb,
-           ram_total_mb = excluded.ram_total_mb,
-           load1 = excluded.load1,
-           disk_latency_ms = excluded.disk_latency_ms,
-           disk_read_mb_s = excluded.disk_read_mb_s,
-           disk_write_mb_s = excluded.disk_write_mb_s,
-           cpu_temp_c = excluded.cpu_temp_c,
-           top_process = excluded.top_process,
-           last_seen_ms = excluded.last_seen_ms`,
-      )
-        .bind(
-          machineId,
-          hostname,
-          os,
-          cpuPct,
-          ramPct,
-          ramUsedMb,
-          ramTotalMb,
-          load1,
-          diskLatencyMs,
-          diskReadMbS,
-          diskWriteMbS,
-          cpuTempC,
-          topProcess,
-          now,
-        )
-        .run();
-
-      const anomaly = body.anomaly as Record<string, unknown> | undefined;
-      if (anomaly && typeof anomaly.message === "string") {
-        await env.DB.prepare(
-          `INSERT INTO fleet_anomalies (machine_id, hostname, ts, kind, severity, value, message)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-          .bind(
-            machineId,
-            hostname,
-            Number(anomaly.ts ?? now),
-            String(anomaly.kind ?? "unknown").slice(0, 64),
-            String(anomaly.severity ?? "warning").slice(0, 32),
-            Number(anomaly.value ?? 0),
-            String(anomaly.message).slice(0, 500),
-          )
-          .run();
+    if (request.method === "GET") {
+      if (path === "/") {
+        return new Response(PWA_HTML, {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
       }
-
-      return jsonResponse({ ok: true, ts: now });
+      if (path === "/manifest.webmanifest") return jsonResponse(MANIFEST);
+      if (path === "/health") return jsonResponse({ status: "ok", service: "blackbox-hub" });
+      if (path === "/icon-192.png") return pngResponse(ICON_192_PNG_BASE64);
+      if (path === "/icon-512.png") return pngResponse(ICON_512_PNG_BASE64);
+      if (path === "/sw.js") {
+        return new Response(SW_JS, {
+          headers: {
+            "Content-Type": "text/javascript; charset=utf-8",
+            "Cache-Control": "no-cache",
+          },
+        });
+      }
     }
 
-    if (request.method === "GET" && url.pathname === "/api/fleet") {
+    const known = path === "/api/ingest" || path === "/api/fleet" || path === "/mcp";
+    if (!known) return jsonResponse({ error: "not found" }, 404);
+    if (!isAuthorized(request, env)) return jsonResponse({ error: "unauthorized" }, 401);
+
+    if (path === "/api/ingest") {
+      if (request.method !== "POST") return jsonResponse({ error: "method not allowed" }, 405);
+      return handleIngest(request, env);
+    }
+    if (path === "/api/fleet") {
+      if (request.method !== "GET") return jsonResponse({ error: "method not allowed" }, 405);
       return jsonResponse(await getFleetSnapshot(env));
     }
-
-    if (request.method === "POST" && url.pathname === "/mcp") {
-      const rpc = (await request.json()) as {
-        id?: unknown;
-        method?: string;
-        params?: { name?: string };
-      };
-      const id = rpc.id ?? null;
-      if (rpc.method === "initialize") {
-        return jsonResponse({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            protocolVersion: "2025-06-18",
-            capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "blackbox-fleet", version: "0.1.0" },
-          },
-        });
-      }
-      if (rpc.method === "ping") {
-        return jsonResponse({ jsonrpc: "2.0", id, result: {} });
-      }
-      if (rpc.method === "tools/list") {
-        return jsonResponse({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            tools: [
-              {
-                name: "get_fleet_status",
-                description: "Live status of every linked Windows PC and Linux VPS.",
-                inputSchema: { type: "object", properties: {} },
-              },
-              {
-                name: "get_fleet_anomalies",
-                description: "Recent anomalies across the entire BlackBox fleet.",
-                inputSchema: { type: "object", properties: {} },
-              },
-            ],
-          },
-        });
-      }
-      if (rpc.method === "tools/call") {
-        const snapshot = await getFleetSnapshot(env);
-        const payload =
-          rpc.params?.name === "get_fleet_anomalies"
-            ? { anomalies: snapshot.anomalies }
-            : { machines: snapshot.machines };
-        return jsonResponse({
-          jsonrpc: "2.0",
-          id,
-          result: { content: [{ type: "text", text: JSON.stringify(payload) }] },
-        });
-      }
-      return jsonResponse({
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32601, message: "Method not found" },
-      });
-    }
-
-    return jsonResponse({ error: "not found" }, 404);
+    if (request.method !== "POST") return jsonResponse({ error: "use POST" }, 405);
+    return handleMcp(request, env);
   },
 };
