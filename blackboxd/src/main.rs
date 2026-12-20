@@ -141,6 +141,42 @@ fn ascii_bar(pct: f64, width: usize) -> String {
     format!("[{}{}] {:5.1}%", "#".repeat(filled), "-".repeat(empty), clamped)
 }
 
+fn check_latest_github_tag() -> Option<String> {
+    let out = std::process::Command::new("curl")
+        .args([
+            "-fsS",
+            "--max-time",
+            "2",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "https://api.github.com/repos/GdCastellano/blackbox/releases/latest",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    val.get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+}
+
+fn is_newer_semver(current: &str, latest: &str) -> bool {
+    let parse = |s: &str| -> Option<(u32, u32, u32)> {
+        let cleaned = s.trim().trim_start_matches(['v', 'V']);
+        let mut it = cleaned.split('-').next()?.split('.');
+        let major = it.next()?.parse().ok()?;
+        let minor = it.next()?.parse().ok()?;
+        let patch = it.next().unwrap_or("0").parse().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse(current), parse(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => false,
+    }
+}
+
 fn run_terminal_status(db_path: &Path) -> Result<String, String> {
     let conn = init_db(db_path).map_err(|err| format!("failed to open SQLite database: {err}"))?;
     let host = read_hostname();
@@ -154,14 +190,23 @@ fn run_terminal_status(db_path: &Path) -> Result<String, String> {
         .cpu_temp_c
         .map(|t| format!("{t:.1} C"))
         .unwrap_or_else(|| "n/a".into());
+    let current_ver = env!("CARGO_PKG_VERSION");
+    let update_line = check_latest_github_tag()
+        .filter(|tag| is_newer_semver(current_ver, tag))
+        .map(|tag| {
+            format!(
+                "UPDATE New version {tag} available (current v{current_ver}): https://github.com/GdCastellano/blackbox/releases/latest\n"
+            )
+        })
+        .unwrap_or_default();
     Ok(format!(
-        "BlackBox Terminal Status ({host})\n\
+        "BlackBox Terminal Status ({host}) [v{current_ver}]\n\
          --------------------------------------------------\n\
          CPU   {}  (load1: {:.2})\n\
          RAM   {}  ({:.0} / {:.0} MB)\n\
          TEMP  {}\n\
          DISK  R: {:.2} MB/s | W: {:.2} MB/s\n\
-         ALERTS {} anomaly record(s) in {}\n",
+         ALERTS {} anomaly record(s) in {}\n{update_line}",
         ascii_bar(sample.cpu_pct, 20),
         sample.load1,
         ascii_bar(sample.ram_pct, 20),

@@ -1,5 +1,7 @@
+import { useEffect, useState } from "react";
 import {
   Activity,
+  ArrowUpCircle,
   BatteryCharging,
   Bookmark,
   Cpu,
@@ -13,6 +15,7 @@ import {
 
 import { api } from "../../lib/ipc";
 import { useI18n } from "../../lib/i18n";
+import { checkForUpdate, type UpdateInfo } from "../../lib/updateCheck";
 
 export type ViewId = "live" | "hardware" | "postmortem" | "anomalies" | "health" | "settings";
 
@@ -78,6 +81,17 @@ export function Sidebar({
   version: string | null;
 }) {
   const { t } = useI18n();
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void checkForUpdate(version).then((info) => {
+      if (!cancelled && info) setUpdate(info);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [version]);
   return (
     <aside className="flex h-full w-[224px] shrink-0 flex-col border-r border-line bg-[#090a0d] px-3.5 py-4">
       <div className="mb-6 flex items-center gap-2.5 px-1.5">
@@ -135,6 +149,20 @@ export function Sidebar({
       </nav>
 
       <div className="mt-auto flex flex-col gap-2">
+        {update ? (
+          <a
+            href={update.url}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center gap-2 rounded-md border border-healthy/35 bg-healthy/10 px-2.5 py-1.5 text-[11px] font-medium text-healthy transition-colors hover:bg-healthy/15"
+          >
+            <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {t("Actualización")} {update.version}
+            </span>
+          </a>
+        ) : null}
+
         <button
           type="button"
           onClick={() => void api.toggleWidget()}
