@@ -1,26 +1,106 @@
-# BlackBox
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="112" alt="BlackBox icon" />
+</p>
 
-Ultra-lightweight Windows telemetry monitor and **flight recorder** built with Tauri v2 (Rust + React/TypeScript/Tailwind).
+<h1 align="center">BlackBox</h1>
 
-BlackBox samples the machine at 1 Hz, persists every second to SQLite (WAL + `synchronous = FULL`) so the last seconds before a hard freeze survive a power cut, flags micro-anomalies (SSD latency, sustained CPU, RAM pressure, thermals), freezes a post-mortem snapshot when the previous session died uncleanly (plus correlated Windows Event Log records), and exposes a local MCP server for Hermes Agent at `http://127.0.0.1:47821/mcp` (nine read-only telemetry/forensics/sensor/report tools plus two local writers for learning rules and per-anomaly Hermes diagnoses). On new anomalies or post-mortem incidents it sends a signed loopback webhook to Hermes Agent, which investigates with the forensics tools, reports to Telegram, and records what is normal; corroborated benign rules (from Hermes or the user) suppress repeated false alarms while critical or worsening anomalies always alert.
+<p align="center">
+  <b>The flight recorder for your Windows PC.</b><br/>
+  Samples the machine at 1 Hz, survives hard freezes, reconstructs the seconds before a crash,
+  and hands your AI agent read-only forensics over a local MCP server.
+</p>
 
-## Quickstart by environment
+<p align="center">
+  <b>English</b> · <a href="README.es.md">Español</a>
+</p>
 
-### Windows (Desktop app)
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20%C2%B7%20Linux%20daemon-111113?style=flat-square" />
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2.x-24c8db?style=flat-square&logo=tauri&logoColor=white" />
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" />
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=flat-square&logo=react&logoColor=111113" />
+  <img alt="SQLite WAL" src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FULL-003b57?style=flat-square&logo=sqlite&logoColor=white" />
+  <img alt="UI languages" src="https://img.shields.io/badge/UI-English%20%7C%20Espa%C3%B1ol-10b981?style=flat-square" />
+  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/en/live-monitor.png" alt="BlackBox Live Monitor: 1 Hz CPU, RAM, disk latency and I/O with LHM sensor chips and top processes" width="100%" />
+</p>
+
+<p align="center">
+  <a href="#why-blackbox">Why BlackBox</a>
+  ·
+  <a href="#screenshots">Screenshots</a>
+  ·
+  <a href="#quickstart">Quickstart</a>
+  ·
+  <a href="#mcp-server--ai-agents">MCP &amp; agents</a>
+  ·
+  <a href="#hermes-agent--telegram">Hermes &amp; Telegram</a>
+  ·
+  <a href="#architecture--privacy">Architecture</a>
+  ·
+  <a href="#documentation--repo-map">Docs</a>
+</p>
+
+---
+
+## Why BlackBox
+
+Task Manager tells you what is happening *now*. BlackBox tells you what happened **during the freeze**, and gives an AI agent the evidence to explain it.
+
+| | |
+| --- | --- |
+| **1 Hz flight recorder** | CPU, frequency, RAM, SSD latency/throughput/queue, disk I/O and per-process usage every second into SQLite (`WAL` + `synchronous = FULL`), so the last seconds before a hard freeze survive a power cut. |
+| **Micro-anomaly engine** | Detects SSD latency, sustained CPU, RAM pressure, thermals, sustained load (`fan_load`) and CPU throttling (`cpu_throttle`) as folded episodes with the top process, value, score and context. |
+| **Post-mortem reconstruction** | An unclean session creates an incident with the last-60 s timeline, correlated Windows Event Log records, a DVR-style scrubber, manual bookmarks (`Ctrl+Shift+B`) and JSON / Markdown / HTML export. |
+| **Hardware map** | A live blueprint of your laptop: CPU, RAM, NVMe, battery and fan/load state, with per-component status and the processes pushing the CPU. |
+| **Read-only forensics** | Inspect any process from the Live Monitor: executable path, command line, parent chain, SHA-256, Authenticode signature/signer, TCP/UDP endpoints, prevalence and heuristic indicators. |
+| **Battery & thermal audit** | Battery health, capacity and degradation, CPU package temperature/power, GPU load/power, hot samples and throttling episodes, with hourly rollups (via LibreHardwareMonitor 0.9.4). |
+| **Agent-ready MCP** | Loopback MCP server with **11 tools** — 9 read-only telemetry/forensics/sensor/report tools plus 2 local writers for learned rules and Hermes diagnoses. |
+| **Hermes Agent + Telegram** | On new anomalies or post-mortems BlackBox sends a signed loopback webhook to Hermes Agent, which investigates with the MCP tools, answers on Telegram, and records what is normal. |
+| **Tiny footprint** | Release build minimized to tray, measured on Windows 11 x64 over 10 minutes: **0.34 % avg CPU**, **8.66 MB avg / 10.33 MB peak working set**, **0 WebView2 processes** while closed. |
+| **Bilingual UI** | Interface in **English** or **Spanish**, switched instantly from Settings, remembered on the device; the tray menu follows the selected language. |
+| **Fleet-ready** | A headless `blackboxd` daemon for Linux VPS/VMs and an optional self-hosted Fleet Hub + installable PWA on Cloudflare Workers + D1 (free tier). |
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/en/hardware.png" alt="Hardware map: live blueprint with CPU, RAM, NVMe, battery and fan/load status" width="100%" />
+</p>
+<p align="center"><sub><b>Hardware map</b> — live laptop blueprint with per-component status and top CPU processes.</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/en/postmortem.png" alt="Post-Mortem view with incident timeline and charts" width="49%" />
+  <img src="docs/screenshots/en/anomalies.png" alt="Anomalies feed with filters, details and Hermes feedback" width="49%" />
+</p>
+<p align="center"><sub><b>Post-Mortem</b> — timeline, DVR scrubber and export · <b>Anomalies</b> — episodes, context and Hermes feedback.</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/en/battery-thermal.png" alt="Battery and thermal audit view" width="100%" />
+</p>
+<p align="center"><sub><b>Battery &amp; thermal</b> — battery health, CPU temps/power, throttling and fan-load episodes, hourly trends.</sub></p>
+
+## Quickstart
+
+### Windows desktop app
+
+Requirements: Windows 10/11 x64, Node.js 22+, Rust stable 1.85+ (MSVC toolchain), WebView2 runtime and the Tauri CLI installed through npm.
 
 ```powershell
 git clone https://github.com/GdCastellano/blackbox.git
 cd blackbox
 npm install
-npm run tauri dev     # run in development
-npm run tauri build   # release exe + NSIS installer
+npm run tauri dev     # development
+npm run tauri build   # release exe + NSIS installer (src-tauri/target/release, .../bundle/nsis)
 ```
 
-Or via the PowerShell installer (once a GitHub Release is published): `scripts/install.ps1`.
+Once a GitHub Release is published, `scripts/install.ps1` downloads and runs the NSIS installer for you.
 
-### Linux / VPS (Headless daemon `blackboxd`)
+### Linux / VPS daemon (`blackboxd`)
 
-Ultra-lightweight Rust daemon (no GUI/Tokio) reading `/proc` at 1 Hz into SQLite WAL with a local loopback MCP server on port `47821`:
+`blackboxd` is a standalone, headless Rust daemon (no GUI, no Tokio): it reads `/proc` at 1 Hz into SQLite WAL (`synchronous = FULL`), exposes a local MCP endpoint on `127.0.0.1:47821`, and can push heartbeats/anomalies to your Fleet Hub.
 
 ```bash
 git clone https://github.com/GdCastellano/blackbox.git
@@ -29,135 +109,131 @@ cargo build --release
 ./target/release/blackboxd
 ```
 
-To run persistently with systemd (`MemoryMax=64M`), install `blackboxd/blackboxd.service`. To reach MCP on a remote VPS safely, tunnel over SSH: `ssh -L 47821:127.0.0.1:47821 user@your-vps`.
+Install with systemd using `blackboxd/blackboxd.service` (`MemoryMax=64M`). To reach MCP on a remote VPS safely, tunnel over SSH: `ssh -L 47821:127.0.0.1:47821 user@your-vps`.
 
-### Connect any AI Agent (MCP)
+### Connect an AI agent (MCP)
 
-All local endpoints bind **only** to `127.0.0.1:47821/mcp`:
+Every local endpoint binds **only** to `127.0.0.1:47821/mcp`:
 
-- **Claude Code:** `claude mcp add --transport http blackbox http://127.0.0.1:47821/mcp`
-- **Hermes:** `mcp_servers.blackbox.url: http://127.0.0.1:47821/mcp`
-- **Codex (`~/.codex/config.toml`):** `[mcp_servers.blackbox]` with `url = "http://127.0.0.1:47821/mcp"`
-- **Gemini CLI (`~/.gemini/settings.json`):** `{"mcpServers":{"blackbox":{"httpUrl":"http://127.0.0.1:47821/mcp"}}}`
-- **Cursor / Grok / generic HTTP:** copy-ready snippets inside **Settings → MCP y Hermes**.
-- **Agent orchestrators (T3 Code, Orca, Herdr):** any Claude Code, Codex, or Gemini agent running inside these workspaces automatically gets BlackBox telemetry/forensics once the agent's MCP config points to `http://127.0.0.1:47821/mcp` (useful for catching RAM/SSD/thermal bottlenecks during parallel builds).
+- **Claude Code** — `claude mcp add --transport http blackbox http://127.0.0.1:47821/mcp`
+- **Hermes** — `mcp_servers.blackbox.url: http://127.0.0.1:47821/mcp`
+- **Codex** (`~/.codex/config.toml`) — `[mcp_servers.blackbox]` with `url = "http://127.0.0.1:47821/mcp"`
+- **Gemini CLI** (`~/.gemini/settings.json`) — `{"mcpServers":{"blackbox":{"httpUrl":"http://127.0.0.1:47821/mcp"}}}`
+- **Cursor / Grok / generic HTTP** — copy-ready snippets live in **Settings → MCP & Hermes**.
+- **Agent orchestrators (T3 Code, Orca, Herdr)** — any Claude Code, Codex or Gemini agent running inside these workspaces gets BlackBox telemetry/forensics once its MCP config points to `http://127.0.0.1:47821/mcp` (handy for catching RAM/SSD/thermal bottlenecks during parallel builds).
 
-### Multi-machine Fleet Hub + PWA (\$0 BYOH on Cloudflare)
+From WSL2, `127.0.0.1` only reaches Windows with mirrored networking (`networkingMode=mirrored`).
 
-Link your Windows PC and Linux VPS to your own private, installable PWA running on Cloudflare Workers + D1 free tier — see [`hub/README.md`](hub/README.md).
+### Multi-machine Fleet Hub + PWA (`$0` BYOH on Cloudflare)
 
-## Status (phase plan)
+Deploy your own private fleet dashboard and installable PWA on Cloudflare Workers + D1 (free tier) and push heartbeats from one or more VPS daemons. See [`hub/README.md`](hub/README.md) for the 3-step deploy (`wrangler d1 create` → `schema.sql` → `wrangler deploy`), the ingest API and the Fleet MCP endpoint.
 
-| Phase | Scope | Status |
+## MCP server & AI agents
+
+The Windows app exposes 11 MCP tools over HTTP (`127.0.0.1:47821/mcp`). Nine are read-only (`readOnlyHint: true`); two write only to local learning/analysis tables and never touch telemetry or the OS.
+
+| Tool | Access | What it returns |
 | --- | --- | --- |
-| 1 | Project structure, `Cargo.toml`, Tauri config, SQLite schema v1 | **Done** |
-| 2 | Rust backend: storage, 1 Hz collector (PDH/sysinfo/WMI), anomaly rules, post-mortem + Event Log, tray/autostart | **Done** (live GUI tray check in Phase 3) |
-| 3 | React UI: Live Monitor, Post-Mortem scrubber, Anomalies, Settings | **Done** |
-| 4 | Read-only MCP server, Hermes config snippet, `SKILL.md` | **Done** |
-| 5 | Hermes alert webhook (outbox + retries), process forensics MCP tools, Settings panel | **Done** |
-| 6 | Learned alert rules (schema v3), `record_alert_feedback` MCP tool, false-alarm suppression, Anomalies feedback buttons + Settings rules panel | **Done** |
-| 7 | Fan-load episodes (`fan_load` kind, schema v5): sustained CPU-load proxy with dominant-process attribution, settings, MCP/UI exposure | **Done** |
-| 8 | Extra sensor audit (schema v6): curated LibreHardwareMonitor sensors every 15 s, hourly rollups, `get_sensor_history` MCP tool, Live Monitor chips | **Done** |
-| 9 | Battery/thermal audit view + CPU throttling episodes (`cpu_throttle` kind, schema v7, `get_battery_thermal_report` MCP tool) | **Done** |
+| `get_current_health` | read-only | Latest 1 Hz sample: CPU %, frequency, RAM %, disk latency/queue/throughput, sensors/extra sensor values and configured thresholds. |
+| `get_today_anomalies` | read-only | Today's anomaly total, counts by kind/severity, the worst peak with time and processes, and the recent list. |
+| `get_top_offenders` | read-only | Processes that most often appeared as top process during anomalies in the last N hours, with per-kind breakdown. |
+| `get_latest_postmortem` | read-only | Latest incident (freeze, sudden shutdown or abnormal app exit): 60 s timeline, top processes, summary and linked Event Log entries. |
+| `get_anomaly_detail` | read-only | Full anomaly record: times, value vs threshold, score, message, top process, second-level context, suppression/learned rule and Hermes analysis. |
+| `inspect_process` | read-only | Read-only forensic evidence for a live process: path, command line, parent chain, SHA-256, Authenticode signature, TCP/UDP endpoints, prevalence, heuristic indicators. |
+| `get_process_activity` | read-only | History of a process in BlackBox: top-process appearances, first/last seen and CPU/RAM/disk peaks. |
+| `get_sensor_history` | read-only | Latest values plus min/avg/max/count per curated LHM sensor for a 1–720 h window, optionally with hourly buckets for trends. |
+| `get_battery_thermal_report` | read-only | Battery health/capacity/degradation, CPU temperature/power, GPU stats, hot samples, `cpu_throttle`/`fan_load` episodes and hourly trends. |
+| `record_alert_feedback` | local writer | Records Hermes' verdict (`benign` / `suspicious` / etc.) for an anomaly so corroborated benign rules suppress repeated false alarms. |
+| `record_anomaly_analysis` | local writer | Stores Hermes' diagnosis for one anomaly (`anomaly_analyses`) so it shows up inside the Anomalies view. |
 
-Feature specification and task logs: [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md) (phases 1–4 and T9), [`odd/tasks/blackbox-hermes-alerts.md`](odd/tasks/blackbox-hermes-alerts.md) (phase 5), [`odd/tasks/blackbox-learning.md`](odd/tasks/blackbox-learning.md) (phase 6), [`odd/tasks/blackbox-fan-load.md`](odd/tasks/blackbox-fan-load.md) (phase 7), [`odd/tasks/blackbox-sensor-audit.md`](odd/tasks/blackbox-sensor-audit.md) (phase 8) and [`odd/tasks/blackbox-battery-thermal.md`](odd/tasks/blackbox-battery-thermal.md) (phase 9).
+The JSON outputs are compact; `inspect_process` is evidence, not a malware verdict. `fan_load` and `cpu_throttle` episodes are record-only: they appear in the feed and reports but **never** enqueue a Hermes webhook.
 
-## Requirements
+## Hermes Agent & Telegram
 
-- Windows 10/11 (x64)
-- Node.js 22+ (verified with Node 24.13 / npm 11.6)
-- Rust stable (edition 2024, `rust-version = 1.85`) with the MSVC toolchain (`rustup`, Visual Studio Build Tools)
-- WebView2 runtime (preinstalled on Windows 11; Evergreen on Windows 10)
-- Tauri CLI v2 (`@tauri-apps/cli`, installed through npm)
+BlackBox can send signed alerts to a local Hermes Agent webhook, which investigates with the MCP tools, answers in Telegram, and writes its verdict back into BlackBox.
 
-## Commands
+- **Configure** — enable alerts in **Settings → Hermes alerts (Telegram)**, paste the shared HMAC secret (stored only in the local SQLite DB, never logged), choose minimum severity, cooldown per anomaly kind + top process and hourly cap. **Test alert** sends a signed `blackbox.test` event.
+- **Webhook** — events (`blackbox.anomaly`, `blackbox.incident`, `blackbox.test`) go to Hermes' loopback webhook (`http://127.0.0.1:8644/webhooks/blackbox` by default) with `X-Webhook-Signature-V2 = HMAC-SHA256(secret, "<timestamp>.<body>")`. Delivery uses an outbox with backoff retries (up to 5 attempts); non-2xx or `{"status":"ignored"}` count as failures; request IDs are stable per outbox row.
+- **Skill** — install [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md) at `~/.hermes/skills/blackbox-diagnostics/SKILL.md`. It teaches Hermes when to call each tool, how to correlate thresholds and how to answer in a short humanized Telegram format.
+- **Learning loop** — Hermes calls `record_alert_feedback` after investigating, or the user answers **Benign** / **Suspicious** directly in the anomaly detail. User confirmations suppress immediately (90-day TTL); Hermes-sourced benign rules need **2 distinct-anomaly corroborations** when the process has a valid Authenticode signature and **3** when it is invalid/unverified (30-day TTL). `suspicious`/`malicious` never suppress. Critical anomalies and incidents ignore learned rules; warnings whose value or score exceeds 2× the learned benign maximum re-alert (hourly cap still applies).
+- **Hermes diagnoses in the UI** — the anomaly detail can ask Hermes for an analysis (`request_hermes_analysis`); Hermes saves it with `record_anomaly_analysis` and BlackBox shows it under **Hermes opinion**.
+- **Restart the gateway** after changing Hermes config: `hermes gateway restart` → verify `GET http://127.0.0.1:8644/health` and `hermes mcp test blackbox` (11 tools).
 
-```powershell
-npm install          # frontend dependencies
-npm run tauri dev    # run the desktop app in development
-npm run tauri build  # release exe + NSIS installer (target/release, target/release/bundle/nsis)
+`hermes/config.yaml.fragment`, `hermes/env.alerts.fragment` and `hermes/webhook.config.yaml.fragment` contain the copy-paste configuration fragments.
+
+## Architecture & privacy
+
+```mermaid
+flowchart LR
+  subgraph PC["Windows PC · BlackBox"]
+    S["1 Hz sampler<br/>PDH · sysinfo · WMI"] --> DB[("SQLite WAL<br/>synchronous = FULL")]
+    LHM["LibreHardwareMonitor 0.9.4<br/>WMI ROOT\\LibreHardwareMonitor"] --> SENS["Extra sensors<br/>every 15 s + hourly rollups"]
+    SENS --> DB
+    S --> E["Anomaly evaluator<br/>6 folded episode kinds"]
+    E --> DB
+    DET["Post-mortem detector"] --> DB
+    DB --> MCP["Local MCP server<br/>127.0.0.1:47821/mcp"]
+    DB --> OUT["Alert outbox<br/>retries + backoff"]
+    UI["React UI · EN / ES<br/>Live · Hardware · Post-Mortem<br/>Anomalies · Battery &amp; thermal · Settings"] --> DB
+  end
+  OUT -- "HMAC-SHA256 webhook" --> H["Hermes Agent"]
+  H -- "loopback MCP · read-only + 2 writers" --> MCP
+  H --> TG["Telegram"]
+  D["blackboxd · Linux / VPS<br/>1 Hz /proc → SQLite WAL"] --> HUB["Your Fleet Hub + PWA<br/>Cloudflare Workers + D1"]
+  D -. "optional push" .-> HUB
 ```
 
-The Rust backend lives in `src-tauri/`; the React frontend lives in `src/`.
+- **Local by design** — data lives in `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (SQLite WAL, written with `synchronous = FULL`); logs stay in the Tauri log directory. Nothing is uploaded anywhere: the only network calls are loopback (MCP `127.0.0.1:47821`, Hermes webhook on loopback) and, if you enable it, your own Fleet Hub.
+- **Tray-first footprint** — the main window is created on demand and destroyed when closed (`X`), so WebView2 only runs while the UI is open; closing it keeps recording in the tray. Tray **Quit** marks the session `CLEAN_SHUTDOWN`; Windows shutdown/logoff notifications (`WM_QUERYENDSESSION`/`WM_ENDSESSION`) also mark it clean. Opening the window adds WebView2's process tree on top of the Rust process (reported separately from the tray footprint).
+- **Retention** — raw 1 Hz telemetry is a rolling buffer (24 h default, 1–720 h); anomalies 30 days (0 = keep); incidents and bookmarks are never deleted by default (0 = keep). Extra sensor samples are kept for `max(telemetry retention, 48 h)`; hourly sensor rollups 365 days; `sensor_hourly` is recomputed for the last two complete hours before retention prunes raw rows.
+- **Hardware truth** — sensors come from LibreHardwareMonitor **v0.9.4** (the last release with the WMI provider; newer versions removed it) running as administrator. Without LHM, BlackBox degrades gracefully: `get_current_health` reports `sensorsUnavailable` and thresholds stay in their fallback mode. On laptops that expose no fan RPM or temperature via WMI (e.g. Dell Inspiron 15 3511), `fan_load` remains a sustained-CPU proxy and `fanRpm` stays `null`.
+- **UI language** — the React UI ships complete **English** and **Spanish** copy. First launch follows the OS language, `Settings → Interface language` switches instantly, and the preference persists in `localStorage["blackbox.language"]`; the native tray menu is re-labelled in place through the `set_tray_language` command. Recorded diagnostics (anomaly messages, incident headlines, Hermes replies) remain as captured.
 
-## Background footprint (release, minimized to tray)
+## Footprint
 
-Measured on Windows 11 x64 (8 logical cores) with the release build running in the tray:
+Measured on Windows 11 x64 (8 logical cores) with the release build minimized to the tray over a 10-minute run:
 
-- **CPU**: avg 0.34 % of total capacity over a 10-minute run (0.28–0.42 % per 15 s interval), 1 Hz sampling with 0 skipped seconds.
+- **CPU**: avg 0.34 % of total capacity (0.28–0.42 % per 15 s interval), 1 Hz sampling with 0 skipped seconds.
 - **Memory**: 8.66 MB average / 10.33 MB peak working set (≤ 10.68 MB private), **0 WebView2 processes**.
-- The main window is created on demand and destroyed when closed (`X`), so WebView2 only runs while the UI is open; the process working set is trimmed when it returns to the tray. With the window open, WebView2's own processes are alive (the measured app process is ≈ 37–42 MB WS, plus the WebView2 process tree) — reported separately from the tray footprint.
-- Closing the window with `X` keeps the app recording in the tray; tray **Salir** marks the session `CLEAN_SHUTDOWN`. Windows shutdown/logoff notifications (`WM_QUERYENDSESSION`/`WM_ENDSESSION`) also mark the session clean (and restore it if another app cancels the shutdown).
+- Baseline comparison (static hidden window keeping WebView2 alive): ≈ 344 MB across 6 processes plus a 42 MB app working set.
 
-The 10-minute CSV log is not committed; the numbers above and the baseline comparison (static hidden window kept WebView2 alive: ≈ 344 MB across 6 processes plus a 42 MB app working set) are recorded in the feature log (`odd/tasks/blackbox-flight-recorder.md`, L7).
+The 10-minute CSV log is not committed; the numbers are recorded in the feature log (`odd/tasks/blackbox-flight-recorder.md`, L7).
 
-## Runtime data
+## Repository layout
 
-- SQLite database: `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (WAL mode, written with `synchronous = FULL`)
-- Logs: Tauri log directory for `com.blackbox.desktop`
-- Local MCP endpoint: `http://127.0.0.1:47821/mcp` (loopback only; toggle + port under Settings → Servidor MCP local). Nine read-only telemetry/forensics/sensor/report tools plus `record_alert_feedback`, the only write-capable tool, restricted to the local learning tables.
-- Alert outbox (`alert_outbox`) and learned rules (`learned_alert_rules`, `alert_suppressions`): tables inside the same SQLite DB (schema v3); delivery goes to Hermes' loopback webhook (`http://127.0.0.1:8644/webhooks/blackbox`) when enabled in Settings → Alertas Hermes
+| Path | What it is |
+| --- | --- |
+| `src-tauri/` | Rust backend: 1 Hz collector, SQLite storage & migrations (schema v9), anomaly evaluator, post-mortem detector, forensics, reports, MCP server, Hermes alerts, tray. |
+| `src/` | React 19 + TypeScript + Tailwind 4 UI: Live Monitor, Hardware, Post-Mortem, Anomalies, Battery & thermal, Settings, plus i18n (`src/lib/i18n*`). |
+| `hermes/` | Hermes Agent skill (`blackbox-diagnostics`) and config fragments (MCP, webhook, alerts `.env`). |
+| `blackboxd/` | Headless Linux/VPS flight-recorder daemon (Rust, `/proc`, SQLite, local MCP, optional Fleet Hub push) + systemd unit. |
+| `hub/` | BYOH Fleet Hub + installable PWA: Cloudflare Worker, D1 schema, ingest API and Fleet MCP. |
+| `scripts/` | Windows (`install.ps1`) and Linux (`install.sh`) installers for published releases. |
+| `odd/tasks/` | Organic Driven Development specs, decisions and live verification logs for every feature phase. |
+| `docs/screenshots/` | README screenshots, captured from the running release app in English and Spanish. |
 
-## Hermes Agent integration (MCP)
+## Documentation & repo map
 
-- Publish `hermes/config.yaml.fragment` inside the existing `mcp_servers:` block of `~/.hermes/config.yaml`:
+- [`hub/README.md`](hub/README.md) — Fleet Hub + PWA deployment, ingest API, Fleet MCP.
+- [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md) — Hermes diagnostics playbook.
+- [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md) — phases 1–4 + T9 spec/log.
+- [`odd/tasks/blackbox-hermes-alerts.md`](odd/tasks/blackbox-hermes-alerts.md) · [`blackbox-learning.md`](odd/tasks/blackbox-learning.md) · [`blackbox-fan-load.md`](odd/tasks/blackbox-fan-load.md) · [`blackbox-sensor-audit.md`](odd/tasks/blackbox-sensor-audit.md) · [`blackbox-battery-thermal.md`](odd/tasks/blackbox-battery-thermal.md) — phases 5–9.
+- [`odd/tasks/blackbox-i18n-docs.md`](odd/tasks/blackbox-i18n-docs.md) — bilingual UI, READMEs and screenshots.
 
-  ```yaml
-    blackbox:
-      url: http://127.0.0.1:47821/mcp
-      timeout: 30
-      connect_timeout: 5
-  ```
+<details>
+<summary><b>Implementation history</b> (phases 1–9 + follow-up features)</summary>
 
-- Install the skill at `~/.hermes/skills/blackbox-diagnostics/SKILL.md` (source: `hermes/skills/blackbox-diagnostics/SKILL.md`).
-- Tools exposed (Hermes prefixes them with `mcp__blackbox__`): 9 read-only tools (`readOnlyHint: true`) — `get_current_health`, `get_today_anomalies`, `get_top_offenders`, `get_latest_postmortem`, `get_anomaly_detail`, `inspect_process`, `get_process_activity`, `get_sensor_history`, `get_battery_thermal_report` — plus `record_alert_feedback` (`readOnlyHint: false`, `destructiveHint: false`), which only upserts a learned rule for an anomaly and never modifies telemetry or the OS. Compact JSON output; `inspect_process` covers executable path, SHA-256, Authenticode signature/signer, parent chain, TCP/UDP endpoints, prevalence and heuristic indicators (not a malware verdict).
-- From WSL2, `127.0.0.1` only reaches Windows with mirrored networking (`networkingMode=mirrored`); the server itself never binds beyond loopback.
+| Milestone | Scope |
+| --- | --- |
+| Phase 1–4 | Project structure, SQLite schema, Rust 1 Hz backend, React UI (Live Monitor, Post-Mortem scrubber, Anomalies, Settings), read-only MCP server + Hermes skill. |
+| Phase 5 | Hermes alert webhook with outbox + retries, process forensics MCP tools, Settings alerts panel. |
+| Phase 6 | Learned alert suppression (schema v3–v4), `record_alert_feedback`, false-alarm feedback, learned-rules panel. |
+| Phase 7 | Sustained CPU load / fan proxy episodes (`fan_load`, schema v5). |
+| Phase 8 | Curated LibreHardwareMonitor sensors every 15 s, hourly rollups (schema v6), `get_sensor_history`, Live Monitor chips. |
+| Phase 9 | Battery/thermal audit view, CPU throttling episodes (`cpu_throttle`, schema v7), `get_battery_thermal_report`. |
+| Follow-ups | Hardware blueprint, process forensics drawer, DVR scrubber, Hermes diagnoses (`anomaly_analyses`, schema v9), manual bookmarks (schema v8), `blackboxd` Linux/VPS daemon, Fleet Hub + PWA, bilingual UI + docs. |
 
-### Automatic alerts (Phase 5)
-
-- Enable the Hermes webhook adapter in `~/.hermes/.env` with `hermes/env.alerts.fragment` (`WEBHOOK_ENABLED=true`, `WEBHOOK_PORT=8644`, `WEBHOOK_SECRET=<64-hex secret>`) and add the `platforms.webhook` block from `hermes/webhook.config.yaml.fragment` to `~/.hermes/config.yaml`. The adapter binds **only** `127.0.0.1:8644`; the route `blackbox` validates `X-Webhook-Signature-V2 = hex HMAC-SHA256(secret, "<timestamp>.<body>")`, loads the `blackbox-diagnostics` skill and delivers the agent's final answer to Telegram (`deliver: telegram`, `mirror_to_session: true` so Telegram replies keep the alert in context).
-- In BlackBox → **Ajustes → Alertas Hermes (Telegram)** enable alerts, paste the same secret (stored locally in the BlackBox SQLite DB, never logged), pick minimum severity (`warning`/`critical`), cooldown per anomaly kind + top process (default 900 s) and hourly cap (default 12), and use **Probar alerta** to send a signed `blackbox.test` event through the current form values. `get_alert_status` feeds the delivery pill (pending/failed/last sent/last error).
-- Events (`event_type`): `blackbox.anomaly` on a new qualifying anomaly episode (a warning that later turns critical alerts once), `blackbox.incident` when a post-mortem incident is created at startup, `blackbox.test` from the Test button. Alerts are queued in the `alert_outbox` table (schema v2) and retried with backoff up to 5 attempts; non-2xx or Hermes `{"status":"ignored"}` responses count as failures. Request IDs are stable per outbox row (`blackbox-<kind>-<id>-<createdAt>`), so replays are deduplicated while database resets do not collide.
-- Restart the gateway after changing Hermes config: `hermes gateway restart` (verify `GET http://127.0.0.1:8644/health` → `{"status":"ok","platform":"webhook"}` and `hermes mcp test blackbox` → 10 tools).
-
-### Learned alert suppression (Phase 6)
-
-- Schema v3 adds `learned_alert_rules` (one rule per anomaly `kind` + normalized top process) and `alert_suppressions` (audit log of anomalies silenced by a rule); v4 adds `learned_rule_corroborations` (one row per rule + anomaly, so repeating feedback for the same anomaly never corroborates twice). Migrations `003_learning.sql` and `004_rule_corroborations.sql` upgrade earlier databases in place.
-- Feedback comes from Hermes via `mcp__blackbox__record_alert_feedback` (after investigating a `blackbox.anomaly`) or directly from the user: **Anomalías → expandir → “Es normal” / “Sospechosa”**, or a Telegram reply to a delivered alert (`userConfirmed: true`). User confirmations suppress immediately (90-day TTL); Hermes-sourced benign rules need 2 corroborations from distinct anomalies when the Authenticode signature is valid, or 3 when it is invalid or could not be verified (30-day TTL). `suspicious`/`malicious` never suppress and override a previous benign rule.
-- Before enqueueing a webhook, `enqueue_anomaly_alerts` consults the active rule: repeated `warning` anomalies covered by a benign rule are recorded in `alert_suppressions` and in the feed with a **suprimida** badge, and no outbox row/Telegram message is produced. Critical anomalies ignore learned rules; warnings whose value or score exceeds 2× the learned benign maximum re-alert (skipping cooldown; hourly cap still applies). Incidents are never suppressed.
-- **Ajustes → Aprendizaje y reglas aprendidas** lists rules (verdict, source, corroborations, hits, max benign value, expiry, note), allows pausing/reactivating or deleting them, and shows recently suppressed anomalies. `get_anomaly_detail` exposes `suppression` and `learnedRule` when present.
-
-### Fan-load episodes (Phase 7)
-
-- Schema v5 extends the `anomalies.kind` CHECK with `fan_load` and seeds `anomaly.fan_load.cpu_pct` (default 40 %) and `anomaly.fan_load.window_seconds` (default 60 s).
-- The evaluator keeps a rolling window of 1 Hz CPU samples; when the window average reaches the threshold it records/updates one folded `fan_load` episode (`value` = average CPU %, `message` = "Carga sostenida de CPU: X% promedio en Ys — Proceso top: … (posible ventilador alto)" plus "· Ventilador: N rpm" when available), attributed to the process with the highest accumulated CPU across the window (pid of its peak second). It stays open until the average drops 20 % below the threshold (hysteresis; a missed tick never closes an active episode) and snapshots `fanRpm` when a sensor provider exposes it.
-- `fan_load` episodes are informational: they appear in the Anomalías feed (Ventilador filter), `get_today_anomalies.byKind.fan_load`, `get_top_offenders` and `get_anomaly_detail`, and **never** enqueue a Hermes webhook. Settings shows both thresholds; `get_current_health.thresholds` includes `fanLoadCpuPct`/`fanLoadWindowSeconds`.
-- Hardware note (Dell Inspiron 15 3511): Windows WMI exposes no fan RPM or temperature on this laptop (`Win32_Fan.DesiredSpeed` is null, `MSAcpi_ThermalZoneTemperature` is unsupported, thermal perf counters are absent); even Dell TechHub's own logging fails reading EC fans. Real temperatures/RPM are captured when a provider exists: **LibreHardwareMonitor v0.9.4** (the last version with the WMI provider `ROOT\LibreHardwareMonitor`; v0.9.5+ removed it) running as administrator. The sensor worker re-probes LHM every 30 s even while on the ACPI fallback, so starting LHM after BlackBox needs no restart. On this Dell, LHM exposes CPU package/core temperatures but **no fan sensors**, so `fanRpm` stays null and the sustained-CPU `fan_load` episode remains the fan proxy and cause attribution.
-
-### Extra sensor audit (Phase 8)
-
-- Schema v6 adds `sensor_samples` (one row per curated sensor every 15 s; kept for `max(telemetry retention, 48 h)` so rollups never read partial raw data) and `sensor_hourly` (hourly min/avg/max/count rollups recomputed each minute for the last two complete hours, before retention prunes raw rows; kept 365 days).
-- Curated LHM sensors (matched by identifier/sensor type/name): `cpu_package_power_w`, `cpu_platform_power_w`, `cpu_package_temp_c`, `cpu_core_clock_mhz`, `cpu_core_voltage_v`, `gpu_load_pct`, `gpu_power_w`, `battery_charge_pct`, `battery_degradation_pct`, `battery_remaining_mwh`, `battery_fully_charged_mwh`, `battery_designed_mwh`, `battery_power_w`, `battery_voltage_v`, `ssd_used_pct`, `ssd_activity_pct`.
-- MCP: `get_current_health.sensors.extra` carries the latest values; `get_sensor_history(hours 1–720, keys?, hourly?)` returns latest + min/avg/max/count per sensor and optional hourly buckets (`hour` local, `min/avg/max/n`). UI: Live Monitor shows the latest values as "Sensores LHM" chips (refreshed every 15 s). `get_current_health` still reports `sensorsUnavailable` when no provider is present.
-
-### Battery/thermal audit and CPU throttling (Phase 9)
-
-- Schema v7 extends the `anomalies.kind` CHECK with `cpu_throttle` (rows/indexes/AUTOINCREMENT preserved) and seeds `anomaly.cpu_throttle.load_pct=50`, `max_mhz=1600`, `seconds=5` (validated; editable in Settings).
-- The evaluator receives the latest LHM clock (`cpu_core_clock_mhz`) each tick: when CPU load ≥ `load_pct` AND the clock is ≤ `max_mhz` for ≥ `seconds`, it records/updates one folded `cpu_throttle` warning episode (`value` = minimum clock MHz, `unit` "MHz", message "CPU limitada: … MHz con carga …% durante … s · T °C — Proceso top: …"). It closes when load/clock recover. Record-only: never enqueued to Hermes (like `fan_load`).
-- MCP `get_battery_thermal_report(hours 1–720, default 24)` returns battery health (charge/degradation/healthPct/remaining/fully-charged/designed/power/voltage + window ranges), thermal/CPU stats (package temp/power, platform power, clock, GPU load/power, 1 Hz CPU temp, hot samples ≥ thermal limit), `cpu_throttle` and `fan_load` episode summaries/lists, and hourly trend buckets (last 72 per series) for temp/power/degradation. Live UI view **Batería y térmica** shows cards, hourly sparklines, battery/thermal stats and episode lists (24 h / 3 días / 7 días).
-
-## Linux / VPS headless daemon (`blackboxd`)
-
-`blackboxd/` is a standalone ultra-lightweight Rust daemon (no GUI/Tokio) that samples CPU, RAM, load average and disk I/O from `/proc` at 1 Hz into SQLite WAL (`synchronous = FULL`), exposes local MCP at `http://127.0.0.1:47821/mcp`, and can optionally push heartbeats/anomalies to your own private Fleet Hub (`hub/`).
-
-```bash
-git clone https://github.com/GdCastellano/blackbox.git
-cd blackbox/blackboxd
-cargo build --release
-./target/release/blackboxd
-```
-
-Optional systemd unit: `blackboxd/blackboxd.service`. To connect a Linux VPS to your own zero-cost Cloudflare Workers + D1 Fleet Hub + installable PWA, see [`hub/README.md`](hub/README.md).
+</details>
 
 ## License
 
