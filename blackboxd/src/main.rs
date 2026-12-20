@@ -12,6 +12,7 @@
 
 mod collector;
 mod domain;
+mod fleet_hub;
 mod http;
 mod hub;
 mod mcp;
@@ -92,6 +93,7 @@ fn default_db_path() -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CliAction {
     Run,
+    Hub,
     Help,
     Version,
     Check,
@@ -123,6 +125,7 @@ where
         "-h" | "--help" => Ok(CliAction::Help),
         "-V" | "--version" => Ok(CliAction::Version),
         "--check" => Ok(CliAction::Check),
+        "--hub" => Ok(CliAction::Hub),
         other => Err(format!("unknown argument: {other}")),
     }
 }
@@ -485,6 +488,20 @@ fn main() {
                     eprintln!("blackboxd: {err}");
                     std::process::exit(1);
                 }
+            }
+        }
+        Ok(CliAction::Hub) => {
+            let port = std::env::var("BLACKBOX_HUB_PORT")
+                .ok()
+                .and_then(|v| v.parse::<u16>().ok())
+                .unwrap_or(47822);
+            let token = std::env::var("BLACKBOX_HUB_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let Err(err) = fleet_hub::run_hub_server(port, token) {
+                eprintln!("blackboxd hub failed: {err}");
+                std::process::exit(1);
             }
         }
         Ok(CliAction::Run) => run_daemon(),
