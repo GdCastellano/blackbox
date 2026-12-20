@@ -19,6 +19,7 @@ import type {
   ProcessInspectionResult,
   ProcessUsage,
   RuntimeInfo,
+  SensorHelperStatus,
   SensorSnapshot,
   Settings,
   TelemetryRange,
@@ -73,6 +74,8 @@ export const api = {
   requestHermesAnalysis: (anomalyId: number) =>
     invoke<AlertTestResult>("request_hermes_analysis", { anomalyId }),
   hardwareProfile: () => invoke<HardwareProfile>("get_hardware_profile"),
+  getSensorHelperStatus: () => invoke<SensorHelperStatus>("get_sensor_helper_status"),
+  installSensorHelper: () => invoke<SensorHelperStatus>("install_sensor_helper"),
   setTrayLanguage: (lang: "es" | "en") => invoke<void>("set_tray_language", { lang }),
 };
 

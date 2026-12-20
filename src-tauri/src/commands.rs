@@ -118,6 +118,130 @@ pub fn set_tray_language(
 }
 
 /// Current status of the local read-only MCP server (used by the Settings view).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorHelperStatus {
+    pub available: bool,
+    pub installed: bool,
+    pub running: bool,
+    pub driver_ready: bool,
+    pub version: Option<String>,
+    pub pawnio_version: Option<String>,
+}
+
+fn helper_resource_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(dir) = app.path().resource_dir() {
+        candidates.push(dir.join("sensor-helper"));
+        candidates.push(dir.join("resources").join("sensor-helper"));
+        candidates.push(dir.join("resources").join("resources").join("sensor-helper"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("sensor-helper"));
+            candidates.push(dir.join("resources").join("sensor-helper"));
+        }
+    }
+    candidates.push(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("sensor-helper"),
+    );
+    candidates.into_iter().find(|dir| {
+        dir.join(crate::telemetry::helper::HELPER_EXE).is_file()
+            && dir.join("PawnIO_setup.exe").is_file()
+            && dir.join("LibreHardwareMonitorLib.dll").is_file()
+    })
+}
+
+fn helper_installed_exe() -> Option<std::path::PathBuf> {
+    let program_files = std::env::var_os("ProgramFiles")?;
+    let path = std::path::PathBuf::from(program_files)
+        .join(crate::telemetry::helper::HELPER_DIR)
+        .join(crate::telemetry::helper::HELPER_EXE);
+    path.is_file().then_some(path)
+}
+
+fn sensor_helper_status(app: &AppHandle) -> SensorHelperStatus {
+    let health = crate::telemetry::helper::health(crate::telemetry::helper::HELPER_PORT);
+    SensorHelperStatus {
+        available: helper_resource_dir(app).is_some(),
+        installed: helper_installed_exe().is_some(),
+        running: health.as_ref().is_some_and(|value| value.ok),
+        driver_ready: health.as_ref().is_some_and(|value| value.ok && value.pawnio),
+        version: health.as_ref().map(|value| value.version.clone()),
+        pawnio_version: health.and_then(|value| value.pawnio_version),
+    }
+}
+
+/// Status of the embedded sensor helper (resources present, installed in
+/// Program Files, running on loopback, PawnIO driver ready).
+#[tauri::command]
+pub fn get_sensor_helper_status(app: AppHandle) -> SensorHelperStatus {
+    sensor_helper_status(&app)
+}
+
+/// Runs the bundled helper with `--install` elevated (UAC, one prompt):
+/// copies it to Program Files, installs PawnIO if missing, registers the logon
+/// task and starts the loopback server.
+#[tauri::command]
+pub async fn install_sensor_helper(app: AppHandle) -> AppResult<SensorHelperStatus> {
+    let dir = helper_resource_dir(&app).ok_or_else(|| {
+        AppError::NotFound(
+            "no se encontró el helper de sensores en los recursos de BlackBox".into(),
+        )
+    })?;
+    let canonical_dir = std::fs::canonicalize(&dir)
+        .map_err(|err| AppError::Internal(format!("no se pudo resolver el helper: {err}")))?;
+    if !cfg!(debug_assertions) {
+        // Release installs are perMachine (Program Files, admin-only). Never
+        // elevate a helper binary from a user-writable resource folder.
+        let program_files = std::env::var_os("ProgramW6432")
+            .or_else(|| std::env::var_os("ProgramFiles"))
+            .and_then(|path| std::fs::canonicalize(path).ok());
+        let trusted = program_files
+            .as_ref()
+            .is_some_and(|root| canonical_dir.starts_with(root));
+        if !trusted {
+            return Err(AppError::InvalidInput(
+                "el helper de sensores solo puede instalarse desde Program Files".into(),
+            ));
+        }
+    }
+    let exe = canonical_dir.join(crate::telemetry::helper::HELPER_EXE);
+    let exe_text = exe.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath '{exe_text}' -ArgumentList '--install' -Verb RunAs -PassThru -Wait; exit $p.ExitCode"
+    );
+    let status = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .status()
+        .map_err(|err| AppError::Internal(format!("no se pudo lanzar la instalación: {err}")))?;
+    if !status.success() {
+        return Err(AppError::Internal(format!(
+            "la instalación del helper de sensores falló o se canceló (código {})",
+            status.code().unwrap_or(-1)
+        )));
+    }
+    // The installer already waits for /health; give the task a short grace
+    // period before reporting the final state.
+    for _ in 0..20 {
+        let current = sensor_helper_status(&app);
+        if current.running && current.driver_ready {
+            return Ok(current);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Ok(sensor_helper_status(&app))
+}
+
 #[tauri::command]
 pub fn get_mcp_status(state: State<'_, AppState>) -> McpStatus {
     state.mcp.status()

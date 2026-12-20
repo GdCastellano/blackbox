@@ -1,5 +1,6 @@
 pub mod collector;
 pub mod hardware;
+pub mod helper;
 pub mod mining;
 pub mod pdh;
 pub mod processes;

@@ -209,6 +209,15 @@ export interface McpStatus {
   lastError: string | null;
 }
 
+export interface SensorHelperStatus {
+  available: boolean;
+  installed: boolean;
+  running: boolean;
+  driverReady: boolean;
+  version: string | null;
+  pawnioVersion: string | null;
+}
+
 export interface Settings {
   collectorIntervalMs: number;
   ssdLatencyMs: number;

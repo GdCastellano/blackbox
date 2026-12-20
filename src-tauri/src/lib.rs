@@ -427,6 +427,8 @@ pub fn run() {
             commands::request_hermes_analysis,
             commands::get_hardware_profile,
             commands::set_tray_language,
+            commands::get_sensor_helper_status,
+            commands::install_sensor_helper,
         ]);
 
     let app = builder

@@ -183,4 +183,25 @@ export const settingsEn: Record<string, string> = {
   "Sesión actual": "Current session",
   "iniciada {time}": "started {time}",
   "Base de datos SQLite (WAL)": "SQLite database (WAL)",
+
+  // Embedded sensor helper
+  "Sensores integrados": "Embedded sensors",
+  "Helper propio de BlackBox (LibreHardwareMonitor 0.9.6 + PawnIO) para leer temperatura, potencia, batería y SSD sin instalar otro programa. Requiere un UAC una sola vez.":
+    "BlackBox's own helper (LibreHardwareMonitor 0.9.6 + PawnIO) reads temperature, power, battery and SSD without installing another app. Requires one UAC prompt.",
+  "Activo · helper v{version} · PawnIO {pawnio}": "Active · helper v{version} · PawnIO {pawnio}",
+  "Helper activo pero PawnIO no está listo; se usa el fallback WMI/ACPI.":
+    "Helper is running but PawnIO is not ready; WMI/ACPI fallback is used.",
+  "Instalado pero no responde; probá reinstalar.": "Installed but not responding; try reinstalling.",
+  "No instalado. Usá el instalador o el botón de abajo (requiere UAC).":
+    "Not installed. Use the installer or the button below (requires UAC).",
+  "Consultando estado…": "Checking status…",
+  Actualizar: "Refresh",
+  "Instalar sensores (UAC)": "Install sensors (UAC)",
+  "Reinstalar sensores (UAC)": "Reinstall sensors (UAC)",
+  "Los archivos del helper no están en esta compilación.":
+    "Helper files are not present in this build.",
+  "Sensores integrados instalados": "Embedded sensors installed",
+  "Helper instalado; revisá el estado": "Helper installed; check its status",
+  "No se pudo instalar el helper de sensores: {error}":
+    "Could not install the sensor helper: {error}",
 };

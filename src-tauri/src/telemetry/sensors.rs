@@ -73,7 +73,7 @@ impl Drop for SensorHandle {
 }
 
 fn worker_loop(interval: Duration, latest: Arc<Mutex<SensorReading>>, stop: Arc<AtomicBool>) {
-    let mut provider: Option<WmiProvider> = None;
+    let mut provider: Option<SensorProvider> = None;
     let mut next_probe: Instant = Instant::now();
 
     loop {
@@ -82,28 +82,39 @@ fn worker_loop(interval: Duration, latest: Arc<Mutex<SensorReading>>, stop: Arc<
         }
 
         if Instant::now() >= next_probe {
-            match &provider {
-                None => {
-                    provider = WmiProvider::connect();
-                    next_probe = Instant::now() + WMI_RETRY_AFTER;
-                }
-                Some(active) if !active.is_lhm() => {
-                    // BlackBox may start before LibreHardwareMonitor: keep
-                    // retrying the richer provider instead of staying on the
-                    // ACPI fallback forever.
-                    if let Some(lhm) = WmiProvider::connect_lhm() {
-                        provider = Some(lhm);
+            let retry_rich = provider.as_ref().is_none_or(|active| !active.is_rich());
+            if retry_rich {
+                if let Some(rich) = SensorProvider::connect_rich() {
+                    provider = Some(rich);
+                } else if provider.is_none() {
+                    if let Some(acpi) = WmiProvider::connect_acpi() {
+                        log::info!(
+                            "sensores: sin helper ni LHM; se intentará ACPI (MSAcpi_ThermalZoneTemperature)"
+                        );
+                        provider = Some(SensorProvider::Wmi(acpi));
                     }
-                    next_probe = Instant::now() + WMI_RETRY_AFTER;
                 }
-                Some(_) => {}
             }
+            next_probe = Instant::now() + WMI_RETRY_AFTER;
         }
 
         if let Some(active) = &provider {
-            let reading = active.read();
-            if let Ok(mut guard) = latest.lock() {
-                *guard = reading;
+            match active.read() {
+                Some(reading) => {
+                    if let Ok(mut guard) = latest.lock() {
+                        *guard = reading;
+                    }
+                }
+                None => {
+                    // The active provider stopped answering (helper closed,
+                    // WMI namespace vanished): clear and retry shortly.
+                    log::debug!("sensores: el proveedor activo dejó de responder; reintentando");
+                    provider = None;
+                    next_probe = Instant::now() + Duration::from_secs(5);
+                    if let Ok(mut guard) = latest.lock() {
+                        *guard = SensorReading::default();
+                    }
+                }
             }
         }
 
@@ -114,6 +125,50 @@ fn worker_loop(interval: Duration, latest: Arc<Mutex<SensorReading>>, stop: Arc<
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             thread::sleep(remaining.min(Duration::from_millis(100)));
+        }
+    }
+}
+
+enum SensorProvider {
+    /// BlackBox embedded helper (LibreHardwareMonitorLib 0.9.6 + PawnIO).
+    Helper,
+    Wmi(WmiProvider),
+}
+
+impl SensorProvider {
+    fn is_rich(&self) -> bool {
+        match self {
+            Self::Helper => true,
+            Self::Wmi(provider) => provider.is_lhm(),
+        }
+    }
+
+    fn connect_rich() -> Option<Self> {
+        let helper_port = crate::telemetry::helper::HELPER_PORT;
+        if let Some(health) = crate::telemetry::helper::health(helper_port) {
+            if health.ok && health.pawnio {
+                log::info!(
+                    "sensores: proveedor integrado (helper) detectado (v{}, PawnIO {})",
+                    health.version,
+                    health.pawnio_version.as_deref().unwrap_or("?")
+                );
+                return Some(Self::Helper);
+            }
+            if health.ok {
+                log::debug!(
+                    "sensores: helper integrado sin PawnIO; se usa el fallback LHM WMI/ACPI"
+                );
+            }
+        }
+        WmiProvider::connect_lhm().map(Self::Wmi)
+    }
+
+    fn read(&self) -> Option<SensorReading> {
+        match self {
+            Self::Helper => {
+                crate::telemetry::helper::read_sensor_reading(crate::telemetry::helper::HELPER_PORT)
+            }
+            Self::Wmi(provider) => provider.read_optional(),
         }
     }
 }
@@ -151,6 +206,7 @@ impl WmiProvider {
         }
     }
 
+    #[cfg(test)]
     fn connect() -> Option<Self> {
         if let Some(lhm) = Self::connect_lhm() {
             return Some(lhm);
@@ -162,10 +218,15 @@ impl WmiProvider {
         acpi
     }
 
+    #[cfg(test)]
     fn read(&self) -> SensorReading {
+        self.read_optional().unwrap_or_default()
+    }
+
+    fn read_optional(&self) -> Option<SensorReading> {
         match self {
-            Self::LibreHardwareMonitor(conn) => read_lhm(conn).unwrap_or_default(),
-            Self::AcpiThermalZone(conn) => read_acpi(conn).unwrap_or_default(),
+            Self::LibreHardwareMonitor(conn) => read_lhm(conn),
+            Self::AcpiThermalZone(conn) => read_acpi(conn),
         }
     }
 }

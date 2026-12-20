@@ -17,6 +17,7 @@ import type {
   LearnedRule,
   McpStatus,
   RuntimeInfo,
+  SensorHelperStatus,
   Settings,
 } from "../lib/types";
 
@@ -207,12 +208,50 @@ export function SettingsView({
   const [rules, setRules] = useState<LearnedRule[]>([]);
   const [suppressions, setSuppressions] = useState<AlertSuppression[]>([]);
   const [ruleBusyId, setRuleBusyId] = useState<number | null>(null);
+  const [helperStatus, setHelperStatus] = useState<SensorHelperStatus | null>(null);
+  const [helperBusy, setHelperBusy] = useState(false);
   const { toast, showToast, dismiss } = useToast();
   const { t, lang, setLang } = useI18n();
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  const refreshHelperStatus = () => {
+    api
+      .getSensorHelperStatus()
+      .then((status) => setHelperStatus(status))
+      .catch(() => {
+        /* keep previous status */
+      });
+  };
+
+  useEffect(() => {
+    refreshHelperStatus();
+    const onFocus = () => refreshHelperStatus();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
+  const handleInstallHelper = async () => {
+    setHelperBusy(true);
+    try {
+      const status = await api.installSensorHelper();
+      setHelperStatus(status);
+      if (status.running && status.driverReady) {
+        showToast(t("Sensores integrados instalados"), "success");
+      } else {
+        showToast(t("Helper instalado; revisá el estado"), "info");
+      }
+    } catch (err) {
+      showToast(
+        t("No se pudo instalar el helper de sensores: {error}", { error: errorMessage(err) }),
+        "error",
+      );
+    } finally {
+      setHelperBusy(false);
+    }
+  };
 
   const refreshLearning = () => {
     api
@@ -1095,6 +1134,57 @@ export function SettingsView({
                   onChange={(value) => update({ postmortemEventWindowSeconds: Math.round(value) })}
                   hint={t("Ventana alrededor del último latido para correlacionar eventos.")}
                 />
+              </div>
+            </SettingsSection>
+
+            <SettingsSection
+              title={t("Sensores integrados")}
+              description={t(
+                "Helper propio de BlackBox (LibreHardwareMonitor 0.9.6 + PawnIO) para leer temperatura, potencia, batería y SSD sin instalar otro programa. Requiere un UAC una sola vez.",
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 max-w-[620px] text-[11.5px] leading-relaxed text-muted">
+                  {helperStatus
+                    ? helperStatus.running && helperStatus.driverReady
+                      ? t("Activo · helper v{version} · PawnIO {pawnio}", {
+                          version: helperStatus.version ?? "—",
+                          pawnio: helperStatus.pawnioVersion ?? "—",
+                        })
+                      : helperStatus.running
+                        ? t("Helper activo pero PawnIO no está listo; se usa el fallback WMI/ACPI.")
+                        : helperStatus.installed
+                          ? t("Instalado pero no responde; probá reinstalar.")
+                          : t("No instalado. Usá el instalador o el botón de abajo (requiere UAC).")
+                    : t("Consultando estado…")}
+                  {helperStatus && !helperStatus.available ? (
+                    <div className="mt-1 text-warning">
+                      {t("Los archivos del helper no están en esta compilación.")}
+                    </div>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={refreshHelperStatus}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:bg-white/[0.05]"
+                  >
+                    {t("Actualizar")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={helperBusy || !helperStatus?.available}
+                    onClick={() => void handleInstallHelper()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-healthy/40 bg-healthy/15 px-3 text-[11.5px] font-medium text-healthy transition-colors hover:bg-healthy/25 disabled:opacity-50"
+                  >
+                    {helperBusy ? (
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                    ) : null}
+                    {helperStatus?.installed
+                      ? t("Reinstalar sensores (UAC)")
+                      : t("Instalar sensores (UAC)")}
+                  </button>
+                </div>
               </div>
             </SettingsSection>
 

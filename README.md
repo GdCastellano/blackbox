@@ -57,7 +57,7 @@ Task Manager tells you what is happening *now*. BlackBox tells you what happened
 | **Post-mortem reconstruction** | An unclean session creates an incident with the last-60 s timeline, correlated Windows Event Log records, a DVR-style scrubber, manual bookmarks (`Ctrl+Shift+B`) and JSON / Markdown / HTML export. |
 | **Hardware map** | A live blueprint of your laptop: CPU, RAM, NVMe, battery and fan/load state, with per-component status and the processes pushing the CPU. |
 | **Read-only forensics** | Inspect any process from the Live Monitor: executable path, command line, parent chain, SHA-256, Authenticode signature/signer, TCP/UDP endpoints, prevalence and heuristic indicators (including `miner_binary`, `stratum_url`, `pool_host` and `miner_flags` when detected). |
-| **Battery & thermal audit** | Battery health, capacity and degradation, CPU package temperature/power, GPU load/power, hot samples and throttling episodes, with hourly rollups (via LibreHardwareMonitor 0.9.4). |
+| **Battery & thermal audit** | Battery health, capacity and degradation, CPU package temperature/power, GPU load/power, hot samples and throttling episodes, with hourly rollups (via the bundled embedded helper: LibreHardwareMonitorLib 0.9.6 + PawnIO, no separate download). |
 | **Agent-ready MCP** | Loopback MCP server with **11 tools** — 9 read-only telemetry/forensics/sensor/report tools plus 2 local writers for learned rules and Hermes diagnoses. |
 | **Hermes Agent + Telegram** | On new anomalies or post-mortems BlackBox sends a signed loopback webhook to Hermes Agent, which investigates with the MCP tools, answers on Telegram, and records what is normal. |
 | **Tiny footprint** | Release build minimized to tray, measured on Windows 11 x64 over 10 minutes: **0.34 % avg CPU**, **8.66 MB avg / 10.33 MB peak working set**, **0 WebView2 processes** while closed. |
@@ -87,7 +87,7 @@ Task Manager tells you what is happening *now*. BlackBox tells you what happened
 
 ### Windows desktop app
 
-Requirements: Windows 10/11 x64, Node.js 22+, Rust stable 1.85+ (MSVC toolchain), WebView2 runtime and the Tauri CLI installed through npm.
+Requirements: Windows 10/11 x64, Node.js 22+, Rust stable 1.85+ (MSVC toolchain), WebView2 runtime and the Tauri CLI installed through npm. The embedded sensor helper targets .NET Framework 4.8, included in Windows 10/11.
 
 ```powershell
 git clone https://github.com/GdCastellano/blackbox.git
@@ -169,7 +169,7 @@ BlackBox can send signed alerts to a local Hermes Agent webhook, which investiga
 flowchart LR
   subgraph PC["Windows PC · BlackBox"]
     S["1 Hz sampler<br/>PDH · sysinfo · WMI"] --> DB[("SQLite WAL<br/>synchronous = FULL")]
-    LHM["LibreHardwareMonitor 0.9.4<br/>WMI ROOT\\LibreHardwareMonitor"] --> SENS["Extra sensors<br/>every 15 s + hourly rollups"]
+    EMB["Embedded sensor helper (BlackBox)<br/>LibreHardwareMonitorLib 0.9.6 + PawnIO<br/>loopback 127.0.0.1:47822"] --> SENS["Extra sensors<br/>every 15 s + hourly rollups"]
     SENS --> DB
     S --> E["Anomaly evaluator<br/>7 folded episode kinds"]
     E --> DB
@@ -188,7 +188,7 @@ flowchart LR
 - **Local by design** — data lives in `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (SQLite WAL, written with `synchronous = FULL`); logs stay in the Tauri log directory. Nothing is uploaded anywhere: the only network calls are loopback (MCP `127.0.0.1:47821`, Hermes webhook on loopback) and, if you enable it, your own Fleet Hub.
 - **Tray-first footprint** — the main window is created on demand and destroyed when closed (`X`), so WebView2 only runs while the UI is open; closing it keeps recording in the tray. Tray **Quit** marks the session `CLEAN_SHUTDOWN`; Windows shutdown/logoff notifications (`WM_QUERYENDSESSION`/`WM_ENDSESSION`) also mark it clean. Opening the window adds WebView2's process tree on top of the Rust process (reported separately from the tray footprint).
 - **Retention** — raw 1 Hz telemetry is a rolling buffer (24 h default, 1–720 h); anomalies 30 days (0 = keep); incidents and bookmarks are never deleted by default (0 = keep). Extra sensor samples are kept for `max(telemetry retention, 48 h)`; hourly sensor rollups 365 days; `sensor_hourly` is recomputed for the last two complete hours before retention prunes raw rows.
-- **Hardware truth** — sensors come from LibreHardwareMonitor **v0.9.4** (the last release with the WMI provider; newer versions removed it) running as administrator. Without LHM, BlackBox degrades gracefully: `get_current_health` reports `sensorsUnavailable` and thresholds stay in their fallback mode. On laptops that expose no fan RPM or temperature via WMI (e.g. Dell Inspiron 15 3511), `fan_load` remains a sustained-CPU proxy and `fanRpm` stays `null`.
+- **Hardware truth** — BlackBox ships its own headless **embedded sensor helper** built on LibreHardwareMonitorLib **0.9.6** (MPL-2.0) with the bundled PawnIO driver installer (LGPL-2.1 modules). **Settings → System & data → Embedded sensors** installs it with one UAC prompt: it copies to `%ProgramFiles%\BlackBoxSensorHelper`, registers a `HighestAvailable` logon task and serves `/health` + `/sensors` only on loopback `127.0.0.1:47822`; no separate LHM download or tray app is needed. The sensor worker prefers the helper when PawnIO is ready, then falls back to a legacy manual LibreHardwareMonitor 0.9.4 WMI install, then ACPI. Without any provider, `get_current_health` reports `sensorsUnavailable`. On laptops that expose no fan RPM or temperature (e.g. Dell Inspiron 15 3511), `fan_load` remains a sustained-CPU proxy and `fanRpm` stays `null`. Linux is different: LHM's sensor stack is Windows-only; the `blackboxd` VPS daemon reads `/proc` and native Linux sensors belong to `/sys/class/hwmon`.
 - **UI language** — the React UI ships complete **English** and **Spanish** copy. First launch follows the OS language, `Settings → Interface language` switches instantly, and the preference persists in `localStorage["blackbox.language"]`; the native tray menu is re-labelled in place through the `set_tray_language` command. Recorded diagnostics (anomaly messages, incident headlines, Hermes replies) remain as captured.
 
 ## Footprint
