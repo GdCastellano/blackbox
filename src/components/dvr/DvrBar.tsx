@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import { History, LoaderCircle, Radio } from "lucide-react";
 
 import { clock, smartTime } from "../../lib/format";
+import { useI18n } from "../../lib/i18n";
 import { api } from "../../lib/ipc";
 import type { ProcessUsage, Sample } from "../../lib/types";
 
@@ -12,12 +13,7 @@ export interface DvrSelection {
   processes: ProcessUsage[];
 }
 
-const PRESETS = [
-  { minutes: 15, label: "15 m" },
-  { minutes: 60, label: "1 h" },
-  { minutes: 360, label: "6 h" },
-  { minutes: 1440, label: "24 h" },
-];
+const PRESETS = [15, 60, 360, 1440];
 
 export function DvrBar({
   jumpTs,
@@ -28,6 +24,7 @@ export function DvrBar({
   onClearJump?: () => void;
   onSelectionChange: (selection: DvrSelection | null) => void;
 }) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<"live" | "dvr">(jumpTs ? "dvr" : "live");
   const [minutes, setMinutes] = useState<number>(15);
   const [samples, setSamples] = useState<Sample[]>([]);
@@ -161,6 +158,19 @@ export function DvrBar({
   const current = samples[safeIdx] ?? null;
   const fillPct = lastIdx > 0 ? (safeIdx / lastIdx) * 100 : 100;
 
+  const presetLabel = (value: number): string => {
+    switch (value) {
+      case 15:
+        return t("15 m");
+      case 60:
+        return t("1 h");
+      case 360:
+        return t("6 h");
+      default:
+        return t("24 h");
+    }
+  };
+
   return (
     <div className="mb-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -176,21 +186,21 @@ export function DvrBar({
             }`}
           >
             <Radio className="h-3 w-3" />
-            En vivo
+            {t("En vivo")}
           </button>
-          {PRESETS.map((preset) => {
-            const active = mode === "dvr" && !jumpTs && minutes === preset.minutes;
+          {PRESETS.map((presetMinutes) => {
+            const active = mode === "dvr" && !jumpTs && minutes === presetMinutes;
             return (
               <button
-                key={preset.minutes}
+                key={presetMinutes}
                 type="button"
-                onClick={() => switchPreset(preset.minutes)}
+                onClick={() => switchPreset(presetMinutes)}
                 aria-pressed={active}
                 className={`h-6 rounded px-2 transition-colors ${
                   active ? "bg-white/[0.08] font-medium text-ink" : "text-muted hover:text-ink"
                 }`}
               >
-                {preset.label}
+                {presetLabel(presetMinutes)}
               </button>
             );
           })}
@@ -201,9 +211,11 @@ export function DvrBar({
             {loading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-faint" /> : null}
             <History className="h-3.5 w-3.5 text-warning" />
             <span className="num text-zinc-200">
-              {current ? smartTime(current.ts) : "Sin muestras en este rango"}
+              {current ? smartTime(current.ts) : t("Sin muestras en este rango")}
             </span>
-            <span className="hidden text-[10.5px] text-faint sm:inline">← → segundo a segundo</span>
+            <span className="hidden text-[10.5px] text-faint sm:inline">
+              {t("← → segundo a segundo")}
+            </span>
           </div>
         ) : null}
       </div>
@@ -220,7 +232,7 @@ export function DvrBar({
             max={lastIdx}
             step={1}
             value={safeIdx}
-            aria-label="Rebobinar línea de tiempo"
+            aria-label={t("Rebobinar línea de tiempo")}
             onChange={(event) => setIndex(Number(event.target.value))}
             style={{ "--fill": `${fillPct}%` } as CSSProperties}
           />

@@ -10,16 +10,35 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { useI18n } from "../../lib/i18n";
+
 export type ViewId = "live" | "hardware" | "postmortem" | "anomalies" | "health" | "settings";
 
-const NAV: { id: ViewId; label: string; icon: LucideIcon }[] = [
-  { id: "live", label: "Live Monitor", icon: Activity },
-  { id: "hardware", label: "Hardware", icon: Cpu },
-  { id: "postmortem", label: "Post-Mortem", icon: History },
-  { id: "anomalies", label: "Anomalías", icon: Radar },
-  { id: "health", label: "Batería y térmica", icon: BatteryCharging },
-  { id: "settings", label: "Ajustes", icon: SettingsIcon },
+const NAV: { id: ViewId; icon: LucideIcon }[] = [
+  { id: "live", icon: Activity },
+  { id: "hardware", icon: Cpu },
+  { id: "postmortem", icon: History },
+  { id: "anomalies", icon: Radar },
+  { id: "health", icon: BatteryCharging },
+  { id: "settings", icon: SettingsIcon },
 ];
+
+function navLabel(id: ViewId, t: (text: string) => string): string {
+  switch (id) {
+    case "live":
+      return t("Live Monitor");
+    case "hardware":
+      return t("Hardware");
+    case "postmortem":
+      return t("Post-Mortem");
+    case "anomalies":
+      return t("Anomalías");
+    case "health":
+      return t("Batería y térmica");
+    case "settings":
+      return t("Ajustes");
+  }
+}
 
 function BrandMark() {
   return (
@@ -56,6 +75,7 @@ export function Sidebar({
   sessionId: number | null;
   version: string | null;
 }) {
+  const { t } = useI18n();
   return (
     <aside className="flex h-full w-[216px] shrink-0 flex-col border-r border-line bg-[#0b0b0d] px-3 py-4">
       <div className="mb-6 flex items-center gap-2.5 px-1.5">
@@ -70,8 +90,8 @@ export function Sidebar({
         </div>
       </div>
 
-      <nav className="flex flex-col gap-0.5" aria-label="Vistas">
-        {NAV.map(({ id, label, icon: Icon }) => {
+      <nav className="flex flex-col gap-0.5" aria-label={t("Vistas")}>
+        {NAV.map(({ id, icon: Icon }) => {
           const active = view === id;
           const badge =
             id === "postmortem" ? incidentCount : id === "anomalies" ? todayAnomalyCount : 0;
@@ -91,7 +111,7 @@ export function Sidebar({
                 className={`h-[15px] w-[15px] shrink-0 ${active ? "text-healthy" : "text-faint"}`}
                 strokeWidth={1.8}
               />
-              <span className="truncate">{label}</span>
+              <span className="truncate">{navLabel(id, t)}</span>
               {badge > 0 ? (
                 <span
                   className={`num ml-auto rounded px-1.5 text-[10px] leading-[17px] ${
@@ -113,7 +133,7 @@ export function Sidebar({
           type="button"
           disabled={bookmarkBusy}
           onClick={onBookmark}
-          title="Congelar últimos 2 minutos como marcador manual (Ctrl+Shift+B)"
+          title={t("Congelar últimos 2 minutos como marcador manual (Ctrl+Shift+B)")}
           className="flex h-8 w-full items-center justify-between rounded-md border border-line bg-white/[0.025] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:border-healthy/40 hover:bg-healthy/10 hover:text-healthy disabled:opacity-50"
         >
           <span className="flex items-center gap-2">
@@ -122,7 +142,7 @@ export function Sidebar({
             ) : (
               <Bookmark className="h-3.5 w-3.5 text-healthy" />
             )}
-            <span>Marcar momento</span>
+            <span>{t("Marcar momento")}</span>
           </span>
           <span className="num text-[9.5px] text-faint">⌃⇧B</span>
         </button>
@@ -130,10 +150,10 @@ export function Sidebar({
         <div className="border-t border-line pt-3.5">
           <div className="flex items-center gap-2 text-[11.5px] text-muted">
             <span className="live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-healthy" />
-            <span>Muestreando · 1 Hz</span>
+            <span>{t("Muestreando · 1 Hz")}</span>
           </div>
           <div className="num mt-1.5 text-[10.5px] text-faint">
-            {sessionId != null ? `Sesión #${sessionId}` : "Sesión —"}
+            {sessionId != null ? t("Sesión #{id}", { id: sessionId }) : t("Sesión —")}
             {version ? ` · v${version}` : ""}
           </div>
         </div>

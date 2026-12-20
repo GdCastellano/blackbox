@@ -14,6 +14,7 @@ import {
 
 import { Badge } from "../ui/Badge";
 import { humanDurationMs } from "../../lib/format";
+import { useI18n } from "../../lib/i18n";
 import { api, errorMessage } from "../../lib/ipc";
 import type {
   ProcessInspectionMatch,
@@ -29,12 +30,13 @@ function formatBytes(bytes: number | undefined): string {
 }
 
 function SignatureBadge({ match }: { match: ProcessInspectionMatch }) {
+  const { t } = useI18n();
   const sig = match.file?.signature;
   if (!sig) {
     return (
       <Badge tone="neutral">
         <ShieldQuestion className="h-3 w-3" />
-        Sin firma verificable
+        {t("Sin firma verificable")}
       </Badge>
     );
   }
@@ -43,14 +45,14 @@ function SignatureBadge({ match }: { match: ProcessInspectionMatch }) {
     return (
       <Badge tone="healthy">
         <ShieldCheck className="h-3 w-3" />
-        Firmado
+        {t("Firmado")}
       </Badge>
     );
   }
   return (
     <Badge tone="warning">
       <ShieldAlert className="h-3 w-3" />
-      {sig.status ?? "Sin firmar"}
+      {sig.status ?? t("Sin firmar")}
     </Badge>
   );
 }
@@ -62,6 +64,7 @@ export function ProcessInspectorDrawer({
   target: ProcessInspectionTarget | null;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ProcessInspectionResult | null>(null);
@@ -120,7 +123,7 @@ export function ProcessInspectorDrawer({
       className="fixed inset-0 z-40 flex justify-end bg-black/55 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
-      aria-label={`Inspector forense de ${target.name}`}
+      aria-label={t("Inspector forense de {name}", { name: target.name })}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -136,17 +139,17 @@ export function ProcessInspectorDrawer({
             </div>
             <div className="num mt-1 text-[11px] text-faint">
               {match?.pid != null
-                ? `PID ${match.pid}`
+                ? t("PID {pid}", { pid: match.pid })
                 : target.pid != null
-                  ? `PID ${target.pid}`
-                  : "Inspección por nombre"}
+                  ? t("PID {pid}", { pid: target.pid })
+                  : t("Inspección por nombre")}
               {match?.file?.version?.company ? ` · ${match.file.version.company}` : ""}
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Cerrar inspector forense"
+            aria-label={t("Cerrar inspector forense")}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-white/[0.02] text-muted transition-colors hover:bg-white/[0.06] hover:text-ink"
           >
             <X className="h-4 w-4" />
@@ -157,19 +160,21 @@ export function ProcessInspectorDrawer({
           {loading ? (
             <div className="flex items-center justify-center gap-2.5 py-16 text-[12px] text-muted">
               <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-              Analizando binario, firma y red...
+              {t("Analizando binario, firma y red...")}
             </div>
           ) : error ? (
             <div className="panel border-critical/30 px-4 py-3 text-[12px] text-critical">
-              No se pudo inspeccionar el proceso: {error}
+              {t("No se pudo inspeccionar el proceso: {error}", { error })}
             </div>
           ) : !match ? (
             <div className="panel px-4 py-4 text-[12px] text-muted">
-              El proceso ya no está activo en memoria.
+              {t("El proceso ya no está activo en memoria.")}
               {result?.prevalence ? (
                 <div className="num mt-2 text-[11px] text-faint">
-                  Visto en {result.prevalence.samples24h ?? 0} muestras (24 h) ·{" "}
-                  {result.prevalence.anomalies7d ?? 0} anomalías (7 d)
+                  {t("Visto en {samples} muestras (24 h) · {anomalies} anomalías (7 d)", {
+                    samples: result.prevalence.samples24h ?? 0,
+                    anomalies: result.prevalence.anomalies7d ?? 0,
+                  })}
                 </div>
               ) : null}
             </div>
@@ -177,7 +182,7 @@ export function ProcessInspectorDrawer({
             <div className="flex flex-col gap-4">
               {indicators.length > 0 ? (
                 <section className="rounded-lg border border-warning/30 bg-warning/[0.06] px-3.5 py-2.5">
-                  <div className="label text-warning">Señales heurísticas</div>
+                  <div className="label text-warning">{t("Señales heurísticas")}</div>
                   <ul className="mt-1.5 flex flex-col gap-1 text-[11.5px] text-zinc-200">
                     {indicators.map((item, idx) => (
                       <li key={idx}>• {item}</li>
@@ -189,24 +194,24 @@ export function ProcessInspectorDrawer({
               <section className="panel px-4 py-3">
                 <div className="label mb-2 flex items-center gap-1.5">
                   <FileCode2 className="h-3.5 w-3.5 text-faint" />
-                  Binario y firma
+                  {t("Binario y firma")}
                 </div>
                 <dl className="flex flex-col gap-2 text-[11.5px]">
                   <div>
-                    <dt className="text-[10.5px] text-faint">Ruta ejecutable</dt>
+                    <dt className="text-[10.5px] text-faint">{t("Ruta ejecutable")}</dt>
                     <dd className="num mt-0.5 break-all text-zinc-200 select-all">
-                      {match.exePath ?? "No accesible (proceso protegido)"}
+                      {match.exePath ?? t("No accesible (proceso protegido)")}
                     </dd>
                   </div>
                   {match.file?.signature?.signer ? (
                     <div>
-                      <dt className="text-[10.5px] text-faint">Firmante Authenticode</dt>
+                      <dt className="text-[10.5px] text-faint">{t("Firmante Authenticode")}</dt>
                       <dd className="mt-0.5 text-zinc-200">{match.file.signature.signer}</dd>
                     </div>
                   ) : null}
                   {match.file?.sha256 ? (
                     <div>
-                      <dt className="text-[10.5px] text-faint">SHA-256</dt>
+                      <dt className="text-[10.5px] text-faint">{t("SHA-256")}</dt>
                       <dd className="mt-0.5 flex items-center gap-2">
                         <span className="num min-w-0 flex-1 truncate text-[10.5px] text-zinc-300">
                           {match.file.sha256}
@@ -219,12 +224,12 @@ export function ProcessInspectorDrawer({
                           {copiedSha ? (
                             <>
                               <Check className="h-3 w-3 text-healthy" />
-                              Copiado
+                              {t("Copiado")}
                             </>
                           ) : (
                             <>
                               <Copy className="h-3 w-3" />
-                              Copiar
+                              {t("Copiar")}
                             </>
                           )}
                         </button>
@@ -233,13 +238,13 @@ export function ProcessInspectorDrawer({
                   ) : null}
                   <div className="grid grid-cols-2 gap-3 pt-1">
                     <div>
-                      <dt className="text-[10.5px] text-faint">Tamaño</dt>
+                      <dt className="text-[10.5px] text-faint">{t("Tamaño")}</dt>
                       <dd className="num mt-0.5 text-zinc-200">
                         {formatBytes(match.file?.sizeBytes)}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-[10.5px] text-faint">Tiempo activo</dt>
+                      <dt className="text-[10.5px] text-faint">{t("Tiempo activo")}</dt>
                       <dd className="num mt-0.5 text-zinc-200">
                         {match.uptimeSeconds != null
                           ? humanDurationMs(match.uptimeSeconds * 1000)
@@ -249,7 +254,7 @@ export function ProcessInspectorDrawer({
                   </div>
                   {match.cmdLine ? (
                     <div className="pt-1">
-                      <dt className="text-[10.5px] text-faint">Línea de comandos</dt>
+                      <dt className="text-[10.5px] text-faint">{t("Línea de comandos")}</dt>
                       <dd className="num mt-0.5 break-all rounded bg-bg/70 px-2 py-1.5 text-[10.5px] text-muted select-all">
                         {match.cmdLine}
                       </dd>
@@ -262,7 +267,7 @@ export function ProcessInspectorDrawer({
                 <section className="panel px-4 py-3">
                   <div className="label mb-2 flex items-center gap-1.5">
                     <GitBranch className="h-3.5 w-3.5 text-faint" />
-                    Cadena de procesos padre
+                    {t("Cadena de procesos padre")}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     {parentChain.map((node, i) => (
@@ -282,14 +287,14 @@ export function ProcessInspectorDrawer({
                 <div className="label mb-2 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Globe className="h-3.5 w-3.5 text-faint" />
-                    Conexiones de red
+                    {t("Conexiones de red")}
                   </span>
                   <span className="num text-[10.5px] text-faint">
-                    {tcp.length} TCP · {udp.length} UDP
+                    {t("{tcp} TCP · {udp} UDP", { tcp: tcp.length, udp: udp.length })}
                   </span>
                 </div>
                 {tcp.length === 0 && udp.length === 0 ? (
-                  <div className="text-[11.5px] text-faint">Sin sockets abiertos ahora.</div>
+                  <div className="text-[11.5px] text-faint">{t("Sin sockets abiertos ahora.")}</div>
                 ) : (
                   <div className="flex max-h-40 flex-col gap-1 overflow-y-auto text-[11px]">
                     {tcp.slice(0, 12).map((conn, idx) => (
@@ -318,13 +323,21 @@ export function ProcessInspectorDrawer({
 
               {match.prevalence ? (
                 <section className="panel px-4 py-3">
-                  <div className="label mb-1.5">Historial en BlackBox</div>
+                  <div className="label mb-1.5">{t("Historial en BlackBox")}</div>
                   <div className="num flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] text-muted">
                     <span>
-                      24 h: <strong className="text-zinc-200">{match.prevalence.samples24h ?? 0}</strong> muestras
+                      {t("24 h:")}{" "}
+                      <strong className="text-zinc-200">
+                        {match.prevalence.samples24h ?? 0}
+                      </strong>{" "}
+                      {t("muestras")}
                     </span>
                     <span>
-                      7 d: <strong className="text-zinc-200">{match.prevalence.anomalies7d ?? 0}</strong> anomalías
+                      {t("7 d:")}{" "}
+                      <strong className="text-zinc-200">
+                        {match.prevalence.anomalies7d ?? 0}
+                      </strong>{" "}
+                      {t("anomalías")}
                     </span>
                   </div>
                 </section>

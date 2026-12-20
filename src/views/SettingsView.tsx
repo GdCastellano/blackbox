@@ -9,6 +9,7 @@ import { FieldRow, NumberField } from "../components/ui/NumberField";
 import { Toast, useToast } from "../components/ui/Toast";
 import { Toggle } from "../components/ui/Toggle";
 import { dateTime, fmtNum, kindLabel, smartTime } from "../lib/format";
+import { translate, useI18n, type Lang } from "../lib/i18n";
 import { api, errorMessage } from "../lib/ipc";
 import type {
   AlertStatus,
@@ -21,26 +22,29 @@ import type {
 
 type SettingsTab = "thresholds" | "integrations" | "learning" | "system";
 
-const TABS: { id: SettingsTab; label: string }[] = [
-  { id: "thresholds", label: "Umbrales" },
-  { id: "integrations", label: "MCP y Hermes" },
-  { id: "learning", label: "Aprendizaje" },
-  { id: "system", label: "Sistema y datos" },
-];
+const TABS: SettingsTab[] = ["thresholds", "integrations", "learning", "system"];
 
-const VERDICT_META: Record<string, { label: string; tone: BadgeTone }> = {
-  benign: { label: "Normal", tone: "healthy" },
-  expected: { label: "Esperada", tone: "healthy" },
-  suspicious: { label: "Sospechosa", tone: "warning" },
-  malicious: { label: "Maliciosa", tone: "critical" },
-};
-
-function verdictMeta(verdict: string): { label: string; tone: BadgeTone } {
-  return VERDICT_META[verdict] ?? { label: verdict, tone: "neutral" };
+function verdictMeta(verdict: string, lang: Lang): { label: string; tone: BadgeTone } {
+  switch (verdict) {
+    case "benign":
+      return { label: translate(lang, "Normal"), tone: "healthy" };
+    case "expected":
+      return { label: translate(lang, "Esperada"), tone: "healthy" };
+    case "suspicious":
+      return { label: translate(lang, "Sospechosa"), tone: "warning" };
+    case "malicious":
+      return { label: translate(lang, "Maliciosa"), tone: "critical" };
+    default:
+      return { label: verdict, tone: "neutral" };
+  }
 }
 
-function sourceLabel(source: string): string {
-  return source === "user" ? "Vos" : source === "hermes" ? "Hermes" : source;
+function sourceLabel(source: string, lang: Lang): string {
+  return source === "user"
+    ? translate(lang, "Vos")
+    : source === "hermes"
+      ? translate(lang, "Hermes")
+      : source;
 }
 
 function SettingsSection({
@@ -73,33 +77,34 @@ function SettingsSection({
 type McpClient = "hermes" | "claude" | "codex" | "gemini" | "cursor" | "grok" | "http";
 
 function McpSnippets({ port }: { port: number }) {
+  const { t } = useI18n();
   const [client, setClient] = useState<McpClient>("hermes");
   const [copied, setCopied] = useState(false);
 
   const url = `http://127.0.0.1:${port}/mcp`;
   const snippets: Record<McpClient, { hint: string; code: string }> = {
     hermes: {
-      hint: "Pegar en ~/.hermes/config.yaml bajo mcp_servers:",
+      hint: t("Pegar en ~/.hermes/config.yaml bajo mcp_servers:"),
       code: `mcp_servers:\n  blackbox:\n    url: ${url}\n    timeout: 30\n    connect_timeout: 5`,
     },
     claude: {
-      hint: "Claude Code CLI (o claude_desktop_config.json):",
+      hint: t("Claude Code CLI (o claude_desktop_config.json):"),
       code: `claude mcp add --transport http blackbox ${url}`,
     },
     codex: {
-      hint: "Pegar en ~/.codex/config.toml:",
+      hint: t("Pegar en ~/.codex/config.toml:"),
       code: `[mcp_servers.blackbox]\nurl = "${url}"\nstartup_timeout_sec = 5\ntool_timeout_sec = 30`,
     },
     gemini: {
-      hint: "Pegar en ~/.gemini/settings.json:",
+      hint: t("Pegar en ~/.gemini/settings.json:"),
       code: JSON.stringify({ mcpServers: { blackbox: { httpUrl: url } } }, null, 2),
     },
     cursor: {
-      hint: "Pegar en ~/.cursor/mcp.json:",
+      hint: t("Pegar en ~/.cursor/mcp.json:"),
       code: JSON.stringify({ mcpServers: { blackbox: { url, type: "http" } } }, null, 2),
     },
     grok: {
-      hint: "Cliente MCP compatible (Grok / OpenAI / custom):",
+      hint: t("Cliente MCP compatible (Grok / OpenAI / custom):"),
       code: JSON.stringify(
         {
           type: "mcp",
@@ -112,19 +117,19 @@ function McpSnippets({ port }: { port: number }) {
       ),
     },
     http: {
-      hint: "Endpoint Streamable HTTP (solo loopback):",
+      hint: t("Endpoint Streamable HTTP (solo loopback):"),
       code: url,
     },
   };
 
   const labels: { id: McpClient; label: string }[] = [
-    { id: "hermes", label: "Hermes" },
-    { id: "claude", label: "Claude" },
-    { id: "codex", label: "Codex" },
-    { id: "gemini", label: "Gemini" },
-    { id: "cursor", label: "Cursor" },
-    { id: "grok", label: "Grok" },
-    { id: "http", label: "HTTP" },
+    { id: "hermes", label: t("Hermes") },
+    { id: "claude", label: t("Claude") },
+    { id: "codex", label: t("Codex") },
+    { id: "gemini", label: t("Gemini") },
+    { id: "cursor", label: t("Cursor") },
+    { id: "grok", label: t("Grok") },
+    { id: "http", label: t("HTTP") },
   ];
 
   const handleCopy = () => {
@@ -163,12 +168,12 @@ function McpSnippets({ port }: { port: number }) {
           {copied ? (
             <>
               <Check className="h-3 w-3 text-healthy" />
-              Copiado
+              {t("Copiado")}
             </>
           ) : (
             <>
               <Copy className="h-3 w-3 text-faint" />
-              Copiar
+              {t("Copiar")}
             </>
           )}
         </button>
@@ -203,6 +208,7 @@ export function SettingsView({
   const [suppressions, setSuppressions] = useState<AlertSuppression[]>([]);
   const [ruleBusyId, setRuleBusyId] = useState<number | null>(null);
   const { toast, showToast, dismiss } = useToast();
+  const { t, lang, setLang } = useI18n();
 
   useEffect(() => {
     setDraft(settings);
@@ -232,7 +238,10 @@ export function SettingsView({
       })
       .catch((err) => {
         if (!cancelled) {
-          showToast(`No se pudo consultar el inicio con Windows: ${errorMessage(err)}`, "error");
+          showToast(
+            t("No se pudo consultar el inicio con Windows: {error}", { error: errorMessage(err) }),
+            "error",
+          );
         }
       });
 
@@ -298,11 +307,11 @@ export function SettingsView({
         /* keep previous status */
       }
       refreshLearning();
-      showToast("Ajustes guardados", "success");
+      showToast(t("Ajustes guardados"), "success");
     } catch (err) {
       const message = errorMessage(err);
       setSaveError(message);
-      showToast(`No se pudieron guardar los ajustes: ${message}`, "error");
+      showToast(t("No se pudieron guardar los ajustes: {error}", { error: message }), "error");
     } finally {
       setSaving(false);
     }
@@ -313,9 +322,15 @@ export function SettingsView({
     try {
       const value = await api.setAutostart(next);
       setAutostart(value);
-      showToast(value ? "Inicio con Windows activado" : "Inicio con Windows desactivado", "success");
+      showToast(
+        value ? t("Inicio con Windows activado") : t("Inicio con Windows desactivado"),
+        "success",
+      );
     } catch (err) {
-      showToast(`No se pudo cambiar el inicio con Windows: ${errorMessage(err)}`, "error");
+      showToast(
+        t("No se pudo cambiar el inicio con Windows: {error}", { error: errorMessage(err) }),
+        "error",
+      );
     } finally {
       setAutostartBusy(false);
     }
@@ -326,9 +341,17 @@ export function SettingsView({
     try {
       const result = await api.sendTestAlert(draft);
       if (result.ok) {
-        showToast(`Alerta de prueba aceptada por Hermes (HTTP ${result.statusCode ?? 200})`, "success");
+        showToast(
+          t("Alerta de prueba aceptada por Hermes (HTTP {status})", {
+            status: result.statusCode ?? 200,
+          }),
+          "success",
+        );
       } else {
-        showToast(`La alerta de prueba falló: ${result.error ?? "error desconocido"}`, "error");
+        showToast(
+          t("La alerta de prueba falló: {error}", { error: result.error ?? t("error desconocido") }),
+          "error",
+        );
       }
       try {
         setAlertStatus(await api.alertStatus());
@@ -336,7 +359,7 @@ export function SettingsView({
         /* keep previous status */
       }
     } catch (err) {
-      showToast(`No se pudo probar la alerta: ${errorMessage(err)}`, "error");
+      showToast(t("No se pudo probar la alerta: {error}", { error: errorMessage(err) }), "error");
     } finally {
       setTestingAlert(false);
     }
@@ -348,14 +371,15 @@ export function SettingsView({
       const next = !rule.enabled;
       await api.setLearnedRuleEnabled(rule.id, next);
       refreshLearning();
+      const kind = kindLabel(rule.kind, lang);
       showToast(
         next
-          ? `Regla reactivada: ${kindLabel(rule.kind)} · ${rule.processName}`
-          : `Regla pausada: ${kindLabel(rule.kind)} · ${rule.processName}`,
+          ? t("Regla reactivada: {kind} · {process}", { kind, process: rule.processName })
+          : t("Regla pausada: {kind} · {process}", { kind, process: rule.processName }),
         "success",
       );
     } catch (err) {
-      showToast(`No se pudo cambiar la regla: ${errorMessage(err)}`, "error");
+      showToast(t("No se pudo cambiar la regla: {error}", { error: errorMessage(err) }), "error");
     } finally {
       setRuleBusyId(null);
     }
@@ -366,40 +390,93 @@ export function SettingsView({
     try {
       await api.deleteLearnedRule(rule.id);
       refreshLearning();
-      showToast(`Regla eliminada: ${kindLabel(rule.kind)} · ${rule.processName}`, "success");
+      showToast(
+        t("Regla eliminada: {kind} · {process}", {
+          kind: kindLabel(rule.kind, lang),
+          process: rule.processName,
+        }),
+        "success",
+      );
     } catch (err) {
-      showToast(`No se pudo eliminar la regla: ${errorMessage(err)}`, "error");
+      showToast(t("No se pudo eliminar la regla: {error}", { error: errorMessage(err) }), "error");
     } finally {
       setRuleBusyId(null);
     }
   };
 
+  const tabLabels: Record<SettingsTab, string> = {
+    thresholds: t("Umbrales"),
+    integrations: t("MCP y Hermes"),
+    learning: t("Aprendizaje"),
+    system: t("Sistema y datos"),
+  };
+
   return (
     <div>
-      <ViewHeader title="Ajustes" />
+      <ViewHeader title={t("Ajustes")} />
+
+      <div className="mb-4">
+        <SettingsSection
+          title={t("Idioma de la interfaz")}
+          description={t(
+            "Se aplica al instante y se recuerda en este equipo. Los diagnósticos grabados y los mensajes de Hermes no se traducen.",
+          )}
+        >
+          <div
+            role="group"
+            aria-label={t("Idioma de la interfaz")}
+            className="inline-flex items-center gap-0.5 rounded-md border border-line p-0.5 text-[11.5px]"
+          >
+            <button
+              type="button"
+              aria-pressed={lang === "es"}
+              onClick={() => setLang("es")}
+              className={`h-7 rounded px-3 transition-colors ${
+                lang === "es"
+                  ? "bg-white/[0.08] font-medium text-ink"
+                  : "text-muted hover:text-ink"
+              }`}
+            >
+              {t("Español")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={lang === "en"}
+              onClick={() => setLang("en")}
+              className={`h-7 rounded px-3 transition-colors ${
+                lang === "en"
+                  ? "bg-white/[0.08] font-medium text-ink"
+                  : "text-muted hover:text-ink"
+              }`}
+            >
+              {t("English")}
+            </button>
+          </div>
+        </SettingsSection>
+      </div>
 
       <div
         role="tablist"
-        aria-label="Secciones de ajustes"
+        aria-label={t("Secciones de ajustes")}
         className="mb-4 flex flex-wrap items-center gap-1 border-b border-line pb-2"
       >
-        {TABS.map((item) => {
-          const active = tab === item.id;
+        {TABS.map((id) => {
+          const active = tab === id;
           return (
             <button
-              key={item.id}
+              key={id}
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setTab(item.id)}
+              onClick={() => setTab(id)}
               className={`inline-flex h-8 items-center gap-2 rounded-md px-3 text-[12px] transition-colors ${
                 active
                   ? "bg-white/[0.07] font-medium text-ink"
                   : "text-muted hover:bg-white/[0.03] hover:text-ink"
               }`}
             >
-              <span>{item.label}</span>
-              {item.id === "learning" && rules.length > 0 ? (
+              <span>{tabLabels[id]}</span>
+              {id === "learning" && rules.length > 0 ? (
                 <span className="num rounded bg-white/[0.06] px-1.5 text-[10px] leading-[16px] text-muted">
                   {rules.length}
                 </span>
@@ -413,24 +490,24 @@ export function SettingsView({
         {tab === "thresholds" ? (
           <>
             <SettingsSection
-              title="Anomalías principales"
-              description="Reglas evaluadas cada segundo (1 Hz)."
+              title={t("Anomalías principales")}
+              description={t("Reglas evaluadas cada segundo (1 Hz).")}
             >
               <div className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
-                  <div className="label mb-2">SSD</div>
+                  <div className="label mb-2">{t("SSD")}</div>
                   <div className="flex flex-col gap-2.5">
                     <NumberField
-                      label="Latencia aviso"
+                      label={t("Latencia aviso")}
                       unit="ms"
                       value={draft.ssdLatencyMs}
                       step={10}
                       min={1}
                       onChange={(value) => update({ ssdLatencyMs: value })}
-                      hint="Dispara con latencia alta y transferencia por debajo del techo."
+                      hint={t("Dispara con latencia alta y transferencia por debajo del techo.")}
                     />
                     <NumberField
-                      label="Latencia crítica"
+                      label={t("Latencia crítica")}
                       unit="ms"
                       value={draft.ssdLatencyCriticalMs}
                       step={50}
@@ -438,21 +515,21 @@ export function SettingsView({
                       onChange={(value) => update({ ssdLatencyCriticalMs: value })}
                     />
                     <NumberField
-                      label="Techo transferencia"
+                      label={t("Techo transferencia")}
                       unit="MB/s"
                       value={draft.ssdThroughputCeilingMbS}
                       step={1}
                       min={0}
                       onChange={(value) => update({ ssdThroughputCeilingMbS: value })}
-                      hint="Solo dispara si lectura + escritura está debajo de este valor."
+                      hint={t("Solo dispara si lectura + escritura está debajo de este valor.")}
                     />
                   </div>
                 </div>
                 <div>
-                  <div className="label mb-2">CPU</div>
+                  <div className="label mb-2">{t("CPU")}</div>
                   <div className="flex flex-col gap-2.5">
                     <NumberField
-                      label="CPU sostenida"
+                      label={t("CPU sostenida")}
                       unit="%"
                       value={draft.cpuSustainedPct}
                       step={1}
@@ -461,17 +538,17 @@ export function SettingsView({
                       onChange={(value) => update({ cpuSustainedPct: value })}
                     />
                     <NumberField
-                      label="Duración mínima"
+                      label={t("Duración mínima")}
                       unit="s"
                       value={draft.cpuSustainedSeconds}
                       step={1}
                       min={1}
                       max={600}
                       onChange={(value) => update({ cpuSustainedSeconds: Math.round(value) })}
-                      hint="Segundos consecutivos por encima del umbral."
+                      hint={t("Segundos consecutivos por encima del umbral.")}
                     />
                     <NumberField
-                      label="CPU crítica"
+                      label={t("CPU crítica")}
                       unit="%"
                       value={draft.cpuCriticalPct}
                       step={1}
@@ -482,10 +559,10 @@ export function SettingsView({
                   </div>
                 </div>
                 <div>
-                  <div className="label mb-2">RAM</div>
+                  <div className="label mb-2">{t("RAM")}</div>
                   <div className="flex flex-col gap-2.5">
                     <NumberField
-                      label="Presión"
+                      label={t("Presión")}
                       unit="%"
                       value={draft.ramPressurePct}
                       step={1}
@@ -494,7 +571,7 @@ export function SettingsView({
                       onChange={(value) => update({ ramPressurePct: value })}
                     />
                     <NumberField
-                      label="Crítica"
+                      label={t("Crítica")}
                       unit="%"
                       value={draft.ramCriticalPct}
                       step={1}
@@ -505,20 +582,20 @@ export function SettingsView({
                   </div>
                 </div>
                 <div>
-                  <div className="label mb-2">Térmica</div>
+                  <div className="label mb-2">{t("Térmica")}</div>
                   <div className="flex flex-col gap-2.5">
                     <NumberField
-                      label="Límite"
+                      label={t("Límite")}
                       unit="°C"
                       value={draft.thermalLimitC}
                       step={1}
                       min={20}
                       max={150}
                       onChange={(value) => update({ thermalLimitC: value })}
-                      hint="Aplica cuando hay sensor térmico activo."
+                      hint={t("Aplica cuando hay sensor térmico activo.")}
                     />
                     <NumberField
-                      label="Crítico"
+                      label={t("Crítico")}
                       unit="°C"
                       value={draft.thermalCriticalC}
                       step={1}
@@ -532,15 +609,17 @@ export function SettingsView({
             </SettingsSection>
 
             <SettingsSection
-              title="Ventilador y throttling"
-              description="Episodios informativos de carga sostenida y caída de frecuencia bajo carga."
+              title={t("Ventilador y throttling")}
+              description={t(
+                "Episodios informativos de carga sostenida y caída de frecuencia bajo carga.",
+              )}
             >
               <div className="grid grid-cols-1 gap-x-6 gap-y-5 lg:grid-cols-2">
                 <div>
-                  <div className="label mb-2">Ventilador (proxy por carga)</div>
+                  <div className="label mb-2">{t("Ventilador (proxy por carga)")}</div>
                   <div className="grid grid-cols-2 gap-4">
                     <NumberField
-                      label="CPU promedio"
+                      label={t("CPU promedio")}
                       unit="%"
                       value={draft.fanLoadCpuPct}
                       step={5}
@@ -549,7 +628,7 @@ export function SettingsView({
                       onChange={(value) => update({ fanLoadCpuPct: value })}
                     />
                     <NumberField
-                      label="Ventana"
+                      label={t("Ventana")}
                       unit="s"
                       value={draft.fanLoadWindowSeconds}
                       step={10}
@@ -560,10 +639,10 @@ export function SettingsView({
                   </div>
                 </div>
                 <div>
-                  <div className="label mb-2">CPU limitada (throttling)</div>
+                  <div className="label mb-2">{t("CPU limitada (throttling)")}</div>
                   <div className="grid grid-cols-3 gap-4">
                     <NumberField
-                      label="Carga mín."
+                      label={t("Carga mín.")}
                       unit="%"
                       value={draft.cpuThrottleLoadPct}
                       step={5}
@@ -572,7 +651,7 @@ export function SettingsView({
                       onChange={(value) => update({ cpuThrottleLoadPct: value })}
                     />
                     <NumberField
-                      label="Clock máx."
+                      label={t("Clock máx.")}
                       unit="MHz"
                       value={draft.cpuThrottleMaxMhz}
                       step={100}
@@ -581,7 +660,7 @@ export function SettingsView({
                       onChange={(value) => update({ cpuThrottleMaxMhz: value })}
                     />
                     <NumberField
-                      label="Duración"
+                      label={t("Duración")}
                       unit="s"
                       value={draft.cpuThrottleSeconds}
                       step={1}
@@ -599,22 +678,26 @@ export function SettingsView({
         {tab === "integrations" ? (
           <>
             <SettingsSection
-              title="Servidor MCP local"
-              description="Conecta cualquier agente IA (Hermes, Claude, Codex, Gemini, Cursor o Grok) por loopback."
+              title={t("Servidor MCP local")}
+              description={t(
+                "Conecta cualquier agente IA (Hermes, Claude, Codex, Gemini, Cursor o Grok) por loopback.",
+              )}
             >
               <div className="grid grid-cols-1 items-start gap-5 sm:grid-cols-[minmax(0,1fr)_180px]">
                 <FieldRow
-                  label="Activar servidor MCP"
-                  description="Expone telemetría, sensores, forense de procesos y reportes a Hermes."
+                  label={t("Activar servidor MCP")}
+                  description={t(
+                    "Expone telemetría, sensores, forense de procesos y reportes a Hermes.",
+                  )}
                 >
                   <Toggle
                     checked={draft.mcpEnabled}
                     onChange={(value) => update({ mcpEnabled: value })}
-                    label="Activar servidor MCP"
+                    label={t("Activar servidor MCP")}
                   />
                 </FieldRow>
                 <NumberField
-                  label="Puerto loopback"
+                  label={t("Puerto loopback")}
                   unit="TCP"
                   value={draft.mcpPort}
                   step={1}
@@ -635,18 +718,21 @@ export function SettingsView({
                 />
                 <span className="min-w-0 truncate">
                   {mcpStatus == null ? (
-                    "Consultando estado..."
+                    t("Consultando estado...")
                   ) : mcpStatus.running ? (
                     <>
-                      Activo en <span className="num text-healthy">{mcpStatus.address}</span>
+                      {t("Activo en")}{" "}
+                      <span className="num text-healthy">{mcpStatus.address}</span>
                     </>
                   ) : mcpStatus.enabled ? (
                     <>
-                      No iniciado{mcpStatus.lastError ? `: ${mcpStatus.lastError}` : ""}. Guardá
-                      para reintentar en 127.0.0.1:{mcpStatus.port}.
+                      {t("No iniciado{error}. Guardá para reintentar en 127.0.0.1:{port}.", {
+                        error: mcpStatus.lastError ? `: ${mcpStatus.lastError}` : "",
+                        port: mcpStatus.port,
+                      })}
                     </>
                   ) : (
-                    <>Desactivado (127.0.0.1:{draft.mcpPort}/mcp).</>
+                    <>{t("Desactivado (127.0.0.1:{port}/mcp).", { port: draft.mcpPort })}</>
                   )}
                 </span>
               </div>
@@ -654,24 +740,28 @@ export function SettingsView({
             </SettingsSection>
 
             <SettingsSection
-              title="Alertas Hermes (Telegram)"
+              title={t("Alertas Hermes (Telegram)")}
               icon={<HermesIcon size={18} />}
-              description="Envía webhooks firmados en anomalías nuevas o incidentes post-mortem."
+              description={t(
+                "Envía webhooks firmados en anomalías nuevas o incidentes post-mortem.",
+              )}
             >
               <FieldRow
-                label="Activar alertas vía Hermes"
-                description="Respeta severidad mínima, cooldown y tope horario."
+                label={t("Activar alertas vía Hermes")}
+                description={t("Respeta severidad mínima, cooldown y tope horario.")}
               >
                 <Toggle
                   checked={draft.hermesAlertsEnabled}
                   onChange={(value) => update({ hermesAlertsEnabled: value })}
-                  label="Activar alertas vía Hermes"
+                  label={t("Activar alertas vía Hermes")}
                 />
               </FieldRow>
 
               <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <label className="block min-w-0">
-                  <span className="text-[11.5px] text-muted">URL del webhook (loopback)</span>
+                  <span className="text-[11.5px] text-muted">
+                    {t("URL del webhook (loopback)")}
+                  </span>
                   <input
                     type="url"
                     spellCheck={false}
@@ -683,14 +773,14 @@ export function SettingsView({
                   />
                 </label>
                 <label className="block min-w-0">
-                  <span className="text-[11.5px] text-muted">Secreto HMAC compartido</span>
+                  <span className="text-[11.5px] text-muted">{t("Secreto HMAC compartido")}</span>
                   <input
                     type="password"
                     spellCheck={false}
                     autoComplete="new-password"
                     value={draft.hermesAlertsSecret}
                     onChange={(event) => update({ hermesAlertsSecret: event.target.value })}
-                    placeholder="Mínimo 16 caracteres (WEBHOOK_SECRET)"
+                    placeholder={t("Mínimo 16 caracteres (WEBHOOK_SECRET)")}
                     className="num mt-1.5 h-8 w-full rounded-md border border-line bg-bg/60 px-2.5 text-[11.5px] text-zinc-200 outline-none transition-colors focus:border-healthy/50"
                   />
                 </label>
@@ -698,9 +788,9 @@ export function SettingsView({
 
               <div className="mt-3 grid grid-cols-1 items-start gap-4 sm:grid-cols-3">
                 <label className="block min-w-0">
-                  <span className="text-[11.5px] text-muted">Severidad mínima</span>
+                  <span className="text-[11.5px] text-muted">{t("Severidad mínima")}</span>
                   <select
-                    aria-label="Severidad mínima de alertas"
+                    aria-label={t("Severidad mínima de alertas")}
                     value={draft.hermesAlertsMinSeverity}
                     onChange={(event) =>
                       update({
@@ -710,22 +800,22 @@ export function SettingsView({
                     }
                     className="mt-1.5 h-8 w-full rounded-md border border-line bg-bg/60 px-2 text-[12px] text-zinc-200 outline-none focus:border-healthy/50"
                   >
-                    <option value="warning">Advertencia</option>
-                    <option value="critical">Crítica</option>
+                    <option value="warning">{t("Advertencia")}</option>
+                    <option value="critical">{t("Crítica")}</option>
                   </select>
                 </label>
                 <NumberField
-                  label="Cooldown"
+                  label={t("Cooldown")}
                   unit="s"
                   value={draft.hermesAlertsCooldownSeconds}
                   step={60}
                   min={60}
                   max={86400}
                   onChange={(value) => update({ hermesAlertsCooldownSeconds: Math.round(value) })}
-                  hint="Tiempo mínimo entre alertas del mismo tipo y proceso."
+                  hint={t("Tiempo mínimo entre alertas del mismo tipo y proceso.")}
                 />
                 <NumberField
-                  label="Tope por hora"
+                  label={t("Tope por hora")}
                   unit="/h"
                   value={draft.hermesAlertsMaxPerHour}
                   step={1}
@@ -752,17 +842,20 @@ export function SettingsView({
                   />
                   <span className="truncate">
                     {alertStatus == null ? (
-                      "Consultando estado..."
+                      t("Consultando estado...")
                     ) : !alertStatus.enabled ? (
-                      "Alertas desactivadas"
+                      t("Alertas desactivadas")
                     ) : (
                       <>
-                        Activo · <span className="num">{alertStatus.pending}</span> pendientes ·{" "}
-                        <span className="num">{alertStatus.failed}</span> fallidas
+                        {t("Activo")} · <span className="num">{alertStatus.pending}</span>{" "}
+                        {t("pendientes")} ·{" "}
+                        <span className="num">{alertStatus.failed}</span> {t("fallidas")}
                         {alertStatus.lastSentAt != null
-                          ? ` · última ${smartTime(alertStatus.lastSentAt)}`
+                          ? t(" · última {time}", { time: smartTime(alertStatus.lastSentAt) })
                           : ""}
-                        {alertStatus.lastError ? ` · error: ${alertStatus.lastError}` : ""}
+                        {alertStatus.lastError
+                          ? t(" · error: {error}", { error: alertStatus.lastError })
+                          : ""}
                       </>
                     )}
                   </span>
@@ -778,7 +871,7 @@ export function SettingsView({
                   ) : (
                     <Send className="h-3.5 w-3.5 text-faint" />
                   )}
-                  Probar alerta
+                  {t("Probar alerta")}
                 </button>
               </div>
             </SettingsSection>
@@ -787,34 +880,37 @@ export function SettingsView({
 
         {tab === "learning" ? (
           <SettingsSection
-            title="Reglas aprendidas"
-            description="Veredictos que silencian falsas alarmas repetidas. Las alertas críticas siempre avisan."
+            title={t("Reglas aprendidas")}
+            description={t(
+              "Veredictos que silencian falsas alarmas repetidas. Las alertas críticas siempre avisan.",
+            )}
           >
             {rules.length === 0 ? (
               <div className="py-4 text-[12px] text-faint">
-                Todavía no hay reglas aprendidas. Podés marcar anomalías como normales o sospechosas
-                desde la vista Anomalías.
+                {t(
+                  "Todavía no hay reglas aprendidas. Podés marcar anomalías como normales o sospechosas desde la vista Anomalías.",
+                )}
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[11.5px]">
                   <thead>
                     <tr className="border-b border-line-soft text-[10px] uppercase tracking-wider text-faint">
-                      <th className="py-1.5 pr-3 font-medium">Activa</th>
-                      <th className="py-1.5 pr-3 font-medium">Tipo</th>
-                      <th className="py-1.5 pr-3 font-medium">Proceso</th>
-                      <th className="py-1.5 pr-3 font-medium">Veredicto</th>
-                      <th className="py-1.5 pr-3 font-medium">Origen</th>
-                      <th className="py-1.5 pr-3 font-medium">Conf.</th>
-                      <th className="py-1.5 pr-3 font-medium">Suprimidas</th>
-                      <th className="py-1.5 pr-3 font-medium">Máx. normal</th>
-                      <th className="py-1.5 pr-3 font-medium">Vence</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Activa")}</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Tipo")}</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Proceso")}</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Veredicto")}</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Origen")}</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Conf.")}</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Suprimidas")}</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Máx. normal")}</th>
+                      <th className="py-1.5 pr-3 font-medium">{t("Vence")}</th>
                       <th className="py-1.5 font-medium" />
                     </tr>
                   </thead>
                   <tbody>
                     {rules.map((rule) => {
-                      const meta = verdictMeta(rule.verdict);
+                      const meta = verdictMeta(rule.verdict, lang);
                       const busy = ruleBusyId === rule.id;
                       return (
                         <tr key={rule.id} className="border-b border-line-soft/60 last:border-b-0">
@@ -823,20 +919,22 @@ export function SettingsView({
                               checked={rule.enabled}
                               onChange={() => void handleToggleRule(rule)}
                               disabled={busy}
-                              label={`Regla ${rule.id} activa`}
+                              label={t("Regla {id} activa", { id: rule.id })}
                             />
                           </td>
-                          <td className="py-2 pr-3 text-zinc-200">{kindLabel(rule.kind)}</td>
+                          <td className="py-2 pr-3 text-zinc-200">
+                            {kindLabel(rule.kind, lang)}
+                          </td>
                           <td className="num py-2 pr-3 text-zinc-200" title={rule.note ?? undefined}>
                             {rule.processName}
                           </td>
                           <td className="py-2 pr-3">
                             <Badge tone={meta.tone}>{meta.label}</Badge>
                             {rule.autoSuppress ? (
-                              <span className="ml-1.5 text-[10px] text-faint">auto</span>
+                              <span className="ml-1.5 text-[10px] text-faint">{t("auto")}</span>
                             ) : null}
                           </td>
-                          <td className="py-2 pr-3 text-muted">{sourceLabel(rule.source)}</td>
+                          <td className="py-2 pr-3 text-muted">{sourceLabel(rule.source, lang)}</td>
                           <td className="num py-2 pr-3 text-muted">
                             {rule.confidence != null ? `${Math.round(rule.confidence * 100)}%` : "—"}
                             {rule.source === "hermes" ? ` · ${rule.corroborations}/2` : ""}
@@ -853,8 +951,10 @@ export function SettingsView({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleDeleteRule(rule)}
-                              title="Eliminar regla"
-                              aria-label={`Eliminar regla de ${rule.processName}`}
+                              title={t("Eliminar regla")}
+                              aria-label={t("Eliminar regla de {process}", {
+                                process: rule.processName,
+                              })}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-white/[0.02] text-muted transition-colors hover:bg-critical/10 hover:text-critical disabled:opacity-40"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -870,13 +970,13 @@ export function SettingsView({
 
             {suppressions.length > 0 ? (
               <div className="mt-4 border-t border-line-soft pt-3">
-                <div className="label mb-1.5">Suprimidas recientemente</div>
+                <div className="label mb-1.5">{t("Suprimidas recientemente")}</div>
                 <div className="flex flex-col gap-1 text-[11px] text-muted">
                   {suppressions.map((item) => (
                     <div key={item.id} className="flex flex-wrap items-center gap-x-2.5">
                       <span className="num text-faint">{smartTime(item.createdAt)}</span>
                       <span className="text-zinc-200">
-                        {kindLabel(item.kind)} · {item.processName ?? "—"}
+                        {kindLabel(item.kind, lang)} · {item.processName ?? "—"}
                       </span>
                       <span className="num">
                         {fmtNum(item.value, item.unit === "ms" ? 0 : 1)} {item.unit}
@@ -893,35 +993,35 @@ export function SettingsView({
         {tab === "system" ? (
           <>
             <SettingsSection
-              title="Inicio con Windows"
-              description="Cerrar la ventana mantiene la grabación activa en la bandeja."
+              title={t("Inicio con Windows")}
+              description={t("Cerrar la ventana mantiene la grabación activa en la bandeja.")}
             >
               <div className="divide-y divide-line-soft">
-                <FieldRow label="Iniciar con Windows">
+                <FieldRow label={t("Iniciar con Windows")}>
                   <Toggle
                     checked={autostart ?? false}
                     onChange={(value) => void handleAutostart(value)}
                     disabled={autostart == null || autostartBusy}
-                    label="Iniciar con Windows"
+                    label={t("Iniciar con Windows")}
                   />
                 </FieldRow>
-                <FieldRow label="Arrancar minimizada en la bandeja">
+                <FieldRow label={t("Arrancar minimizada en la bandeja")}>
                   <Toggle
                     checked={draft.autostartStartMinimized}
                     onChange={(value) => update({ autostartStartMinimized: value })}
-                    label="Arrancar minimizada en la bandeja"
+                    label={t("Arrancar minimizada en la bandeja")}
                   />
                 </FieldRow>
               </div>
             </SettingsSection>
 
             <SettingsSection
-              title="Retención y post-mortem"
-              description="0 días conserva el historial indefinidamente."
+              title={t("Retención y post-mortem")}
+              description={t("0 días conserva el historial indefinidamente.")}
             >
               <div className="grid grid-cols-2 gap-x-5 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
                 <NumberField
-                  label="Telemetría"
+                  label={t("Telemetría")}
                   unit="h"
                   value={draft.retentionTelemetryHours}
                   step={1}
@@ -930,58 +1030,59 @@ export function SettingsView({
                   onChange={(value) => update({ retentionTelemetryHours: Math.round(value) })}
                 />
                 <NumberField
-                  label="Anomalías"
-                  unit="días"
+                  label={t("Anomalías")}
+                  unit={t("días")}
                   value={draft.retentionAnomaliesDays}
                   step={1}
                   min={0}
                   onChange={(value) => update({ retentionAnomaliesDays: Math.round(value) })}
                 />
                 <NumberField
-                  label="Incidentes"
-                  unit="días"
+                  label={t("Incidentes")}
+                  unit={t("días")}
                   value={draft.retentionIncidentsDays}
                   step={1}
                   min={0}
                   onChange={(value) => update({ retentionIncidentsDays: Math.round(value) })}
                 />
                 <NumberField
-                  label="Ventana PM"
+                  label={t("Ventana PM")}
                   unit="s"
                   value={draft.postmortemWindowSeconds}
                   step={10}
                   min={30}
                   max={3600}
                   onChange={(value) => update({ postmortemWindowSeconds: Math.round(value) })}
-                  hint="Segundos previos al último latido congelados en cada incidente."
+                  hint={t("Segundos previos al último latido congelados en cada incidente.")}
                 />
                 <NumberField
-                  label="Event Log"
+                  label={t("Event Log")}
                   unit="s"
                   value={draft.postmortemEventWindowSeconds}
                   step={10}
                   min={10}
                   max={600}
                   onChange={(value) => update({ postmortemEventWindowSeconds: Math.round(value) })}
-                  hint="Ventana alrededor del último latido para correlacionar eventos."
+                  hint={t("Ventana alrededor del último latido para correlacionar eventos.")}
                 />
               </div>
             </SettingsSection>
 
-            <SettingsSection title="Diagnóstico">
+            <SettingsSection title={t("Diagnóstico")}>
               <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-[11.5px] sm:grid-cols-2">
                 <div>
-                  <dt className="label">Versión</dt>
+                  <dt className="label">{t("Versión")}</dt>
                   <dd className="num mt-0.5 text-zinc-200">{runtime.appVersion}</dd>
                 </div>
                 <div>
-                  <dt className="label">Sesión actual</dt>
+                  <dt className="label">{t("Sesión actual")}</dt>
                   <dd className="num mt-0.5 text-zinc-200">
-                    #{runtime.sessionId} · iniciada {dateTime(runtime.startedAt)}
+                    #{runtime.sessionId} ·{" "}
+                    {t("iniciada {time}", { time: dateTime(runtime.startedAt) })}
                   </dd>
                 </div>
                 <div className="sm:col-span-2">
-                  <dt className="label">Base de datos SQLite (WAL)</dt>
+                  <dt className="label">{t("Base de datos SQLite (WAL)")}</dt>
                   <dd className="num mt-0.5 text-[11px] break-all text-zinc-300 select-all">
                     {runtime.dbPath}
                   </dd>
@@ -997,7 +1098,7 @@ export function SettingsView({
               {saveError ? (
                 <span className="text-critical">{saveError}</span>
               ) : (
-                <span className="text-warning">Tenés cambios sin guardar</span>
+                <span className="text-warning">{t("Tenés cambios sin guardar")}</span>
               )}
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -1011,7 +1112,7 @@ export function SettingsView({
                 className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:bg-white/[0.05] disabled:opacity-40"
               >
                 <RotateCcw className="h-3.5 w-3.5 text-faint" />
-                Descartar
+                {t("Descartar")}
               </button>
               <button
                 type="button"
@@ -1024,7 +1125,7 @@ export function SettingsView({
                 ) : (
                   <Save className="h-3.5 w-3.5" />
                 )}
-                Guardar cambios
+                {t("Guardar cambios")}
               </button>
             </div>
           </div>

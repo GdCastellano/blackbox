@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 
+import { useI18n } from "../../lib/i18n";
 import { toneColor, type Tone } from "../../lib/theme";
 
 export type HardwareComponentId = "cpu" | "fan" | "ram" | "ssd" | "battery";
@@ -72,6 +73,7 @@ export function LaptopBlueprint({
   selected: HardwareComponentId;
   onSelect: (id: HardwareComponentId) => void;
 }) {
+  const { t } = useI18n();
   const cpuStroke = toneStroke(data.cpu.tone, selected === "cpu");
   const fanStroke = toneStroke(data.fan.tone, selected === "fan");
   const ramStroke = toneStroke(data.ram.tone, selected === "ram");
@@ -100,23 +102,23 @@ export function LaptopBlueprint({
     <div className="panel relative overflow-hidden p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="label">Mapa interno</span>
+          <span className="label">{t("Mapa interno")}</span>
           <span className="num text-[11px] text-faint">
-            {data.systemLabel ?? "Sistema detectado"}
+            {data.systemLabel ?? t("Sistema detectado")}
           </span>
         </div>
         <div className="flex items-center gap-3 text-[10.5px] text-muted">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-healthy" />
-            Normal
+            {t("Normal")}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-warning" />
-            Exigido
+            {t("Exigido")}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-critical" />
-            Crítico
+            {t("Crítico")}
           </span>
         </div>
       </div>
@@ -125,7 +127,7 @@ export function LaptopBlueprint({
         viewBox="0 0 800 500"
         className="h-auto w-full select-none"
         role="img"
-        aria-label="Diagrama interno interactivo de la laptop"
+        aria-label={t("Diagrama interno interactivo de la laptop")}
       >
         <defs>
           <pattern id="pcb-grid" width="20" height="20" patternUnits="userSpaceOnUse">
@@ -211,7 +213,7 @@ export function LaptopBlueprint({
           strokeWidth="1.2"
         />
         <text x="63" y="150" textAnchor="middle" fill="#52525b" fontSize="9" fontFamily="monospace">
-          I/O
+          {t("I/O")}
         </text>
 
         {/* Right Main Motherboard PCB outline */}
@@ -258,7 +260,7 @@ export function LaptopBlueprint({
             fontSize="10"
             fontFamily="monospace"
           >
-            BAHÍA 2.5&quot; (VACÍA)
+            {t("BAHÍA 2.5\" (VACÍA)")}
           </text>
         </g>
 
@@ -282,7 +284,7 @@ export function LaptopBlueprint({
             fontSize="8.5"
             fontFamily="monospace"
           >
-            WLAN
+            {t("WLAN")}
           </text>
         </g>
 
@@ -290,7 +292,10 @@ export function LaptopBlueprint({
         {/* 1. BLOWER FAN (Top-left-center)                              */}
         {/* ============================================================ */}
         <g
-          {...interactiveProps("fan", `Ventilador: ${data.fan.primaryText}`)}
+          {...interactiveProps(
+            "fan",
+            t("Ventilador: {value}", { value: data.fan.primaryText }),
+          )}
           filter={
             data.fan.tone === "critical"
               ? "url(#glow-critical)"
@@ -364,7 +369,7 @@ export function LaptopBlueprint({
             fontFamily="monospace"
             fontWeight="600"
           >
-            FAN · {data.fan.primaryText}
+            {t("FAN · {value}", { value: data.fan.primaryText })}
           </text>
         </g>
 
@@ -372,7 +377,7 @@ export function LaptopBlueprint({
         {/* 2. CPU + HEATPIPE (Top-center-right)                         */}
         {/* ============================================================ */}
         <g
-          {...interactiveProps("cpu", `CPU: ${data.cpu.primaryText}`)}
+          {...interactiveProps("cpu", t("CPU: {value}", { value: data.cpu.primaryText }))}
           filter={
             data.cpu.tone === "critical"
               ? "url(#glow-critical)"
@@ -440,7 +445,7 @@ export function LaptopBlueprint({
             fontWeight="700"
             letterSpacing="0.08em"
           >
-            {data.cpuLabel ?? "CPU"}
+            {data.cpuLabel ?? t("CPU")}
           </text>
           <text
             x="525"
@@ -451,7 +456,7 @@ export function LaptopBlueprint({
             fontFamily="monospace"
             fontWeight="600"
           >
-            CPU {data.cpu.primaryText}
+            {t("CPU {value}", { value: data.cpu.primaryText })}
           </text>
           <text
             x="525"
@@ -469,7 +474,7 @@ export function LaptopBlueprint({
         {/* 3. DUAL SO-DIMM RAM SLOTS (Middle-right, below CPU)          */}
         {/* ============================================================ */}
         <g
-          {...interactiveProps("ram", `Memoria RAM: ${data.ram.primaryText}`)}
+          {...interactiveProps("ram", t("Memoria RAM: {value}", { value: data.ram.primaryText }))}
           filter={
             data.ram.tone === "critical"
               ? "url(#glow-critical)"
@@ -568,7 +573,7 @@ export function LaptopBlueprint({
             fontFamily="monospace"
             fontWeight="600"
           >
-            {data.ramLeftLabel ?? `RAM · ${data.ram.primaryText}`}
+            {data.ramLeftLabel ?? t("RAM · {value}", { value: data.ram.primaryText })}
           </text>
           <text
             x="649"
@@ -579,7 +584,7 @@ export function LaptopBlueprint({
             fontFamily="monospace"
             fontWeight="600"
           >
-            {data.ramRightLabel ?? "SO-DIMM"}
+            {data.ramRightLabel ?? t("SO-DIMM")}
           </text>
         </g>
 
@@ -587,7 +592,7 @@ export function LaptopBlueprint({
         {/* 4. KINGSTON NV2 500GB M.2 NVMe SSD (Center-left, horizontal) */}
         {/* ============================================================ */}
         <g
-          {...interactiveProps("ssd", `SSD NVMe: ${data.ssd.primaryText}`)}
+          {...interactiveProps("ssd", t("SSD NVMe: {value}", { value: data.ssd.primaryText }))}
           filter={
             data.ssd.tone === "critical"
               ? "url(#glow-critical)"
@@ -636,7 +641,7 @@ export function LaptopBlueprint({
             fontFamily="monospace"
             fontWeight="600"
           >
-            {data.ssdLabel ?? "NVMe SSD"} · {data.ssd.primaryText}
+            {data.ssdLabel ?? t("NVMe SSD")} · {data.ssd.primaryText}
           </text>
           <text
             x="244"
@@ -654,7 +659,10 @@ export function LaptopBlueprint({
         {/* 5. DELL 41Wh BATTERY (Bottom-center-right)                   */}
         {/* ============================================================ */}
         <g
-          {...interactiveProps("battery", `Batería: ${data.battery.primaryText}`)}
+          {...interactiveProps(
+            "battery",
+            t("Batería: {value}", { value: data.battery.primaryText }),
+          )}
           filter={
             data.battery.tone === "critical"
               ? "url(#glow-critical)"
@@ -703,7 +711,7 @@ export function LaptopBlueprint({
             fontFamily="monospace"
             fontWeight="600"
           >
-            {data.batteryLabel ?? "BATERÍA"}
+            {data.batteryLabel ?? t("BATERÍA")}
           </text>
           <text
             x="332"

@@ -100,6 +100,23 @@ pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> 
     Ok(saved)
 }
 
+/// Re-labels the native tray menu in the selected UI language (`es` | `en`).
+#[tauri::command]
+pub fn set_tray_language(
+    app: AppHandle,
+    state: State<'_, crate::tray::TrayMenu>,
+    lang: String,
+) -> AppResult<()> {
+    let texts = crate::tray::tray_texts(&lang);
+    state.open.set_text(texts.open)?;
+    state.bookmark.set_text(texts.bookmark)?;
+    state.quit.set_text(texts.quit)?;
+    if let Some(tray) = app.tray_by_id(crate::TRAY_ID) {
+        let _ = tray.set_tooltip(Some(texts.tooltip));
+    }
+    Ok(())
+}
+
 /// Current status of the local read-only MCP server (used by the Settings view).
 #[tauri::command]
 pub fn get_mcp_status(state: State<'_, AppState>) -> McpStatus {

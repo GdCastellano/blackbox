@@ -73,6 +73,7 @@ export const api = {
   requestHermesAnalysis: (anomalyId: number) =>
     invoke<AlertTestResult>("request_hermes_analysis", { anomalyId }),
   hardwareProfile: () => invoke<HardwareProfile>("get_hardware_profile"),
+  setTrayLanguage: (lang: "es" | "en") => invoke<void>("set_tray_language", { lang }),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */

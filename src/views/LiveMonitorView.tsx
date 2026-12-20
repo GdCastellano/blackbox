@@ -15,6 +15,7 @@ import { Sparkline } from "../components/charts/Sparkline";
 import { DvrBar, type DvrSelection } from "../components/dvr/DvrBar";
 import { ViewHeader } from "../components/layout/ViewHeader";
 import { clock, fmtInt, fmtNum } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { api } from "../lib/ipc";
 import { toneColor, toneDotClass, type Tone } from "../lib/theme";
 import type {
@@ -118,18 +119,23 @@ function SensorsBar({
   extras: ExtraSensor[];
   fallbackMessage: string;
 }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const sample = latest?.sample;
 
   const primary: { key: string; label: string; value: string }[] = [];
   if (sample?.cpuTempC != null) {
-    primary.push({ key: "cpu_temp", label: "CPU", value: `${sample.cpuTempC.toFixed(1)} °C` });
+    primary.push({ key: "cpu_temp", label: t("CPU"), value: `${sample.cpuTempC.toFixed(1)} °C` });
   }
   if (sample?.ssdTempC != null) {
-    primary.push({ key: "ssd_temp", label: "SSD", value: `${sample.ssdTempC.toFixed(1)} °C` });
+    primary.push({ key: "ssd_temp", label: t("SSD"), value: `${sample.ssdTempC.toFixed(1)} °C` });
   }
   if (sample?.fanRpm != null) {
-    primary.push({ key: "fan_rpm", label: "Ventilador", value: `${Math.round(sample.fanRpm)} rpm` });
+    primary.push({
+      key: "fan_rpm",
+      label: t("Ventilador"),
+      value: `${Math.round(sample.fanRpm)} rpm`,
+    });
   }
 
   const secondary: { key: string; label: string; value: string }[] = [];
@@ -150,7 +156,7 @@ function SensorsBar({
   return (
     <div className="mt-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px]">
-        <span className="label mr-1">Sensores</span>
+        <span className="label mr-1">{t("Sensores")}</span>
         {primary.length > 0 ? (
           <>
             {primary.map((item) => (
@@ -168,7 +174,7 @@ function SensorsBar({
                 aria-expanded={expanded}
                 className="inline-flex items-center gap-1 rounded-md border border-line-soft px-2 py-[3px] text-[11px] text-faint transition-colors hover:border-line hover:text-muted"
               >
-                <span>{expanded ? "Ocultar" : `+${secondary.length} más`}</span>
+                <span>{expanded ? t("Ocultar") : t("+{n} más", { n: secondary.length })}</span>
                 <ChevronDown
                   className={`h-3 w-3 transition-transform ${expanded ? "rotate-180" : ""}`}
                 />
@@ -204,10 +210,11 @@ function ProcessTable({
   processes: ProcessUsage[];
   onInspect: (target: ProcessInspectionTarget) => void;
 }) {
+  const { t } = useI18n();
   if (processes.length === 0) {
     return (
       <div className="px-4 py-8 text-center text-[12px] text-faint">
-        Sin procesos con actividad relevante en este segundo.
+        {t("Sin procesos con actividad relevante en este segundo.")}
       </div>
     );
   }
@@ -216,11 +223,13 @@ function ProcessTable({
       <table className="w-full border-collapse text-[12px]">
         <thead>
           <tr className="text-left">
-            <th className="label py-2 pr-3 pl-4 font-medium">Proceso</th>
-            <th className="label w-[86px] px-3 py-2 text-right font-medium">CPU %</th>
-            <th className="label w-[92px] px-3 py-2 text-right font-medium">RAM MB</th>
-            <th className="label w-[108px] px-3 py-2 text-right font-medium">Lectura</th>
-            <th className="label w-[104px] pr-4 pl-3 py-2 text-right font-medium">Escritura</th>
+            <th className="label py-2 pr-3 pl-4 font-medium">{t("Proceso")}</th>
+            <th className="label w-[86px] px-3 py-2 text-right font-medium">{t("CPU %")}</th>
+            <th className="label w-[92px] px-3 py-2 text-right font-medium">{t("RAM MB")}</th>
+            <th className="label w-[108px] px-3 py-2 text-right font-medium">{t("Lectura")}</th>
+            <th className="label w-[104px] pr-4 pl-3 py-2 text-right font-medium">
+              {t("Escritura")}
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -228,7 +237,7 @@ function ProcessTable({
             <tr
               key={process.pid}
               onClick={() => onInspect({ pid: process.pid, name: process.name })}
-              title="Clic para abrir inspector forense"
+              title={t("Clic para abrir inspector forense")}
               className="group cursor-pointer border-t border-line-soft transition-colors hover:bg-white/[0.03]"
             >
               <td className="max-w-0 py-2 pr-3 pl-4">
@@ -275,6 +284,7 @@ export function LiveMonitorView({
   jumpTs?: number | null;
   onClearJump?: () => void;
 }) {
+  const { t } = useI18n();
   const [extras, setExtras] = useState<ExtraSensor[]>([]);
   const [dvr, setDvr] = useState<DvrSelection | null>(null);
   const handleDvrChange = useCallback((selection: DvrSelection | null) => {
@@ -313,10 +323,10 @@ export function LiveMonitorView({
   if (!live || !sample || !session) {
     return (
       <div>
-        <ViewHeader title="Live Monitor" />
+        <ViewHeader title={t("Live Monitor")} />
         <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
           <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-          Esperando la primera muestra...
+          {t("Esperando la primera muestra...")}
         </div>
       </div>
     );
@@ -327,33 +337,58 @@ export function LiveMonitorView({
   const ramTone = levelTone(sample.ramPct, settings.ramPressurePct, settings.ramCriticalPct);
   const diskTone = ssdTone(sample, settings);
 
-  const cpuSub = `${
-    sample.cpuFreqMhz != null ? `${(sample.cpuFreqMhz / 1000).toFixed(2)} GHz` : "— GHz"
-  } · ${session.cpuCores} hilos`;
-  const cpuTitle = `${
-    sample.cpuFreqMhz != null ? `${fmtInt(sample.cpuFreqMhz)} MHz` : "frecuencia —"
-  } · ${session.cpuCores} hilos lógicos · umbral ${settings.cpuSustainedPct}% por ${settings.cpuSustainedSeconds} s`;
+  const cpuSub = t("{freq} · {threads} hilos", {
+    freq: sample.cpuFreqMhz != null ? `${(sample.cpuFreqMhz / 1000).toFixed(2)} GHz` : "— GHz",
+    threads: session.cpuCores,
+  });
+  const cpuTitle = t("{freq} · {threads} hilos lógicos · umbral {pct}% por {secs} s", {
+    freq: sample.cpuFreqMhz != null ? `${fmtInt(sample.cpuFreqMhz)} MHz` : t("frecuencia —"),
+    threads: session.cpuCores,
+    pct: settings.cpuSustainedPct,
+    secs: settings.cpuSustainedSeconds,
+  });
   const ramSub = `${sample.ramUsedGb.toFixed(1)}/${session.ramTotalGb.toFixed(0)} GB · commit ${fmtNum(sample.commitPct, 0)}%`;
-  const ramTitle = `${sample.ramUsedGb.toFixed(2)} GB usados de ${session.ramTotalGb.toFixed(1)} GB${
-    sample.commitUsedGb != null
-      ? ` · commit ${sample.commitUsedGb.toFixed(1)} GB (${fmtNum(sample.commitPct, 1)}%)`
-      : ""
-  }`;
-  const diskSub = `Cola ${fmtNum(sample.diskQueueLength, 1)} · L/E ${fmtNum(sample.diskReadLatencyMs, 1)}/${fmtNum(sample.diskWriteLatencyMs, 1)} ms`;
-  const diskTitle = `Latencia promedio ${fmtNum(sample.diskLatencyMs, 1)} ms · cola ${fmtNum(sample.diskQueueLength, 2)} · umbral ${settings.ssdLatencyMs} ms`;
-  const ioSub = `L ${fmtNum(sample.diskReadMbS, 1)} · E ${fmtNum(sample.diskWriteMbS, 1)} MB/s`;
-  const ioTitle = `Lectura ${fmtNum(sample.diskReadMbS, 2)} MB/s · escritura ${fmtNum(sample.diskWriteMbS, 2)} MB/s · disco activo ${fmtNum(sample.diskBusyPct, 1)}%`;
+  const ramTitle = t("{used} GB usados de {total} GB{commit}", {
+    used: sample.ramUsedGb.toFixed(2),
+    total: session.ramTotalGb.toFixed(1),
+    commit:
+      sample.commitUsedGb != null
+        ? ` · commit ${sample.commitUsedGb.toFixed(1)} GB (${fmtNum(sample.commitPct, 1)}%)`
+        : "",
+  });
+  const diskSub = t("Cola {queue} · L/E {read}/{write} ms", {
+    queue: fmtNum(sample.diskQueueLength, 1),
+    read: fmtNum(sample.diskReadLatencyMs, 1),
+    write: fmtNum(sample.diskWriteLatencyMs, 1),
+  });
+  const diskTitle = t("Latencia promedio {latency} ms · cola {queue} · umbral {threshold} ms", {
+    latency: fmtNum(sample.diskLatencyMs, 1),
+    queue: fmtNum(sample.diskQueueLength, 2),
+    threshold: settings.ssdLatencyMs,
+  });
+  const ioSub = t("L {read} · E {write} MB/s", {
+    read: fmtNum(sample.diskReadMbS, 1),
+    write: fmtNum(sample.diskWriteMbS, 1),
+  });
+  const ioTitle = t(
+    "Lectura {read} MB/s · escritura {write} MB/s · disco activo {busy}%",
+    {
+      read: fmtNum(sample.diskReadMbS, 2),
+      write: fmtNum(sample.diskWriteMbS, 2),
+      busy: fmtNum(sample.diskBusyPct, 1),
+    },
+  );
 
   return (
     <div>
       <ViewHeader
-        title="Live Monitor"
+        title={t("Live Monitor")}
         actions={
           <div className="flex items-center gap-2 text-[11.5px] text-muted">
             <span
               className={`h-1.5 w-1.5 rounded-full ${isDvr ? "bg-warning" : "live-dot bg-healthy"}`}
             />
-            <span>{isDvr ? "Historial" : "En vivo"}</span>
+            <span>{isDvr ? t("Historial") : t("En vivo")}</span>
             <span className="num text-faint">· {clock(sample.ts)}</span>
           </div>
         }
@@ -363,7 +398,7 @@ export function LiveMonitorView({
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard
-          label="CPU"
+          label={t("CPU")}
           icon={Cpu}
           value={sample.cpuPct.toFixed(1)}
           unit="%"
@@ -375,7 +410,7 @@ export function LiveMonitorView({
           max={100}
         />
         <MetricCard
-          label="Memoria RAM"
+          label={t("Memoria RAM")}
           icon={MemoryStick}
           value={sample.ramPct.toFixed(1)}
           unit="%"
@@ -387,7 +422,7 @@ export function LiveMonitorView({
           max={100}
         />
         <MetricCard
-          label="Latencia de disco"
+          label={t("Latencia de disco")}
           icon={HardDrive}
           value={fmtNum(sample.diskLatencyMs, 1)}
           unit="ms"
@@ -397,7 +432,7 @@ export function LiveMonitorView({
           tone={diskTone}
         />
         <MetricCard
-          label="Actividad I/O"
+          label={t("Actividad I/O")}
           icon={ArrowDownUp}
           value={throughput.toFixed(1)}
           unit="MB/s"
@@ -413,8 +448,8 @@ export function LiveMonitorView({
       <section className="panel mt-4 overflow-hidden">
         <header className="flex h-10 items-center justify-between border-b border-line px-4">
           <div className="flex items-baseline gap-2">
-            <span className="label">Top procesos</span>
-            <span className="text-[10.5px] text-faint">clic para inspeccionar</span>
+            <span className="label">{t("Top procesos")}</span>
+            <span className="text-[10.5px] text-faint">{t("clic para inspeccionar")}</span>
           </div>
           <span className="num text-[11px] text-faint">{clock(sample.ts)}</span>
         </header>

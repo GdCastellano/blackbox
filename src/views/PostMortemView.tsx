@@ -16,9 +16,11 @@ import {
   fmtInt,
   fmtNum,
   humanDurationMs,
+  incidentHeadline,
   incidentKindLabel,
   smartTime,
 } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { api, errorMessage } from "../lib/ipc";
 import { toneDotClass, type Tone } from "../lib/theme";
 import type { Incident, IncidentProcess, ProcessInspectionTarget, Sample } from "../lib/types";
@@ -80,6 +82,7 @@ function IncidentListItem({
   selected: boolean;
   onSelect: () => void;
 }) {
+  const { t, lang } = useI18n();
   const tone = incidentTone(incident.kind);
   const summary = incident.summary ?? {};
   const downtime = summary.downtimeMs ?? incident.detectedAt - incident.lastHeartbeatAt;
@@ -97,15 +100,21 @@ function IncidentListItem({
       <div className="flex items-center gap-2">
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${toneDotClass[tone]}`} />
         <span className="truncate text-[12px] font-medium text-ink">
-          {incidentKindLabel(incident.kind)}
+          {incidentKindLabel(incident.kind, lang)}
         </span>
         <span className="num ml-auto text-[10.5px] text-faint">#{incident.id}</span>
       </div>
       <div className="num mt-1.5 text-[11px] text-muted">
-        Latido {clock(incident.lastHeartbeatAt)} · {smartTime(incident.detectedAt)}
+        {t("Latido {time} · {detected}", {
+          time: clock(incident.lastHeartbeatAt),
+          detected: smartTime(incident.detectedAt),
+        })}
       </div>
       <div className="num mt-0.5 text-[10.5px] text-faint">
-        {summary.sampleCount ?? 0} muestras · caída {humanDurationMs(downtime)}
+        {t("{count} muestras · caída {downtime}", {
+          count: summary.sampleCount ?? 0,
+          downtime: humanDurationMs(downtime),
+        })}
       </div>
     </button>
   );
@@ -120,39 +129,40 @@ function SelectedSecond({
   processes: IncidentProcess[];
   onInspectProcess: (target: ProcessInspectionTarget) => void;
 }) {
+  const { t } = useI18n();
   const metrics: { label: string; value: string }[] = [
-    { label: "CPU", value: `${sample.cpuPct.toFixed(1)} %` },
+    { label: t("CPU"), value: `${sample.cpuPct.toFixed(1)} %` },
     {
-      label: "Frecuencia",
+      label: t("Frecuencia"),
       value: sample.cpuFreqMhz != null ? `${fmtInt(sample.cpuFreqMhz)} MHz` : "—",
     },
-    { label: "RAM", value: `${sample.ramPct.toFixed(1)} % · ${sample.ramUsedGb.toFixed(2)} GB` },
+    { label: t("RAM"), value: `${sample.ramPct.toFixed(1)} % · ${sample.ramUsedGb.toFixed(2)} GB` },
     {
-      label: "Commit",
+      label: t("Commit"),
       value:
         sample.commitPct != null
           ? `${fmtNum(sample.commitUsedGb, 1)} GB (${sample.commitPct.toFixed(0)} %)`
           : "—",
     },
     {
-      label: "Latencia disco",
+      label: t("Latencia disco"),
       value: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "—",
     },
     {
-      label: "Latencia L / E",
+      label: t("Latencia L / E"),
       value: `${fmtNum(sample.diskReadLatencyMs, 1)} / ${fmtNum(sample.diskWriteLatencyMs, 1)} ms`,
     },
-    { label: "Cola de disco", value: fmtNum(sample.diskQueueLength, 2) },
+    { label: t("Cola de disco"), value: fmtNum(sample.diskQueueLength, 2) },
     {
-      label: "Lectura / Escritura",
+      label: t("Lectura / Escritura"),
       value: `${fmtNum(sample.diskReadMbS, 2)} / ${fmtNum(sample.diskWriteMbS, 2)} MB/s`,
     },
     {
-      label: "Disco activo",
+      label: t("Disco activo"),
       value: sample.diskBusyPct != null ? `${sample.diskBusyPct.toFixed(0)} %` : "—",
     },
     {
-      label: "Sensores",
+      label: t("Sensores"),
       value:
         sample.cpuTempC != null || sample.ssdTempC != null
           ? `CPU ${fmtNum(sample.cpuTempC, 1)} °C · SSD ${fmtNum(sample.ssdTempC, 1)} °C`
@@ -173,17 +183,19 @@ function SelectedSecond({
         ))}
       </div>
       <div className="border-t border-line-soft px-4 py-3.5">
-        <div className="label mb-2">Procesos activos en ese segundo</div>
+        <div className="label mb-2">{t("Procesos activos en ese segundo")}</div>
         {processes.length === 0 ? (
-          <div className="text-[12px] text-faint">Sin procesos registrados en este segundo.</div>
+          <div className="text-[12px] text-faint">
+            {t("Sin procesos registrados en este segundo.")}
+          </div>
         ) : (
           <table className="w-full text-[11.5px]">
             <thead>
               <tr className="text-left text-faint">
-                <th className="pb-1.5 font-normal">Proceso</th>
-                <th className="w-[72px] pb-1.5 text-right font-normal">CPU %</th>
-                <th className="w-[84px] pb-1.5 text-right font-normal">RAM MB</th>
-                <th className="w-[128px] pb-1.5 text-right font-normal">L / E MB/s</th>
+                <th className="pb-1.5 font-normal">{t("Proceso")}</th>
+                <th className="w-[72px] pb-1.5 text-right font-normal">{t("CPU %")}</th>
+                <th className="w-[84px] pb-1.5 text-right font-normal">{t("RAM MB")}</th>
+                <th className="w-[128px] pb-1.5 text-right font-normal">{t("L / E MB/s")}</th>
               </tr>
             </thead>
             <tbody>
@@ -198,7 +210,9 @@ function SelectedSecond({
                       <span className="font-medium text-zinc-100 group-hover:text-healthy">
                         {process.name}
                       </span>
-                      <span className="num text-[10px] text-faint">PID {process.pid}</span>
+                      <span className="num text-[10px] text-faint">
+                        {t("PID {pid}", { pid: process.pid })}
+                      </span>
                       <Search className="h-3 w-3 self-center text-faint opacity-0 transition-opacity group-hover:opacity-100" />
                     </div>
                   </td>
@@ -226,6 +240,7 @@ export function PostMortemView({
 }: {
   onInspectProcess: (target: ProcessInspectionTarget) => void;
 }) {
+  const { t, lang } = useI18n();
   const state = useIncidents();
   const { toast, showToast, dismiss } = useToast();
   const [windowSeconds, setWindowSeconds] = useState<number>(60);
@@ -288,9 +303,9 @@ export function PostMortemView({
     setExporting(format);
     try {
       const path = await api.exportIncident(incident.id, format);
-      showToast(`Reporte exportado: ${path}`, "success");
+      showToast(t("Reporte exportado: {path}", { path }), "success");
     } catch (err) {
-      showToast(`No se pudo exportar el reporte: ${errorMessage(err)}`, "error");
+      showToast(t("No se pudo exportar el reporte: {error}", { error: errorMessage(err) }), "error");
     } finally {
       setExporting(null);
     }
@@ -309,7 +324,7 @@ export function PostMortemView({
         ) : (
           <FileJson className="h-3.5 w-3.5 text-faint" />
         )}
-        Exportar JSON
+        {t("Exportar JSON")}
       </button>
       <button
         type="button"
@@ -322,13 +337,13 @@ export function PostMortemView({
         ) : (
           <FileText className="h-3.5 w-3.5 text-faint" />
         )}
-        Markdown
+        {t("Markdown")}
       </button>
       <button
         type="button"
         disabled={!incident || exporting != null}
         onClick={() => void handleExport("html")}
-        title="Exportar paquete HTML autocontenido listo para compartir"
+        title={t("Exportar paquete HTML autocontenido listo para compartir")}
         className="inline-flex h-8 items-center gap-1.5 rounded-md border border-healthy/30 bg-healthy/10 px-2.5 text-[11.5px] font-medium text-healthy transition-colors hover:bg-healthy/20 disabled:opacity-40"
       >
         {exporting === "html" ? (
@@ -336,7 +351,7 @@ export function PostMortemView({
         ) : (
           <FileCode2 className="h-3.5 w-3.5" />
         )}
-        Reporte HTML
+        {t("Reporte HTML")}
       </button>
     </>
   );
@@ -346,22 +361,24 @@ export function PostMortemView({
   if (state.listError) {
     body = (
       <div className="panel border-critical/30 px-4 py-5 text-[12.5px] text-critical">
-        No se pudieron cargar los incidentes: {state.listError}
+        {t("No se pudieron cargar los incidentes: {error}", { error: state.listError })}
       </div>
     );
   } else if (state.listLoading && state.incidents.length === 0) {
     body = (
       <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
         <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-        Cargando incidentes…
+        {t("Cargando incidentes…")}
       </div>
     );
   } else if (state.incidents.length === 0) {
     body = (
       <EmptyState
         icon={History}
-        title="Sin incidentes post-mortem"
-        description="Si el equipo se congela o se apaga de golpe, los últimos minutos de telemetría y los eventos críticos del sistema aparecerán congelados acá."
+        title={t("Sin incidentes post-mortem")}
+        description={t(
+          "Si el equipo se congela o se apaga de golpe, los últimos minutos de telemetría y los eventos críticos del sistema aparecerán congelados acá.",
+        )}
       />
     );
   } else {
@@ -386,70 +403,73 @@ export function PostMortemView({
         <div className="min-w-0">
           {state.detailError ? (
             <div className="panel border-critical/30 px-4 py-5 text-[12.5px] text-critical">
-              No se pudo cargar el incidente: {state.detailError}
+              {t("No se pudo cargar el incidente: {error}", { error: state.detailError })}
             </div>
           ) : !detail || !incident ? (
             <div className="panel flex items-center justify-center gap-2.5 py-16 text-[12.5px] text-muted">
               <LoaderCircle className="h-4 w-4 animate-spin text-faint" />
-              Cargando incidente...
+              {t("Cargando incidente...")}
             </div>
           ) : (
             <div className={state.detailLoading ? "opacity-60 transition-opacity" : undefined}>
               <section className="panel px-5 py-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-[15px] font-semibold tracking-tight text-ink">
-                    {incident.headline}
+                    {incidentHeadline(incident.kind, incident.headline, lang)}
                   </h2>
                   <Badge tone={incidentTone(incident.kind) as BadgeTone} dot>
-                    {incidentKindLabel(incident.kind)}
+                    {incidentKindLabel(incident.kind, lang)}
                   </Badge>
                 </div>
                 <div className="num mt-1 text-[11px] text-faint">
-                  Incidente #{incident.id} · sesión #{incident.sessionId} · detectado{" "}
-                  {dateTime(incident.detectedAt)}
+                  {t("Incidente #{id} · sesión #{session} · detectado {date}", {
+                    id: incident.id,
+                    session: incident.sessionId,
+                    date: dateTime(incident.detectedAt),
+                  })}
                 </div>
 
                 <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   <MiniStat
-                    label="Último latido"
+                    label={t("Último latido")}
                     value={clock(incident.lastHeartbeatAt)}
                     sub={dateTime(incident.lastHeartbeatAt)}
                   />
                   <MiniStat
-                    label="Ventana congelada"
+                    label={t("Ventana congelada")}
                     value={humanDurationMs(incident.lastHeartbeatAt - incident.windowStartAt)}
-                    sub={`${sampleCount} muestras`}
+                    sub={t("{count} muestras", { count: sampleCount })}
                   />
                   <MiniStat
-                    label="Caída"
+                    label={t("Caída")}
                     value={humanDurationMs(
                       incident.summary?.downtimeMs ??
                         incident.detectedAt - incident.lastHeartbeatAt,
                     )}
-                    sub="hasta detección"
+                    sub={t("hasta detección")}
                   />
                   <MiniStat
-                    label="Latencia pico"
+                    label={t("Latencia pico")}
                     value={
                       peaks.diskLatencyMs != null ? `${fmtNum(peaks.diskLatencyMs, 1)} ms` : "—"
                     }
                     sub={
                       peaks.diskQueueLength != null
-                        ? `cola ${fmtNum(peaks.diskQueueLength, 1)}`
-                        : "sin datos de cola"
+                        ? t("cola {value}", { value: fmtNum(peaks.diskQueueLength, 1) })
+                        : t("sin datos de cola")
                     }
                   />
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line-soft pt-2.5">
-                  <PeakItem label="CPU pico" value={`${fmtNum(peaks.cpuPct, 1)}%`} />
-                  <PeakItem label="RAM pico" value={`${fmtNum(peaks.ramPct, 1)}%`} />
+                  <PeakItem label={t("CPU pico")} value={`${fmtNum(peaks.cpuPct, 1)}%`} />
+                  <PeakItem label={t("RAM pico")} value={`${fmtNum(peaks.ramPct, 1)}%`} />
                   <PeakItem
-                    label="Temp pico"
+                    label={t("Temp pico")}
                     value={peaks.temperatureC != null ? `${fmtNum(peaks.temperatureC, 1)} °C` : "—"}
                   />
                   <PeakItem
-                    label="Top al latido"
+                    label={t("Top al latido")}
                     value={
                       topAtHeartbeat.length > 0
                         ? `${topAtHeartbeat[0].name} (${topAtHeartbeat[0].cpuPct.toFixed(1)}%)`
@@ -462,9 +482,9 @@ export function PostMortemView({
                 <section className="panel mt-4 px-5 py-4">
                   <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-baseline gap-2">
-                      <span className="label">Línea de tiempo</span>
+                      <span className="label">{t("Línea de tiempo")}</span>
                       <span className="text-[11px] text-faint">
-                        mover el cursor sobre las gráficas o usar el deslizador
+                        {t("mover el cursor sobre las gráficas o usar el deslizador")}
                       </span>
                     </div>
                     <div className="flex rounded-md border border-line p-0.5 text-[11px]">
@@ -479,7 +499,7 @@ export function PostMortemView({
                               : "text-muted hover:text-ink"
                           }`}
                         >
-                          {seconds === 60 ? "60 s" : "hasta 300 s"}
+                          {seconds === 60 ? t("60 s") : t("hasta 300 s")}
                         </button>
                       ))}
                     </div>
@@ -487,7 +507,7 @@ export function PostMortemView({
 
                   {windowedSamples.length === 0 ? (
                     <div className="px-4 py-8 text-center text-[12px] text-faint">
-                      El incidente no contiene muestras de telemetría en esta ventana.
+                      {t("El incidente no contiene muestras de telemetría en esta ventana.")}
                     </div>
                   ) : (
                     <>
@@ -507,7 +527,7 @@ export function PostMortemView({
                           max={lastIndex}
                           step={1}
                           value={safeIndex}
-                          aria-label="Deslizador de la línea de tiempo"
+                          aria-label={t("Deslizador de la línea de tiempo")}
                           onChange={(event) => setSelectedIndex(Number(event.target.value))}
                           style={{ "--fill": `${fillPct}%` } as CSSProperties}
                         />
@@ -522,22 +542,25 @@ export function PostMortemView({
                 <section className="panel mt-4 overflow-hidden">
                   <header className="flex h-10 items-center justify-between gap-3 border-b border-line px-4">
                     <div className="flex items-baseline gap-2.5">
-                      <span className="label">Segundo seleccionado</span>
+                      <span className="label">{t("Segundo seleccionado")}</span>
                       <span className="num text-[12px] text-ink">
                         {selectedSample ? clock(selectedSample.ts) : "—"}
                       </span>
                       {selectedSample && selectedSample.ts === incident.lastHeartbeatAt ? (
-                        <Badge tone="warning">último latido</Badge>
+                        <Badge tone="warning">{t("último latido")}</Badge>
                       ) : null}
                       {selectedSample ? (
                         <span className="num text-[10.5px] text-faint">
-                          {Math.round((selectedSample.ts - incident.lastHeartbeatAt) / 1000)} s
-                          respecto del latido
+                          {t("{seconds} s respecto del latido", {
+                            seconds: Math.round(
+                              (selectedSample.ts - incident.lastHeartbeatAt) / 1000,
+                            ),
+                          })}
                         </span>
                       ) : null}
                     </div>
                     <span className="hidden text-[10.5px] text-faint xl:inline">
-                      ← → para moverte segundo a segundo
+                      {t("← → para moverte segundo a segundo")}
                     </span>
                   </header>
                   {selectedSample ? (
@@ -548,7 +571,7 @@ export function PostMortemView({
                     />
                   ) : (
                     <div className="px-4 py-6 text-center text-[12px] text-faint">
-                      Sin muestras en la ventana.
+                      {t("Sin muestras en la ventana.")}
                     </div>
                   )}
                 </section>
@@ -556,18 +579,22 @@ export function PostMortemView({
                 <section className="panel mt-4 overflow-hidden">
                   <header className="flex h-10 items-center justify-between gap-3 border-b border-line px-4">
                     <div className="flex items-baseline gap-2.5">
-                      <span className="label">Visor de Eventos</span>
+                      <span className="label">{t("Visor de Eventos")}</span>
                       <span className="text-[11px] text-faint">
-                        eventos críticos correlacionados
+                        {t("eventos críticos correlacionados")}
                       </span>
                     </div>
                     <span className="num text-[11px] text-faint">
-                      {detail.events.length} evento{detail.events.length === 1 ? "" : "s"}
+                      {detail.events.length === 1
+                        ? t("{count} evento", { count: detail.events.length })
+                        : t("{count} eventos", { count: detail.events.length })}
                     </span>
                   </header>
                   {detail.events.length === 0 ? (
                     <div className="px-4 py-4 text-[12px] text-faint">
-                      Sin eventos críticos correlacionados en el canal System para esta ventana.
+                      {t(
+                        "Sin eventos críticos correlacionados en el canal System para esta ventana.",
+                      )}
                     </div>
                   ) : (
                     <div>
@@ -582,16 +609,16 @@ export function PostMortemView({
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge tone={eventLevelTone(event.level)} dot>
-                                {eventLevelLabel(event.level)}
+                                {eventLevelLabel(event.level, lang)}
                               </Badge>
                               <Badge tone={event.scope === "boot" ? "warning" : "outline"}>
-                                {eventScopeLabel(event.scope)}
+                                {eventScopeLabel(event.scope, lang)}
                               </Badge>
                               <span className="num text-[11px] text-zinc-300">
                                 {event.provider}
                               </span>
                               <span className="num rounded bg-white/[0.04] px-1.5 text-[10px] text-muted">
-                                ID {event.eventId}
+                                {t("ID {id}", { id: event.eventId })}
                               </span>
                             </div>
                             <div className="mt-1 text-[12px] leading-relaxed break-words text-zinc-300">
@@ -612,7 +639,7 @@ export function PostMortemView({
 
   return (
     <div>
-      <ViewHeader title="Post-Mortem" actions={exportButtons} />
+      <ViewHeader title={t("Post-Mortem")} actions={exportButtons} />
       {body}
       <Toast toast={toast} onDismiss={dismiss} />
     </div>
