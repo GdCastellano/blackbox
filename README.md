@@ -53,7 +53,7 @@ Task Manager tells you what is happening *now*. BlackBox tells you what happened
 | | |
 | --- | --- |
 | **1 Hz flight recorder** | CPU, frequency, RAM, SSD latency/throughput/queue, disk I/O and per-process usage every second into SQLite (`WAL` + `synchronous = FULL`), so the last seconds before a hard freeze survive a power cut. |
-| **Micro-anomaly engine** | Detects SSD latency, sustained CPU, RAM pressure, thermals, sustained load (`fan_load`) and CPU throttling (`cpu_throttle`) as folded episodes with the top process, value, score and context. |
+| **Micro-anomaly engine** | Detects SSD latency, sustained CPU, RAM pressure, thermals, sustained load (`fan_load`), CPU throttling (`cpu_throttle`) and possible cryptomining (`crypto_mining`) as folded episodes with the top process, value, score and context. |
 | **Post-mortem reconstruction** | An unclean session creates an incident with the last-60 s timeline, correlated Windows Event Log records, a DVR-style scrubber, manual bookmarks (`Ctrl+Shift+B`) and JSON / Markdown / HTML export. |
 | **Hardware map** | A live blueprint of your laptop: CPU, RAM, NVMe, battery and fan/load state, with per-component status and the processes pushing the CPU. |
 | **Read-only forensics** | Inspect any process from the Live Monitor: executable path, command line, parent chain, SHA-256, Authenticode signature/signer, TCP/UDP endpoints, prevalence and heuristic indicators (including `miner_binary`, `stratum_url`, `pool_host` and `miner_flags` when detected). |

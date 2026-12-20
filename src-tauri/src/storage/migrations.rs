@@ -88,9 +88,19 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
         tx.commit()?;
     }
     if version < 10 {
-        let tx = conn.transaction()?;
-        tx.execute_batch(SCHEMA_V10)?;
-        tx.commit()?;
+        // The rebuild drops `anomalies`; with foreign_keys ON that implicit
+        // delete cascades into `anomaly_analyses` (added in v9). Disable FK
+        // enforcement for the rebuild (same as the v8 incidents rebuild) and
+        // restore it afterwards.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let result = (|| -> AppResult<()> {
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA_V10)?;
+            tx.commit()?;
+            Ok(())
+        })();
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        result?;
     }
     Ok(())
 }
@@ -583,5 +593,62 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 1, "missing index {index}");
         }
+    }
+
+    #[test]
+    fn v9_database_upgrade_preserves_anomaly_analyses_rows_with_fk_on() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for schema in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+            SCHEMA_V8, SCHEMA_V9,
+        ] {
+            conn.execute_batch(schema).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1000, 1000, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anomalies (id, session_id, kind, severity, started_at, peak_at, value, threshold, unit, score, message, context_json)
+             VALUES (12, 1, 'cpu_throttle', 'warning', 1000, 1000, 1100.0, 1600.0, 'MHz', 0.6875, 'cpu limitada', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO anomaly_analyses (anomaly_id, created_at, updated_at, verdict, summary, recommendation)
+             VALUES (12, 3000, 3000, 'benign', 'analisis de hermes', 'nada')",
+            [],
+        )
+        .unwrap();
+        apply(&mut conn).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM anomaly_analyses WHERE anomaly_id = 12",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "v10 rebuild must preserve anomaly_analyses rows");
+        let summary: String = conn
+            .query_row(
+                "SELECT summary FROM anomaly_analyses WHERE anomaly_id = 12",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(summary, "analisis de hermes");
+        let fk_violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(fk_violations, 0);
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(foreign_keys, 1, "foreign_keys must be restored after v10");
     }
 }

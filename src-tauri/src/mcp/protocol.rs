@@ -149,7 +149,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_INSPECT_PROCESS,
-            "description": "Evidencia forense de solo lectura de un proceso vivo (por pid o nombre): ruta del ejecutable, línea de comando, inicio, padre y cadena de padres, SHA-256 del archivo, firma Authenticode y firmante, versión, conexiones TCP/UDP, prevalencia en el historial de BlackBox y banderas heurísticas (sin firma, ruta escribible por el usuario, nombre de sistema fuera de Windows). Si no está corriendo, devuelve actividad histórica. No es un veredicto de malware.",
+            "description": "Evidencia forense de solo lectura de un proceso vivo (por pid o nombre): ruta del ejecutable, línea de comando, inicio, padre y cadena de padres, SHA-256 del archivo, firma Authenticode y firmante, versión, conexiones TCP/UDP, prevalencia en el historial de BlackBox y banderas heurísticas (sin firma, ruta escribible por el usuario, nombre de sistema fuera de Windows; en minería: `miner_binary`, `stratum_url`, `pool_host`, `miner_flags`). Si no está corriendo, devuelve actividad histórica. No es un veredicto de malware.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

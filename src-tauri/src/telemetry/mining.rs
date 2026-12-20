@@ -109,6 +109,30 @@ fn matches_known_binary(stem: &str) -> bool {
     })
 }
 
+/// Matches a known pool host on domain-label boundaries: `pool.minexmr.com`
+/// matches, while `notminexmr.com` or `minexmr.com.evil.example` do not.
+fn contains_host(lower: &str, host: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(host) {
+        let start = from + found;
+        let end = start + host.len();
+        let before_ok = start == 0 || {
+            let byte = bytes[start - 1];
+            !(byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        };
+        let after_ok = end == bytes.len() || {
+            let byte = bytes[end];
+            !(byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.' || byte == b'_')
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + host.len();
+    }
+    false
+}
+
 /// Matches a CLI flag with token boundaries so `--url` does not match
 /// `--url-something`, and supports `--flag=value`.
 fn has_flag(lower: &str, flag: &str) -> bool {
@@ -163,7 +187,7 @@ pub fn match_process(
     let hosts: Vec<&str> = POOL_HOSTS
         .iter()
         .copied()
-        .filter(|host| lower.contains(*host))
+        .filter(|host| contains_host(lower.as_str(), host))
         .collect();
     if !hosts.is_empty() {
         indicators.push(INDICATOR_POOL_HOST);
@@ -258,6 +282,16 @@ mod tests {
         );
         assert!(indicators.contains(&INDICATOR_POOL_HOST), "{indicators:?}");
         assert!(evidence.iter().any(|line| line.contains("minexmr.com")));
+
+        // Pool hosts require domain-label boundaries (no suffix/prefix spoofing).
+        for spoofed in [
+            "node w.js --url notminexmr.com:4444",
+            "node w.js --url minexmr.com.evil.example:4444",
+            "node w.js --url evil-minexmr.com:4444",
+        ] {
+            let (indicators, _) = match_process("node.exe", None, spoofed);
+            assert!(indicators.is_empty(), "{spoofed} -> {indicators:?}");
+        }
 
         let (indicators, _) = match_process(
             "helper.exe",

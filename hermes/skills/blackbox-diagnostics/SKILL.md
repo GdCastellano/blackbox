@@ -73,8 +73,8 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
    - `app_terminated`: Windows siguió encendido; murió la app, no el sistema (sirve para descartar un freeze real).
    - `unknown`: no se pudo comparar el boot de Windows.
    Si `hasIncident` es `false`, decilo claramente y no inventes un incidente.
-8. **Correlacioná antes de concluir.** Compará los valores con `thresholds` (vienen en `get_current_health`) o con las reglas: SSD > 100 ms con transferencia < 25 MB/s; CPU > 90 % durante más de 10 s; RAM > 90 %; térmica > 90 °C; ventilador (`fan_load`) > CPU promedio configurada (`fanLoadCpuPct`) en `fanLoadWindowSeconds`; CPU limitada (`cpu_throttle`) con carga ≥ `cpuThrottleLoadPct` y clock ≤ `cpuThrottleMaxMhz` por `cpuThrottleSeconds`; posible minería (`crypto_mining`) con una señal de minero y CPU del proceso ≥ `cryptoMiningCpuPct` durante `cryptoMiningSeconds`. Un pico aislado no es un diagnóstico: cruzá la hora de la anomalía o del incidente con el proceso top y con los eventos del sistema.
-9. **Redactá un diagnóstico conciso** con el formato de abajo. No inventes datos ausentes (`sensorsUnavailable`, `eventLogErrors: []`, `stale`).
+9. **Correlacioná antes de concluir.** Compará los valores con `thresholds` (vienen en `get_current_health`) o con las reglas: SSD > 100 ms con transferencia < 25 MB/s; CPU > 90 % durante más de 10 s; RAM > 90 %; térmica > 90 °C; ventilador (`fan_load`) > CPU promedio configurada (`fanLoadCpuPct`) en `fanLoadWindowSeconds`; CPU limitada (`cpu_throttle`) con carga ≥ `cpuThrottleLoadPct` y clock ≤ `cpuThrottleMaxMhz` por `cpuThrottleSeconds`; posible minería (`crypto_mining`) con una señal de minero y CPU del proceso ≥ `cryptoMiningCpuPct` durante `cryptoMiningSeconds`. Un pico aislado no es un diagnóstico: cruzá la hora de la anomalía o del incidente con el proceso top y con los eventos del sistema.
+10. **Redactá un diagnóstico conciso** con el formato de abajo. No inventes datos ausentes (`sensorsUnavailable`, `eventLogErrors: []`, `stale`).
 
 ## Alertas automáticas (webhook)
 
