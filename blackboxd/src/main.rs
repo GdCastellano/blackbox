@@ -29,8 +29,8 @@ use serde_json::json;
 #[cfg(target_os = "linux")]
 use crate::collector::{read_oom_kill_count, scan_mining_processes, scan_ssh_bruteforce};
 use crate::collector::{
-    collect_sample, collect_sysfs_sensors, collect_top_processes, read_boot_time, read_hostname,
-    PrevCounters,
+    collect_sample, collect_sysfs_sensors, collect_top_processes, detect_machine_type,
+    read_boot_time, read_hostname, PrevCounters,
 };
 #[cfg(target_os = "linux")]
 use crate::domain::{MiningAlertState, MINING_SCAN_EVERY_TICKS};
@@ -359,12 +359,14 @@ fn run_daemon() {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let machine_type = detect_machine_type();
     let hub_tx = match (hub_url, hub_token) {
         (Some(url), Some(token)) => Some(start_hub_worker(
             url,
             token,
             state.hostname.clone(),
             hub_group,
+            machine_type,
         )),
         _ => None,
     };

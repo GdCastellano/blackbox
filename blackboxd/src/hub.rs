@@ -35,6 +35,15 @@ pub fn build_hub_payload(hostname: &str, job: &HubJob) -> Value {
 }
 
 pub fn build_hub_payload_with_group(hostname: &str, group: Option<&str>, job: &HubJob) -> Value {
+    build_hub_payload_full(hostname, group, None, job)
+}
+
+pub fn build_hub_payload_full(
+    hostname: &str,
+    group: Option<&str>,
+    machine_type: Option<&str>,
+    job: &HubJob,
+) -> Value {
     let mut payload = json!({
         "machineId": hostname,
         "hostname": hostname,
@@ -53,6 +62,9 @@ pub fn build_hub_payload_with_group(hostname: &str, group: Option<&str>, job: &H
         if let Some(g) = group.map(str::trim).filter(|g| !g.is_empty()) {
             obj.insert("group".into(), json!(g));
         }
+        if let Some(mt) = machine_type.map(str::trim).filter(|m| !m.is_empty()) {
+            obj.insert("machineType".into(), json!(mt));
+        }
         if let Some(anom) = job.anomaly.as_ref() {
             obj.insert("anomaly".into(), anom.clone());
         }
@@ -60,8 +72,15 @@ pub fn build_hub_payload_with_group(hostname: &str, group: Option<&str>, job: &H
     payload
 }
 
-pub fn push_to_hub(url: &str, token: &str, hostname: &str, group: Option<&str>, job: &HubJob) {
-    let payload = build_hub_payload_with_group(hostname, group, job);
+pub fn push_to_hub(
+    url: &str,
+    token: &str,
+    hostname: &str,
+    group: Option<&str>,
+    machine_type: Option<&str>,
+    job: &HubJob,
+) {
+    let payload = build_hub_payload_full(hostname, group, machine_type, job);
     let Some(header_config) = curl_header_config(token) else {
         return;
     };
@@ -111,11 +130,19 @@ pub fn start_hub_worker(
     token: String,
     hostname: String,
     group: Option<String>,
+    machine_type: String,
 ) -> SyncSender<HubJob> {
     let (tx, rx) = sync_channel::<HubJob>(HUB_QUEUE_CAPACITY);
     thread::spawn(move || {
         for job in rx {
-            push_to_hub(&url, &token, &hostname, group.as_deref(), &job);
+            push_to_hub(
+                &url,
+                &token,
+                &hostname,
+                group.as_deref(),
+                Some(machine_type.as_str()),
+                &job,
+            );
         }
     });
     tx

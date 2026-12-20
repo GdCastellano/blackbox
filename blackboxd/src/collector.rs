@@ -542,9 +542,84 @@ pub fn scan_ssh_bruteforce() -> Option<(usize, Option<String>)> {
     None
 }
 
+pub fn classify_machine_type(dmi_product: Option<&str>, cpuinfo: Option<&str>, has_battery: bool) -> &'static str {
+    if let Some(prod) = dmi_product {
+        let lower = prod.to_ascii_lowercase();
+        for kw in [
+            "kvm",
+            "qemu",
+            "hetzner",
+            "vmware",
+            "virtualbox",
+            "xen",
+            "hyper-v",
+            "amazon ec2",
+            "google compute",
+            "droplet",
+            "openstack",
+            "bhyve",
+            "virtual machine",
+        ] {
+            if lower.contains(kw) {
+                return "vps";
+            }
+        }
+    }
+    if let Some(info) = cpuinfo {
+        if info.lines().any(|l| l.starts_with("flags") && l.contains("hypervisor")) {
+            return "vps";
+        }
+    }
+    if has_battery {
+        "laptop"
+    } else {
+        "desktop"
+    }
+}
+
+pub fn detect_machine_type() -> String {
+    if let Ok(explicit) = std::env::var("BLACKBOX_MACHINE_TYPE") {
+        let trimmed = explicit.trim().to_ascii_lowercase();
+        if matches!(trimmed.as_str(), "vps" | "desktop" | "laptop") {
+            return trimmed;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dmi = std::fs::read_to_string("/sys/class/dmi/id/product_name")
+            .ok()
+            .or_else(|| std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").ok());
+        let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").ok();
+        let has_battery = std::fs::read_dir("/sys/class/power_supply")
+            .ok()
+            .map(|entries| {
+                entries.flatten().any(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.starts_with("BAT"))
+                })
+            })
+            .unwrap_or(false);
+        return classify_machine_type(dmi.as_deref(), cpuinfo.as_deref(), has_battery).to_string();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "desktop".to_string()
+    }
+}
+
 #[cfg(test)]
 mod vps_detector_tests {
     use super::*;
+
+    #[test]
+    fn classifies_vps_laptop_and_desktop() {
+        assert_eq!(classify_machine_type(Some("Hetzner vServer"), None, false), "vps");
+        assert_eq!(classify_machine_type(Some("Standard PC (QEMU)"), None, false), "vps");
+        assert_eq!(classify_machine_type(None, Some("flags : fpu hypervisor"), false), "vps");
+        assert_eq!(classify_machine_type(Some("Inspiron 15 3511"), None, true), "laptop");
+        assert_eq!(classify_machine_type(Some("MS-7C91"), None, false), "desktop");
+    }
 
     #[test]
     fn parses_vmstat_oom_kill() {
