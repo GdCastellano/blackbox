@@ -465,6 +465,7 @@ pub fn run() {
             commands::get_sensor_helper_status,
             commands::install_sensor_helper,
             commands::toggle_widget,
+            commands::set_widget_click_through,
             commands::open_main_window,
         ]);
 
