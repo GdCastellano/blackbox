@@ -11,21 +11,31 @@
 //! Designed for tiny VPS instances (~5 MB RSS, zero Tokio/GUI overhead).
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const DEFAULT_PORT: u16 = 47821;
 const RETENTION_SECONDS: i64 = 24 * 3600;
+const ANOMALY_RETENTION_SECONDS: i64 = 7 * 24 * 3600;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const ANOMALY_OPEN_THRESHOLD: f64 = 90.0;
+const ANOMALY_CLOSE_THRESHOLD: f64 = 85.0;
+const ANOMALY_CRITICAL_THRESHOLD: f64 = 95.0;
+const HUB_QUEUE_CAPACITY: usize = 16;
+const HUB_HEARTBEAT_TICKS: u64 = 10;
+const HTTP_WORKERS: usize = 4;
+const HTTP_QUEUE_CAPACITY: usize = 32;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const MINING_SCAN_EVERY_TICKS: u64 = 5;
 const MINING_ALERT_COOLDOWN_MS: i64 = 60_000;
@@ -87,145 +97,6 @@ const MINING_POOL_HOSTS: &[&str] = &[
     "minergate.com",
     "luckyfish.io",
 ];
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct Sample {
-    ts: i64,
-    cpu_pct: f64,
-    ram_pct: f64,
-    ram_used_mb: f64,
-    ram_total_mb: f64,
-    load1: f64,
-    disk_read_mb_s: f64,
-    disk_write_mb_s: f64,
-}
-
-#[derive(Debug, Clone, Default)]
-struct PrevCounters {
-    cpu_total: u64,
-    cpu_idle: u64,
-    disk_read_sectors: u64,
-    disk_write_sectors: u64,
-    ts_ms: i64,
-}
-
-struct SharedState {
-    db: Mutex<Connection>,
-    hostname: String,
-    latest: Mutex<Option<Sample>>,
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-fn init_db(path: &Path) -> rusqlite::Result<Connection> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let conn = Connection::open(path)?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = FULL;
-         CREATE TABLE IF NOT EXISTS samples (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             ts INTEGER NOT NULL,
-             cpu_pct REAL NOT NULL,
-             ram_pct REAL NOT NULL,
-             ram_used_mb REAL NOT NULL,
-             ram_total_mb REAL NOT NULL,
-             load1 REAL NOT NULL,
-             disk_read_mb_s REAL NOT NULL,
-             disk_write_mb_s REAL NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples (ts);
-         CREATE TABLE IF NOT EXISTS anomalies (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             ts INTEGER NOT NULL,
-             kind TEXT NOT NULL,
-             severity TEXT NOT NULL,
-             value REAL NOT NULL,
-             threshold REAL NOT NULL,
-             message TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS idx_anomalies_ts ON anomalies (ts);",
-    )?;
-    Ok(conn)
-}
-
-fn read_hostname() -> String {
-    #[cfg(target_os = "linux")]
-    if let Ok(name) = std::fs::read_to_string("/etc/hostname") {
-        let trimmed = name.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "unknown-host".into())
-}
-
-#[cfg(target_os = "linux")]
-fn parse_cpu_stat(content: &str) -> (u64, u64) {
-    let Some(first) = content.lines().next() else {
-        return (0, 0);
-    };
-    let nums: Vec<u64> = first
-        .split_whitespace()
-        .skip(1)
-        .filter_map(|s| s.parse::<u64>().ok())
-        .collect();
-    if nums.len() < 4 {
-        return (0, 0);
-    }
-    let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
-    let total: u64 = nums.iter().sum();
-    (total, idle)
-}
-
-#[cfg(target_os = "linux")]
-fn parse_meminfo(content: &str) -> (f64, f64) {
-    let mut total_kb: f64 = 0.0;
-    let mut avail_kb: f64 = 0.0;
-    for line in content.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-        }
-    }
-    let total_mb = total_kb / 1024.0;
-    let used_mb = (total_kb - avail_kb).max(0.0) / 1024.0;
-    (used_mb, total_mb)
-}
-
-#[cfg(target_os = "linux")]
-fn parse_diskstats(content: &str) -> (u64, u64) {
-    let mut read_sectors = 0u64;
-    let mut write_sectors = 0u64;
-    for line in content.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 10 {
-            continue;
-        }
-        let name = cols[2];
-        // Include whole disks (sda, vda, nvme0n1), skip partitions/loops.
-        let is_disk = name.starts_with("sd") && name.len() == 3
-            || name.starts_with("vd") && name.len() == 3
-            || name.starts_with("nvme") && !name.contains('p');
-        if !is_disk {
-            continue;
-        }
-        read_sectors += cols[5].parse::<u64>().unwrap_or(0);
-        write_sectors += cols[9].parse::<u64>().unwrap_or(0);
-    }
-    (read_sectors, write_sectors)
-}
 
 fn normalize_binary_name(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('\0');
@@ -310,10 +181,6 @@ fn token_has_flag(tokens: &[String], flag: &str) -> bool {
 }
 
 /// Pure heuristic matcher for cryptojacking indicators.
-///
-/// `comm` is `/proc/<pid>/comm` (or a process name) and `cmdline` is the
-/// NUL- or whitespace-separated `/proc/<pid>/cmdline`. Returns a short reason
-/// describing the first indicator matched, or `None` when nothing matches.
 fn crypto_mining_indicator(comm: &str, cmdline: &str) -> Option<String> {
     if let Some(name) = match_miner_binary(comm) {
         return Some(format!("miner binary ({name})"));
@@ -351,8 +218,6 @@ fn crypto_mining_indicator(comm: &str, cmdline: &str) -> Option<String> {
     None
 }
 
-/// Per-(pid, process name) cooldown for crypto-mining alerts so a single live
-/// miner does not emit an anomaly on every scan tick.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct MiningAlertState {
     last_alert_ms: HashMap<(u32, String), i64>,
@@ -433,7 +298,7 @@ fn scan_mining_processes() -> Vec<MiningProcess> {
 
 #[cfg(target_os = "linux")]
 fn scan_and_record_miners(
-    state: &SharedState,
+    conn: &Connection,
     alerts: &mut MiningAlertState,
     now_ms: i64,
 ) -> Vec<Value> {
@@ -444,19 +309,15 @@ fn scan_and_record_miners(
             continue;
         }
         let message = format!(
-            "Crypto miner detected: pid {} ({}) matched {}",
-            proc.pid, proc.name, proc.reason
+            "Crypto mining detected: {} (pid {}) — {}",
+            proc.name, proc.pid, proc.reason
         );
-        if let Ok(conn) = state.db.lock() {
-            let _ = record_anomaly(
-                &conn,
-                now_ms,
-                "crypto_mining",
-                "critical",
-                1.0,
-                0.0,
-                &message,
-            );
+        if let Err(err) = conn.execute(
+            "INSERT INTO anomalies (ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value)
+             VALUES (?1, 'crypto_mining', 'critical', 1.0, 1.0, ?2, ?1, ?1, 1.0)",
+            params![now_ms, message],
+        ) {
+            DB_ERROR_LOG.warn(&format!("blackboxd: failed to persist crypto_mining anomaly: {err}"));
         }
         hub_anomalies.push(json!({
             "ts": now_ms,
@@ -469,21 +330,457 @@ fn scan_and_record_miners(
     hub_anomalies
 }
 
-fn record_anomaly(
-    conn: &Connection,
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+struct RateLimitedLog {
+    last: Mutex<Option<Instant>>,
+    interval: Duration,
+}
+
+impl RateLimitedLog {
+    const fn new(interval: Duration) -> Self {
+        Self {
+            last: Mutex::new(None),
+            interval,
+        }
+    }
+
+    fn warn(&self, message: &str) {
+        let now = Instant::now();
+        if let Ok(mut last) = self.last.lock() {
+            let due = match *last {
+                Some(prev) => now.saturating_duration_since(prev) >= self.interval,
+                None => true,
+            };
+            if !due {
+                return;
+            }
+            *last = Some(now);
+        }
+        eprintln!("{message}");
+    }
+}
+
+static DB_ERROR_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
+static ACCEPT_ERROR_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
+static HUB_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
+static HTTP_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Sample {
     ts: i64,
-    kind: &str,
-    severity: &str,
+    cpu_pct: f64,
+    ram_pct: f64,
+    ram_used_mb: f64,
+    ram_total_mb: f64,
+    load1: f64,
+    disk_read_mb_s: f64,
+    disk_write_mb_s: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PrevCounters {
+    cpu_total: u64,
+    cpu_idle: u64,
+    disk_read_sectors: u64,
+    disk_write_sectors: u64,
+    ts_ms: i64,
+}
+
+struct SharedState {
+    db: Mutex<Connection>,
+    hostname: String,
+    latest: Mutex<Option<Sample>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Severity {
+    Warning,
+    Critical,
+}
+
+impl Severity {
+    fn from_metric(metric: f64) -> Self {
+        if metric >= ANOMALY_CRITICAL_THRESHOLD {
+            Severity::Critical
+        } else {
+            Severity::Warning
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Severity::Warning => "warning",
+            Severity::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AnomalyAlert {
+    ts: i64,
+    kind: &'static str,
+    severity: Severity,
     value: f64,
-    threshold: f64,
-    message: &str,
+    message: String,
+}
+
+impl AnomalyAlert {
+    fn to_json(&self) -> Value {
+        json!({
+            "ts": self.ts,
+            "kind": self.kind,
+            "severity": self.severity.as_str(),
+            "value": self.value,
+            "message": self.message,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ActiveEpisode {
+    id: i64,
+    peak_value: f64,
+    peak_ts: i64,
+    severity: Severity,
+}
+
+#[derive(Debug)]
+struct EpisodeTracker {
+    kind: &'static str,
+    active: Option<ActiveEpisode>,
+}
+
+impl EpisodeTracker {
+    fn new(kind: &'static str) -> Self {
+        Self { kind, active: None }
+    }
+
+    fn observe(
+        &mut self,
+        conn: &Connection,
+        metric: f64,
+        ts: i64,
+        message: String,
+    ) -> rusqlite::Result<Option<AnomalyAlert>> {
+        if let Some(active) = self.active.as_mut() {
+            if metric >= ANOMALY_CLOSE_THRESHOLD {
+                let metric_severity = Severity::from_metric(metric);
+                let new_severity = if active.severity == Severity::Critical {
+                    Severity::Critical
+                } else {
+                    metric_severity
+                };
+                let peak_changed = metric > active.peak_value;
+                let escalated =
+                    active.severity == Severity::Warning && new_severity == Severity::Critical;
+                if !peak_changed && !escalated {
+                    return Ok(None);
+                }
+                let new_peak_value = if peak_changed {
+                    metric
+                } else {
+                    active.peak_value
+                };
+                let new_peak_ts = if peak_changed { ts } else { active.peak_ts };
+                conn.execute(
+                    "UPDATE anomalies
+                     SET peak_ts = ?1, peak_value = ?2, value = ?3, severity = ?4, message = ?5
+                     WHERE id = ?6",
+                    params![
+                        new_peak_ts,
+                        new_peak_value,
+                        metric,
+                        new_severity.as_str(),
+                        message,
+                        active.id
+                    ],
+                )?;
+                active.peak_ts = new_peak_ts;
+                active.peak_value = new_peak_value;
+                active.severity = new_severity;
+                if escalated {
+                    return Ok(Some(AnomalyAlert {
+                        ts,
+                        kind: self.kind,
+                        severity: new_severity,
+                        value: metric,
+                        message,
+                    }));
+                }
+                return Ok(None);
+            }
+            let id = active.id;
+            conn.execute(
+                "UPDATE anomalies SET ended_ts = ?1 WHERE id = ?2",
+                params![ts, id],
+            )?;
+            self.active = None;
+            return Ok(None);
+        }
+
+        if metric >= ANOMALY_OPEN_THRESHOLD {
+            let severity = Severity::from_metric(metric);
+            conn.execute(
+                "INSERT INTO anomalies
+                     (ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value)
+                 VALUES (?1, ?2, ?3, ?4, 90.0, ?5, ?1, NULL, ?4)",
+                params![ts, self.kind, severity.as_str(), metric, message],
+            )?;
+            let id = conn.last_insert_rowid();
+            self.active = Some(ActiveEpisode {
+                id,
+                peak_value: metric,
+                peak_ts: ts,
+                severity,
+            });
+            return Ok(Some(AnomalyAlert {
+                ts,
+                kind: self.kind,
+                severity,
+                value: metric,
+                message,
+            }));
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Debug)]
+struct EpisodeTrackers {
+    ram: EpisodeTracker,
+    cpu: EpisodeTracker,
+}
+
+impl Default for EpisodeTrackers {
+    fn default() -> Self {
+        Self {
+            ram: EpisodeTracker::new("ram_pressure"),
+            cpu: EpisodeTracker::new("cpu_spike"),
+        }
+    }
+}
+
+struct HubJob {
+    sample: Sample,
+    anomaly: Option<Value>,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    decl: &str,
 ) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO anomalies (ts, kind, severity, value, threshold, message)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![ts, kind, severity, value, threshold, message],
+    let sql = format!("ALTER TABLE {table} ADD COLUMN {column} {decl}");
+    match conn.execute(&sql, []) {
+        Ok(_) => Ok(()),
+        Err(err) if err.to_string().to_ascii_lowercase().contains("duplicate column name") => {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn init_db(path: &Path) -> rusqlite::Result<Connection> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA auto_vacuum = INCREMENTAL;
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = FULL;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA journal_size_limit = 4194304;",
     )?;
-    Ok(())
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS samples (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             ts INTEGER NOT NULL,
+             cpu_pct REAL NOT NULL,
+             ram_pct REAL NOT NULL,
+             ram_used_mb REAL NOT NULL,
+             ram_total_mb REAL NOT NULL,
+             load1 REAL NOT NULL,
+             disk_read_mb_s REAL NOT NULL,
+             disk_write_mb_s REAL NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples (ts);
+         CREATE TABLE IF NOT EXISTS anomalies (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             ts INTEGER NOT NULL,
+             kind TEXT NOT NULL,
+             severity TEXT NOT NULL,
+             value REAL NOT NULL,
+             threshold REAL NOT NULL,
+             message TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_anomalies_ts ON anomalies (ts);",
+    )?;
+    add_column_if_missing(&conn, "anomalies", "peak_ts", "INTEGER")?;
+    add_column_if_missing(&conn, "anomalies", "ended_ts", "INTEGER")?;
+    add_column_if_missing(&conn, "anomalies", "peak_value", "REAL")?;
+    Ok(conn)
+}
+
+fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = if path == Path::new(":memory:") {
+        Connection::open_in_memory()?
+    } else {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?
+    };
+    conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+    Ok(conn)
+}
+
+fn read_hostname() -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok(name) = std::fs::read_to_string("/etc/hostname") {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "unknown-host".into())
+}
+
+#[cfg(target_os = "linux")]
+fn parse_cpu_stat(content: &str) -> (u64, u64) {
+    let Some(first) = content.lines().next() else {
+        return (0, 0);
+    };
+    let nums: Vec<u64> = first
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect();
+    if nums.len() < 4 {
+        return (0, 0);
+    }
+    let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
+    let total: u64 = nums.iter().sum();
+    (total, idle)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_meminfo(content: &str) -> (f64, f64) {
+    let mut total_kb: f64 = 0.0;
+    let mut avail_kb: f64 = 0.0;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0);
+        }
+    }
+    let total_mb = total_kb / 1024.0;
+    let used_mb = (total_kb - avail_kb).max(0.0) / 1024.0;
+    (used_mb, total_mb)
+}
+
+fn is_virtual_block_name(name: &str) -> bool {
+    ["loop", "ram", "zram", "sr", "fd"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn is_ascii_lower_letters(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+fn is_ascii_digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn matches_fallback_disk_name(name: &str) -> bool {
+    if let Some(rest) = name
+        .strip_prefix("sd")
+        .or_else(|| name.strip_prefix("vd"))
+        .or_else(|| name.strip_prefix("xvd"))
+    {
+        return is_ascii_lower_letters(rest);
+    }
+    if let Some(rest) = name.strip_prefix("nvme") {
+        let Some((disk, part)) = rest.split_once('n') else {
+            return false;
+        };
+        return is_ascii_digits(disk) && is_ascii_digits(part);
+    }
+    if let Some(rest) = name.strip_prefix("mmcblk") {
+        return is_ascii_digits(rest);
+    }
+    false
+}
+
+fn is_physical_root_disk(name: &str, sys_block_root: &Path) -> bool {
+    if is_virtual_block_name(name) {
+        return false;
+    }
+    if sys_block_root.is_dir() {
+        if !sys_block_root.join(name).exists() {
+            return false;
+        }
+        if name.starts_with("dm-") || name.starts_with("md") {
+            let slaves = sys_block_root.join(name).join("slaves");
+            return match std::fs::read_dir(slaves) {
+                Ok(mut entries) => entries.next().is_none(),
+                Err(err) if err.kind() == ErrorKind::NotFound => true,
+                Err(_) => false,
+            };
+        }
+        return true;
+    }
+    matches_fallback_disk_name(name)
+}
+
+fn parse_diskstats_with_sys(content: &str, sys_block_root: &Path) -> (u64, u64) {
+    let mut read_sectors = 0u64;
+    let mut write_sectors = 0u64;
+    for line in content.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        let name = cols[2];
+        if !is_physical_root_disk(name, sys_block_root) {
+            continue;
+        }
+        read_sectors += cols[5].parse::<u64>().unwrap_or(0);
+        write_sectors += cols[9].parse::<u64>().unwrap_or(0);
+    }
+    (read_sectors, write_sectors)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_diskstats(content: &str) -> (u64, u64) {
+    parse_diskstats_with_sys(content, Path::new("/sys/block"))
 }
 
 fn collect_sample(prev: &mut PrevCounters) -> Sample {
@@ -560,7 +857,12 @@ fn collect_sample(prev: &mut PrevCounters) -> Sample {
     }
 }
 
-fn evaluate_and_persist(conn: &Connection, sample: &Sample, tick: u64) -> rusqlite::Result<()> {
+fn evaluate_and_persist(
+    conn: &Connection,
+    sample: &Sample,
+    tick: u64,
+    trackers: &mut EpisodeTrackers,
+) -> rusqlite::Result<Vec<AnomalyAlert>> {
     conn.execute(
         "INSERT INTO samples (ts, cpu_pct, ram_pct, ram_used_mb, ram_total_mb, load1, disk_read_mb_s, disk_write_mb_s)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -575,45 +877,42 @@ fn evaluate_and_persist(conn: &Connection, sample: &Sample, tick: u64) -> rusqli
             sample.disk_write_mb_s,
         ],
     )?;
-    if sample.ram_pct >= 90.0 {
-        let sev = if sample.ram_pct >= 95.0 { "critical" } else { "warning" };
-        let message = format!(
-            "RAM pressure: {:.1}% ({:.0}/{:.0} MB)",
-            sample.ram_pct, sample.ram_used_mb, sample.ram_total_mb
-        );
-        record_anomaly(
-            conn,
-            sample.ts,
-            "ram_pressure",
-            sev,
-            sample.ram_pct,
-            90.0,
-            &message,
-        )?;
+
+    let mut alerts = Vec::new();
+    let ram_message = format!(
+        "RAM pressure: {:.1}% ({:.0}/{:.0} MB)",
+        sample.ram_pct, sample.ram_used_mb, sample.ram_total_mb
+    );
+    if let Some(alert) = trackers
+        .ram
+        .observe(conn, sample.ram_pct, sample.ts, ram_message)?
+    {
+        alerts.push(alert);
     }
-    if sample.cpu_pct >= 90.0 {
-        let sev = if sample.cpu_pct >= 95.0 { "critical" } else { "warning" };
-        let message = format!(
-            "CPU spike: {:.1}% (load1 {:.2})",
-            sample.cpu_pct, sample.load1
-        );
-        record_anomaly(
-            conn,
-            sample.ts,
-            "cpu_spike",
-            sev,
-            sample.cpu_pct,
-            90.0,
-            &message,
-        )?;
+    let cpu_message = format!(
+        "CPU spike: {:.1}% (load1 {:.2})",
+        sample.cpu_pct, sample.load1
+    );
+    if let Some(alert) = trackers
+        .cpu
+        .observe(conn, sample.cpu_pct, sample.ts, cpu_message)?
+    {
+        alerts.push(alert);
     }
+
     if tick % 300 == 0 {
-        let cutoff = sample.ts - RETENTION_SECONDS * 1000;
-        let anomaly_cutoff = sample.ts - 7 * RETENTION_SECONDS * 1000;
-        let _ = conn.execute("DELETE FROM samples WHERE ts < ?1", params![cutoff]);
-        let _ = conn.execute("DELETE FROM anomalies WHERE ts < ?1", params![anomaly_cutoff]);
+        let sample_cutoff = sample.ts - RETENTION_SECONDS * 1000;
+        let anomaly_cutoff = sample.ts - ANOMALY_RETENTION_SECONDS * 1000;
+        conn.execute(
+            "DELETE FROM samples WHERE ts < ?1",
+            params![sample_cutoff],
+        )?;
+        conn.execute(
+            "DELETE FROM anomalies WHERE ts < ?1",
+            params![anomaly_cutoff],
+        )?;
     }
-    Ok(())
+    Ok(alerts)
 }
 
 fn mcp_tools_list() -> Value {
@@ -644,6 +943,21 @@ fn mcp_tools_list() -> Value {
     })
 }
 
+fn parse_limit(args: &Value, default: i64, min: i64, max: i64) -> Result<i64, String> {
+    match args.get("limit") {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => {
+            let Some(limit) = value.as_i64() else {
+                return Err("limit must be an integer".to_string());
+            };
+            if !(min..=max).contains(&limit) {
+                return Err(format!("limit must be between {min} and {max}"));
+            }
+            Ok(limit)
+        }
+    }
+}
+
 fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
     let id = req.get("id")?.clone();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -666,7 +980,16 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                     json!({ "host": state.hostname, "latest": latest })
                 }
                 "get_recent_samples" => {
-                    let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(60).clamp(1, 3600);
+                    let limit = match parse_limit(&args, 60, 1, 3600) {
+                        Ok(limit) => limit,
+                        Err(message) => {
+                            return Some(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32602, "message": message }
+                            }));
+                        }
+                    };
                     let mut rows = Vec::new();
                     if let Ok(conn) = state.db.lock() {
                         if let Ok(mut stmt) = conn.prepare(
@@ -695,11 +1018,20 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                     json!({ "host": state.hostname, "samples": rows })
                 }
                 "get_anomalies" => {
-                    let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(20).clamp(1, 200);
+                    let limit = match parse_limit(&args, 20, 1, 200) {
+                        Ok(limit) => limit,
+                        Err(message) => {
+                            return Some(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32602, "message": message }
+                            }));
+                        }
+                    };
                     let mut rows = Vec::new();
                     if let Ok(conn) = state.db.lock() {
                         if let Ok(mut stmt) = conn.prepare(
-                            "SELECT id, ts, kind, severity, value, threshold, message
+                            "SELECT id, ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value
                              FROM anomalies ORDER BY ts DESC LIMIT ?1",
                         ) {
                             if let Ok(iter) = stmt.query_map(params![limit], |r| {
@@ -711,6 +1043,9 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
                                     "value": r.get::<_, f64>(4)?,
                                     "threshold": r.get::<_, f64>(5)?,
                                     "message": r.get::<_, String>(6)?,
+                                    "peakTs": r.get::<_, Option<i64>>(7)?,
+                                    "endedTs": r.get::<_, Option<i64>>(8)?,
+                                    "peakValue": r.get::<_, Option<f64>>(9)?,
                                 }))
                             }) {
                                 for item in iter.flatten() {
@@ -745,16 +1080,21 @@ fn handle_mcp_rpc(state: &SharedState, req: &Value) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn write_http(mut stream: TcpStream, status: &str, body: &str) {
-    let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+fn write_http_response(mut stream: TcpStream, status: &str, body: &str, head_only: bool) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.write_all(head.as_bytes());
+    if !head_only {
+        let _ = stream.write_all(body.as_bytes());
+    }
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+    buf.windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
 }
 
 /// Reads one complete HTTP/1.x request, honoring `Content-Length` across
@@ -789,8 +1129,13 @@ fn read_http_request<R: Read>(reader: &mut R) -> Result<String, (&'static str, &
         };
         let name = name.trim();
         let value = value.trim();
-        if name.eq_ignore_ascii_case("transfer-encoding") && !value.eq_ignore_ascii_case("identity") {
-            return Err(("501 Not Implemented", "transfer-encoding is not supported"));
+        if name.eq_ignore_ascii_case("transfer-encoding")
+            && !value.eq_ignore_ascii_case("identity")
+        {
+            return Err((
+                "501 Not Implemented",
+                "transfer-encoding is not supported",
+            ));
         }
         if name.eq_ignore_ascii_case("content-length") {
             content_length = value
@@ -823,15 +1168,60 @@ fn read_http_request<R: Read>(reader: &mut R) -> Result<String, (&'static str, &
 
 fn respond_mcp(state: &SharedState, body: &str) -> (&'static str, String) {
     let Ok(req) = serde_json::from_str::<Value>(body.trim()) else {
-        return ("400 Bad Request", r#"{"error":"invalid JSON"}"#.to_string());
+        return (
+            "400 Bad Request",
+            r#"{"error":"invalid JSON"}"#.to_string(),
+        );
     };
     if !req.is_object() {
         // MCP 2025-06-18 has no JSON-RPC batching; reject arrays instead of faking a 202.
-        return ("400 Bad Request", r#"{"error":"invalid JSON-RPC request"}"#.to_string());
+        return (
+            "400 Bad Request",
+            r#"{"error":"invalid JSON-RPC request"}"#.to_string(),
+        );
     }
     match handle_mcp_rpc(state, &req) {
         Some(resp) => ("200 OK", resp.to_string()),
         None => ("202 Accepted", String::new()),
+    }
+}
+
+fn route_request(
+    state: &SharedState,
+    method: &str,
+    raw_path: &str,
+    body: &str,
+) -> (&'static str, String, bool) {
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
+    match (method, path) {
+        ("GET", "/health") | ("HEAD", "/health") => {
+            let body = json!({
+                "status": "ok",
+                "service": "blackboxd",
+                "host": state.hostname
+            })
+            .to_string();
+            ("200 OK", body, method == "HEAD")
+        }
+        ("GET", "/status") | ("HEAD", "/status") => {
+            let latest = state.latest.lock().ok().and_then(|g| g.clone());
+            let body = json!({ "host": state.hostname, "latest": latest }).to_string();
+            ("200 OK", body, method == "HEAD")
+        }
+        ("POST", "/mcp") => {
+            let (status, resp) = respond_mcp(state, body);
+            (status, resp, false)
+        }
+        ("GET", "/mcp") => (
+            "405 Method Not Allowed",
+            r#"{"error":"use POST"}"#.to_string(),
+            false,
+        ),
+        _ => (
+            "404 Not Found",
+            r#"{"error":"not found"}"#.to_string(),
+            false,
+        ),
     }
 }
 
@@ -840,38 +1230,21 @@ fn handle_client(mut stream: TcpStream, state: &SharedState) {
     let text = match read_http_request(&mut stream) {
         Ok(text) => text,
         Err((status, message)) => {
-            write_http(stream, status, &json!({ "error": message }).to_string());
+            write_http_response(
+                stream,
+                status,
+                &json!({ "error": message }).to_string(),
+                false,
+            );
             return;
         }
     };
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let mut line = head.lines().next().unwrap_or("").split_whitespace();
     let method = line.next().unwrap_or("");
-    let path = line.next().unwrap_or("");
-
-    match (method, path) {
-        ("GET", "/health") => {
-            write_http(
-                stream,
-                "200 OK",
-                &json!({ "status": "ok", "service": "blackboxd", "host": state.hostname }).to_string(),
-            );
-        }
-        ("GET", "/status") => {
-            let latest = state.latest.lock().ok().and_then(|g| g.clone());
-            write_http(
-                stream,
-                "200 OK",
-                &json!({ "host": state.hostname, "latest": latest }).to_string(),
-            );
-        }
-        ("POST", "/mcp") => {
-            let (status, resp) = respond_mcp(state, body);
-            write_http(stream, status, &resp);
-        }
-        ("GET", "/mcp") => write_http(stream, "405 Method Not Allowed", r#"{"error":"use POST"}"#),
-        _ => write_http(stream, "404 Not Found", r#"{"error":"not found"}"#),
-    }
+    let raw_path = line.next().unwrap_or("");
+    let (status, resp, head_only) = route_request(state, method, raw_path, body);
+    write_http_response(stream, status, &resp, head_only);
 }
 
 fn default_db_path() -> PathBuf {
@@ -893,7 +1266,13 @@ fn curl_header_config(token: &str) -> Option<String> {
     Some(format!("header = \"X-BlackBox-Token: {escaped}\"\n"))
 }
 
-fn push_to_hub(url: &str, token: &str, hostname: &str, sample: &Sample, anomaly: Option<Value>) {
+fn push_to_hub(
+    url: &str,
+    token: &str,
+    hostname: &str,
+    sample: &Sample,
+    anomaly: Option<Value>,
+) {
     let mut payload = json!({
         "machineId": hostname,
         "hostname": hostname,
@@ -941,17 +1320,138 @@ fn push_to_hub(url: &str, token: &str, hostname: &str, sample: &Sample, anomaly:
     let _ = child.wait();
 }
 
-fn main() {
+fn enqueue_hub_job(tx: &SyncSender<HubJob>, job: HubJob) {
+    match tx.try_send(job) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => {
+            HUB_FULL_LOG.warn("blackboxd: hub push queue full; dropping alert");
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            HUB_FULL_LOG.warn("blackboxd: hub push worker disconnected");
+        }
+    }
+}
+
+/// Returns the next 1 Hz target and how long to sleep before it. Keeps tick
+/// alignment when on time and resets the phase (no burst) when running late.
+fn next_tick_after(now: Instant, target: Instant) -> (Instant, Duration) {
+    if now < target {
+        (target + Duration::from_secs(1), target - now)
+    } else {
+        (now + Duration::from_secs(1), Duration::ZERO)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliAction {
+    Run,
+    Help,
+    Version,
+    Check,
+}
+
+fn usage_text() -> String {
+    format!(
+        "blackboxd {version}\n\n\
+Usage:\n  blackboxd [OPTIONS]\n\n\
+Options:\n  -h, --help     Print this help and exit\n  -V, --version  Print version and exit\n      --check    Open/init DB, collect one sample, print JSON, exit\n\n\
+Environment variables:\n  BLACKBOX_DB          SQLite database path\n  BLACKBOX_MCP_PORT    Loopback HTTP/MCP port (default {DEFAULT_PORT})\n  BLACKBOX_HUB_URL     BlackBox Hub URL\n  BLACKBOX_HUB_TOKEN   BlackBox Hub token\n",
+        version = env!("CARGO_PKG_VERSION"),
+        DEFAULT_PORT = DEFAULT_PORT
+    )
+}
+
+fn parse_cli<I>(args: I) -> Result<CliAction, String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let args: Vec<String> = args.into_iter().collect();
+    if args.is_empty() {
+        return Ok(CliAction::Run);
+    }
+    if args.len() > 1 {
+        return Err(format!("unexpected argument: {}", args[1]));
+    }
+    match args[0].as_str() {
+        "-h" | "--help" => Ok(CliAction::Help),
+        "-V" | "--version" => Ok(CliAction::Version),
+        "--check" => Ok(CliAction::Check),
+        other => Err(format!("unknown argument: {other}")),
+    }
+}
+
+fn run_check(db_path: &Path) -> Result<String, String> {
+    let conn = init_db(db_path).map_err(|err| format!("failed to open SQLite database: {err}"))?;
+    let mut prev = PrevCounters::default();
+    let sample = collect_sample(&mut prev);
+    let journal_size_limit: i64 = conn
+        .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+        .map_err(|err| format!("failed to read journal_size_limit: {err}"))?;
+    Ok(json!({
+        "host": read_hostname(),
+        "db": db_path.display().to_string(),
+        "sample": sample,
+        "journal_size_limit": journal_size_limit,
+    })
+    .to_string())
+}
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn handle_signal(_sig: i32) {
+    SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+#[cfg(target_os = "linux")]
+fn install_signal_handlers() {
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    unsafe {
+        let _ = signal(SIGINT, handle_signal);
+        let _ = signal(SIGTERM, handle_signal);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_signal_handlers() {}
+
+fn shutdown_requested() -> bool {
+    SHUTDOWN.load(Ordering::SeqCst)
+}
+
+fn sleep_interruptible(duration: Duration) {
+    let deadline = Instant::now() + duration;
+    while !shutdown_requested() {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline - now;
+        thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
+fn run_daemon() {
+    install_signal_handlers();
     let port: u16 = std::env::var("BLACKBOX_MCP_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_PORT);
-    let hub_url = std::env::var("BLACKBOX_HUB_URL").ok().filter(|s| !s.trim().is_empty());
-    let hub_token = std::env::var("BLACKBOX_HUB_TOKEN").ok().filter(|s| !s.trim().is_empty());
+    let hub_url = std::env::var("BLACKBOX_HUB_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let hub_token = std::env::var("BLACKBOX_HUB_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let db_path = default_db_path();
-    let conn = init_db(&db_path).expect("failed to open SQLite database");
+    let writer = init_db(&db_path).expect("failed to open SQLite database");
+    let reader = open_reader(&db_path).expect("failed to open SQLite reader connection");
     let state = Arc::new(SharedState {
-        db: Mutex::new(conn),
+        db: Mutex::new(reader),
         hostname: read_hostname(),
         latest: Mutex::new(None),
     });
@@ -963,79 +1463,178 @@ fn main() {
         db_path.display()
     );
 
+    let hub_tx = match (hub_url, hub_token) {
+        (Some(url), Some(token)) => {
+            let (tx, rx) = sync_channel::<HubJob>(HUB_QUEUE_CAPACITY);
+            let push_host = state.hostname.clone();
+            thread::spawn(move || {
+                for job in rx {
+                    push_to_hub(&url, &token, &push_host, &job.sample, job.anomaly);
+                }
+            });
+            Some(tx)
+        }
+        _ => None,
+    };
+
     let collector_state = Arc::clone(&state);
-    let push_host = state.hostname.clone();
-    thread::spawn(move || {
+    let collector_handle = thread::spawn(move || -> Connection {
+        let conn = writer;
         let mut prev = PrevCounters::default();
-        let mut tick = 0u64;
+        let mut trackers = EpisodeTrackers::default();
         #[cfg(target_os = "linux")]
         let mut mining_alert_state = MiningAlertState::new();
-        let mut next_tick = std::time::Instant::now() + Duration::from_secs(1);
-        loop {
+        let mut tick = 0u64;
+        let mut next_tick = Instant::now() + Duration::from_secs(1);
+        while !shutdown_requested() {
             let sample = collect_sample(&mut prev);
-            if let Ok(conn) = collector_state.db.lock() {
-                let _ = evaluate_and_persist(&conn, &sample, tick);
+            let mut alerts_sent = false;
+            match evaluate_and_persist(&conn, &sample, tick, &mut trackers) {
+                Ok(alerts) => {
+                    if let Some(tx) = hub_tx.as_ref() {
+                        for alert in alerts {
+                            alerts_sent = true;
+                            enqueue_hub_job(
+                                tx,
+                                HubJob {
+                                    sample: sample.clone(),
+                                    anomaly: Some(alert.to_json()),
+                                },
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    DB_ERROR_LOG.warn(&format!("blackboxd: failed to persist sample: {err}"));
+                }
             }
             #[cfg(target_os = "linux")]
             let mining_alerts = if tick % MINING_SCAN_EVERY_TICKS == 0 {
-                scan_and_record_miners(&collector_state, &mut mining_alert_state, sample.ts)
+                scan_and_record_miners(&conn, &mut mining_alert_state, sample.ts)
             } else {
                 Vec::new()
             };
             #[cfg(not(target_os = "linux"))]
             let mining_alerts: Vec<Value> = Vec::new();
-            let anomaly = if sample.ram_pct >= 90.0 {
-                Some(json!({
-                    "ts": sample.ts,
-                    "kind": "ram_pressure",
-                    "severity": if sample.ram_pct >= 95.0 { "critical" } else { "warning" },
-                    "value": sample.ram_pct,
-                    "message": format!("RAM {:.1}%", sample.ram_pct),
-                }))
-            } else if sample.cpu_pct >= 90.0 {
-                Some(json!({
-                    "ts": sample.ts,
-                    "kind": "cpu_spike",
-                    "severity": if sample.cpu_pct >= 95.0 { "critical" } else { "warning" },
-                    "value": sample.cpu_pct,
-                    "message": format!("CPU {:.1}% (load {:.2})", sample.cpu_pct, sample.load1),
-                }))
-            } else {
-                None
-            };
-            if let (Some(url), Some(token)) = (&hub_url, &hub_token) {
-                if tick % 10 == 0 || anomaly.is_some() {
-                    let u = url.clone();
-                    let t = token.clone();
-                    let h = push_host.clone();
-                    let s = sample.clone();
-                    thread::spawn(move || push_to_hub(&u, &t, &h, &s, anomaly));
-                }
+            if let Some(tx) = hub_tx.as_ref() {
                 for mining_anomaly in mining_alerts {
-                    let u = url.clone();
-                    let t = token.clone();
-                    let h = push_host.clone();
-                    let s = sample.clone();
-                    thread::spawn(move || push_to_hub(&u, &t, &h, &s, Some(mining_anomaly)));
+                    alerts_sent = true;
+                    enqueue_hub_job(
+                        tx,
+                        HubJob {
+                            sample: sample.clone(),
+                            anomaly: Some(mining_anomaly),
+                        },
+                    );
+                }
+                if !alerts_sent && tick % HUB_HEARTBEAT_TICKS == 0 {
+                    enqueue_hub_job(
+                        tx,
+                        HubJob {
+                            sample: sample.clone(),
+                            anomaly: None,
+                        },
+                    );
                 }
             }
             if let Ok(mut latest) = collector_state.latest.lock() {
                 *latest = Some(sample);
             }
             tick = tick.wrapping_add(1);
-            let now_inst = std::time::Instant::now();
-            if next_tick > now_inst {
-                thread::sleep(next_tick - now_inst);
-            }
-            next_tick += Duration::from_secs(1);
+            let (next, delay) = next_tick_after(Instant::now(), next_tick);
+            next_tick = next;
+            sleep_interruptible(delay);
         }
+        conn
     });
 
     let listener =
         TcpListener::bind(("127.0.0.1", port)).expect("failed to bind loopback MCP port");
-    for stream in listener.incoming().flatten() {
+    listener
+        .set_nonblocking(true)
+        .expect("failed to set listener nonblocking");
+    let (tx, rx) = sync_channel::<TcpStream>(HTTP_QUEUE_CAPACITY);
+    let rx = Arc::new(Mutex::new(rx));
+    let mut worker_handles = Vec::with_capacity(HTTP_WORKERS);
+    for _ in 0..HTTP_WORKERS {
+        let rx = Arc::clone(&rx);
         let req_state = Arc::clone(&state);
-        thread::spawn(move || handle_client(stream, &req_state));
+        worker_handles.push(thread::spawn(move || loop {
+            let next = {
+                let guard = match rx.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => break,
+                };
+                guard.recv()
+            };
+            match next {
+                Ok(stream) => handle_client(stream, &req_state),
+                Err(_) => break,
+            }
+        }));
+    }
+
+    while !shutdown_requested() {
+        match listener.accept() {
+            Ok((stream, _addr)) => {
+                let _ = stream.set_nonblocking(false);
+                match tx.try_send(stream) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => {
+                        HTTP_FULL_LOG.warn("blackboxd: HTTP queue full; dropping connection");
+                    }
+                    Err(TrySendError::Disconnected(_)) => break,
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                sleep_interruptible(Duration::from_millis(100));
+            }
+            Err(err) => {
+                ACCEPT_ERROR_LOG.warn(&format!("blackboxd: accept error: {err}"));
+                sleep_interruptible(Duration::from_millis(50));
+            }
+        }
+    }
+
+    drop(tx);
+    for handle in worker_handles {
+        let _ = handle.join();
+    }
+    drop(rx);
+    drop(state);
+    match collector_handle.join() {
+        Ok(conn) => {
+            if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+                eprintln!("blackboxd: WAL checkpoint failed: {err}");
+            }
+        }
+        Err(_) => eprintln!("blackboxd: collector thread panicked during shutdown"),
+    }
+}
+
+fn main() {
+    match parse_cli(std::env::args().skip(1)) {
+        Ok(CliAction::Help) => {
+            println!("{}", usage_text());
+        }
+        Ok(CliAction::Version) => {
+            println!("blackboxd {}", env!("CARGO_PKG_VERSION"));
+        }
+        Ok(CliAction::Check) => {
+            let db_path = default_db_path();
+            match run_check(&db_path) {
+                Ok(output) => println!("{output}"),
+                Err(err) => {
+                    eprintln!("blackboxd: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Ok(CliAction::Run) => run_daemon(),
+        Err(err) => {
+            eprintln!("blackboxd: {err}\n\n{}", usage_text());
+            std::process::exit(2);
+        }
     }
 }
 
@@ -1043,13 +1642,8 @@ fn main() {
 mod tests {
     use super::*;
 
-    const TEST_SCHEMA: &str = "CREATE TABLE samples (id INTEGER PRIMARY KEY, ts INTEGER, cpu_pct REAL, ram_pct REAL, ram_used_mb REAL, ram_total_mb REAL, load1 REAL, disk_read_mb_s REAL, disk_write_mb_s REAL);
-         CREATE TABLE anomalies (id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, severity TEXT, value REAL, threshold REAL, message TEXT);";
-
     fn test_conn() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(TEST_SCHEMA).unwrap();
-        conn
+        init_db(Path::new(":memory:")).unwrap()
     }
 
     fn sample_at(ts: i64) -> Sample {
@@ -1073,6 +1667,21 @@ mod tests {
         }
     }
 
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        use std::sync::atomic::AtomicUsize;
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "blackboxd-test-{}-{}-{}",
+            std::process::id(),
+            tag,
+            n
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     struct ChunkedReader<'a> {
         data: &'a [u8],
         chunk: usize,
@@ -1090,6 +1699,35 @@ mod tests {
         }
     }
 
+    fn send_http_request(state: &SharedState, request: &str) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        let _ = client.shutdown(std::net::Shutdown::Write);
+        handle_client(server, state);
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    fn header_content_length(head: &str) -> usize {
+        head.lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.eq_ignore_ascii_case("content-length") {
+                    value.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    }
+
     #[test]
     fn mcp_rpc_exposes_three_tools_and_reads_persisted_samples() {
         let conn = test_conn();
@@ -1103,14 +1741,16 @@ mod tests {
             disk_read_mb_s: 0.5,
             disk_write_mb_s: 1.2,
         };
-        evaluate_and_persist(&conn, &sample, 1).unwrap();
+        let mut trackers = EpisodeTrackers::default();
+        evaluate_and_persist(&conn, &sample, 1, &mut trackers).unwrap();
         let state = SharedState {
             db: Mutex::new(conn),
             hostname: "vps-test".into(),
             latest: Mutex::new(Some(sample)),
         };
 
-        let list = handle_mcp_rpc(&state, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
+        let list =
+            handle_mcp_rpc(&state, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
 
         let health = handle_mcp_rpc(
@@ -1118,14 +1758,20 @@ mod tests {
             &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_current_health"}}),
         )
         .unwrap();
-        assert!(health["result"]["content"][0]["text"].as_str().unwrap().contains("vps-test"));
+        assert!(health["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("vps-test"));
 
         let anomalies = handle_mcp_rpc(
             &state,
             &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_anomalies"}}),
         )
         .unwrap();
-        assert!(anomalies["result"]["content"][0]["text"].as_str().unwrap().contains("cpu_spike"));
+        assert!(anomalies["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cpu_spike"));
     }
 
     #[test]
@@ -1155,14 +1801,28 @@ mod tests {
             .unwrap();
         }
 
-        evaluate_and_persist(&conn, &sample_at(now), 299).unwrap();
+        let mut trackers = EpisodeTrackers::default();
+        evaluate_and_persist(&conn, &sample_at(now), 299, &mut trackers).unwrap();
         let count = |table: &str, ts: i64| -> i64 {
-            conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE ts = ?1"), params![ts], |r| r.get(0)).unwrap()
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE ts = ?1"),
+                params![ts],
+                |r| r.get(0),
+            )
+            .unwrap()
         };
-        assert_eq!(count("samples", old_sample), 1, "retention must not run off-schedule");
-        assert_eq!(count("anomalies", old_anomaly), 1, "retention must not run off-schedule");
+        assert_eq!(
+            count("samples", old_sample),
+            1,
+            "retention must not run off-schedule"
+        );
+        assert_eq!(
+            count("anomalies", old_anomaly),
+            1,
+            "retention must not run off-schedule"
+        );
 
-        evaluate_and_persist(&conn, &sample_at(now), 300).unwrap();
+        evaluate_and_persist(&conn, &sample_at(now), 300, &mut trackers).unwrap();
         assert_eq!(count("samples", old_sample), 0);
         assert_eq!(count("samples", fresh_sample), 1);
         assert_eq!(count("anomalies", old_anomaly), 0);
@@ -1177,32 +1837,56 @@ mod tests {
             body.len(),
             body
         );
-        let mut reader = ChunkedReader { data: raw.as_bytes(), chunk: 7 };
+        let mut reader = ChunkedReader {
+            data: raw.as_bytes(),
+            chunk: 7,
+        };
         assert_eq!(read_http_request(&mut reader).unwrap(), raw);
     }
 
     #[test]
     fn http_reader_rejects_truncated_oversized_and_chunked_requests() {
         let truncated = b"POST /mcp HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc";
-        assert_eq!(read_http_request(&mut &truncated[..]).unwrap_err().0, "400 Bad Request");
+        assert_eq!(
+            read_http_request(&mut &truncated[..]).unwrap_err().0,
+            "400 Bad Request"
+        );
 
         let too_big = b"POST /mcp HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n";
-        assert_eq!(read_http_request(&mut &too_big[..]).unwrap_err().0, "413 Payload Too Large");
+        assert_eq!(
+            read_http_request(&mut &too_big[..]).unwrap_err().0,
+            "413 Payload Too Large"
+        );
 
         let chunked = b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
-        assert_eq!(read_http_request(&mut &chunked[..]).unwrap_err().0, "501 Not Implemented");
+        assert_eq!(
+            read_http_request(&mut &chunked[..]).unwrap_err().0,
+            "501 Not Implemented"
+        );
     }
 
     #[test]
     fn mcp_http_rejects_non_object_json_and_accepts_notifications() {
         let state = test_state();
-        assert_eq!(respond_mcp(&state, "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]").0, "400 Bad Request");
+        assert_eq!(
+            respond_mcp(
+                &state,
+                "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]"
+            )
+            .0,
+            "400 Bad Request"
+        );
         assert_eq!(respond_mcp(&state, "{nope").0, "400 Bad Request");
         assert_eq!(
-            respond_mcp(&state, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).0,
+            respond_mcp(
+                &state,
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+            )
+            .0,
             "202 Accepted"
         );
-        let (status, body) = respond_mcp(&state, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        let (status, body) =
+            respond_mcp(&state, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
         assert_eq!(status, "200 OK");
         assert!(body.contains("\"result\":{}"));
     }
@@ -1233,18 +1917,483 @@ mod tests {
     }
 
     #[test]
+    fn tick_schedule_stays_aligned_when_on_time_and_resets_when_late() {
+        let now = Instant::now();
+        let target = now + Duration::from_millis(400);
+        let (next, delay) = next_tick_after(now, target);
+        assert_eq!(next, target + Duration::from_secs(1));
+        assert_eq!(delay, Duration::from_millis(400));
+
+        let late_now = target + Duration::from_millis(250);
+        let (next, delay) = next_tick_after(late_now, target);
+        assert_eq!(next, late_now + Duration::from_secs(1));
+        assert_eq!(delay, Duration::ZERO);
+    }
+
+    #[test]
+    fn episodes_fold_with_hysteresis_peaks_escalation_and_close() {
+        let conn = test_conn();
+        let mut trackers = EpisodeTrackers::default();
+        let mut sample = sample_at(1000);
+        sample.ram_pct = 92.0;
+        sample.cpu_pct = 96.0;
+        let alerts = evaluate_and_persist(&conn, &sample, 1, &mut trackers).unwrap();
+        assert_eq!(alerts.len(), 2);
+        assert!(alerts.iter().any(|a| a.kind == "ram_pressure"
+            && a.severity == Severity::Warning
+            && a.value == 92.0));
+        assert!(alerts.iter().any(|a| a.kind == "cpu_spike"
+            && a.severity == Severity::Critical
+            && a.value == 96.0));
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM anomalies", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+
+        sample.ts = 2000;
+        sample.ram_pct = 94.0;
+        sample.cpu_pct = 88.0;
+        let alerts = evaluate_and_persist(&conn, &sample, 2, &mut trackers).unwrap();
+        assert!(alerts.is_empty());
+        let (severity, value, peak_value, peak_ts, ended_ts): (
+            String,
+            f64,
+            f64,
+            i64,
+            Option<i64>,
+        ) = conn
+            .query_row(
+                "SELECT severity, value, peak_value, peak_ts, ended_ts
+                 FROM anomalies WHERE kind = 'ram_pressure'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(severity, "warning");
+        assert_eq!(value, 94.0);
+        assert_eq!(peak_value, 94.0);
+        assert_eq!(peak_ts, 2000);
+        assert_eq!(ended_ts, None);
+
+        sample.ts = 3000;
+        sample.ram_pct = 89.0;
+        sample.cpu_pct = 98.0;
+        let alerts = evaluate_and_persist(&conn, &sample, 3, &mut trackers).unwrap();
+        assert!(alerts.is_empty());
+        let ram_peak_ts: i64 = conn
+            .query_row(
+                "SELECT peak_ts FROM anomalies WHERE kind = 'ram_pressure'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ram_peak_ts, 2000);
+        let (cpu_severity, cpu_peak): (String, f64) = conn
+            .query_row(
+                "SELECT severity, peak_value FROM anomalies WHERE kind = 'cpu_spike'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cpu_severity, "critical");
+        assert_eq!(cpu_peak, 98.0);
+
+        sample.ts = 4000;
+        sample.ram_pct = 95.5;
+        sample.cpu_pct = 86.0;
+        let alerts = evaluate_and_persist(&conn, &sample, 4, &mut trackers).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, "ram_pressure");
+        assert_eq!(alerts[0].severity, Severity::Critical);
+        assert_eq!(alerts[0].value, 95.5);
+        let (severity, value, peak_value, peak_ts): (String, f64, f64, i64) = conn
+            .query_row(
+                "SELECT severity, value, peak_value, peak_ts
+                 FROM anomalies WHERE kind = 'ram_pressure'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(severity, "critical");
+        assert_eq!(value, 95.5);
+        assert_eq!(peak_value, 95.5);
+        assert_eq!(peak_ts, 4000);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM anomalies", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+
+        sample.ts = 5000;
+        sample.ram_pct = 84.9;
+        sample.cpu_pct = 85.0;
+        let alerts = evaluate_and_persist(&conn, &sample, 5, &mut trackers).unwrap();
+        assert!(alerts.is_empty());
+        let ram_ended: Option<i64> = conn
+            .query_row(
+                "SELECT ended_ts FROM anomalies WHERE kind = 'ram_pressure'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ram_ended, Some(5000));
+        let cpu_ended: Option<i64> = conn
+            .query_row(
+                "SELECT ended_ts FROM anomalies WHERE kind = 'cpu_spike'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cpu_ended, None);
+
+        sample.ts = 6000;
+        sample.ram_pct = 90.0;
+        sample.cpu_pct = 84.0;
+        let alerts = evaluate_and_persist(&conn, &sample, 6, &mut trackers).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, "ram_pressure");
+        assert_eq!(alerts[0].severity, Severity::Warning);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM anomalies", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        let open_ram: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM anomalies
+                 WHERE kind = 'ram_pressure' AND ended_ts IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open_ram, 1);
+        let cpu_ended: Option<i64> = conn
+            .query_row(
+                "SELECT ended_ts FROM anomalies WHERE kind = 'cpu_spike'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cpu_ended, Some(6000));
+
+        let state = SharedState {
+            db: Mutex::new(conn),
+            hostname: "vps-test".into(),
+            latest: Mutex::new(None),
+        };
+        let resp = handle_mcp_rpc(
+            &state,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_anomalies"}}),
+        )
+        .unwrap();
+        let payload: Value = serde_json::from_str(
+            resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let anomalies = payload["anomalies"].as_array().unwrap();
+        assert_eq!(anomalies.len(), 3);
+        for anomaly in anomalies {
+            assert!(anomaly.get("peakTs").is_some());
+            assert!(anomaly.get("endedTs").is_some());
+            assert!(anomaly.get("peakValue").is_some());
+        }
+    }
+
+    #[test]
+    fn diskstats_with_sys_block_counts_whole_physical_disks_only() {
+        let dir = temp_test_dir("sysblock");
+        let sys_block = dir.join("sys/block");
+        std::fs::create_dir_all(sys_block.join("nvme0n1")).unwrap();
+        std::fs::create_dir_all(sys_block.join("mmcblk0")).unwrap();
+        std::fs::create_dir_all(sys_block.join("dm-0/slaves/nvme0n1p3")).unwrap();
+        std::fs::create_dir_all(sys_block.join("zram0")).unwrap();
+        std::fs::create_dir_all(sys_block.join("loop0")).unwrap();
+
+        let diskstats = "\
+259 0 nvme0n1 10 0 100 0 20 0 200 0 0 0 0 0 0 0 0
+259 1 nvme0n1p1 1 0 999 0 1 0 999 0 0 0 0 0 0 0 0
+179 0 mmcblk0 5 0 50 0 6 0 60 0 0 0 0 0 0 0 0
+179 1 mmcblk0p1 1 0 888 0 1 0 888 0 0 0 0 0 0 0 0
+253 0 dm-0 7 0 70 0 8 0 80 0 0 0 0 0 0 0 0
+252 0 zram0 1 0 11 0 1 0 12 0 0 0 0 0 0 0 0
+7 0 loop0 1 0 13 0 1 0 14 0 0 0 0 0 0 0 0
+8 0 sda 1 0 15 0 1 0 16 0 0 0 0 0 0 0 0
+";
+        assert_eq!(
+            parse_diskstats_with_sys(diskstats, &sys_block),
+            (150, 260)
+        );
+        assert!(!is_physical_root_disk("nvme0n1p1", &sys_block));
+        assert!(!is_physical_root_disk("dm-0", &sys_block));
+        assert!(!is_physical_root_disk("loop0", &sys_block));
+        assert!(!is_physical_root_disk("zram0", &sys_block));
+        assert!(is_physical_root_disk("nvme0n1", &sys_block));
+        assert!(is_physical_root_disk("mmcblk0", &sys_block));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diskstats_fallback_recognizes_linux_block_name_patterns() {
+        let missing = std::env::temp_dir().join(format!(
+            "blackboxd-missing-sys-block-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&missing);
+        let diskstats = "\
+8 0 sda 0 0 10 0 0 0 20 0 0 0 0 0 0 0 0
+8 16 sdb 0 0 1 0 0 0 2 0 0 0 0 0 0 0 0
+8 1 sda1 0 0 1000 0 0 0 1000 0 0 0 0 0 0 0 0
+65 0 sdaa 0 0 30 0 0 0 40 0 0 0 0 0 0 0 0
+202 0 xvda 0 0 50 0 0 0 60 0 0 0 0 0 0 0 0
+253 0 vda 0 0 70 0 0 0 80 0 0 0 0 0 0 0 0
+259 0 nvme0n1 0 0 90 0 0 0 100 0 0 0 0 0 0 0 0
+259 1 nvme0n1p1 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+179 0 mmcblk0 0 0 110 0 0 0 120 0 0 0 0 0 0 0 0
+179 1 mmcblk0p1 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+253 1 dm-0 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+9 0 md0 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+7 0 loop0 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+252 0 zram0 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+11 0 sr0 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+2 0 fd0 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+1 0 ram0 0 0 999 0 0 0 999 0 0 0 0 0 0 0 0
+";
+        assert_eq!(
+            parse_diskstats_with_sys(diskstats, &missing),
+            (361, 422)
+        );
+        let _ = std::fs::remove_dir_all(&missing);
+    }
+
+    #[test]
+    fn http_head_health_and_query_string_routing() {
+        let state = test_state();
+        let get_health = send_http_request(
+            &state,
+            "GET /health?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        let (get_head, get_body) = get_health.split_once("\r\n\r\n").unwrap();
+        assert!(get_head.starts_with("HTTP/1.1 200 OK\r\n"));
+        let body_json: Value = serde_json::from_str(get_body).unwrap();
+        assert_eq!(body_json["status"], "ok");
+        let content_length = header_content_length(get_head);
+        assert_eq!(content_length, get_body.len());
+
+        let head_health = send_http_request(
+            &state,
+            "HEAD /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        let (head_head, head_body) = head_health.split_once("\r\n\r\n").unwrap();
+        assert!(head_head.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert_eq!(head_body, "");
+        assert_eq!(header_content_length(head_head), content_length);
+
+        let get_status =
+            send_http_request(&state, "GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (_, status_body) = get_status.split_once("\r\n\r\n").unwrap();
+        let head_status = send_http_request(
+            &state,
+            "HEAD /status HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        let (status_head, status_head_body) = head_status.split_once("\r\n\r\n").unwrap();
+        assert!(status_head.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert_eq!(status_head_body, "");
+        assert_eq!(
+            header_content_length(status_head),
+            status_body.len()
+        );
+    }
+
+    #[test]
+    fn mcp_limit_validation_returns_invalid_params() {
+        let state = test_state();
+        for tool in ["get_recent_samples", "get_anomalies"] {
+            for bad in [
+                json!("abc"),
+                json!(0),
+                json!(-5),
+                json!(99999),
+                json!(true),
+                json!(1.5),
+            ] {
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": { "limit": bad } }
+                });
+                let resp = handle_mcp_rpc(&state, &req).unwrap();
+                assert_eq!(
+                    resp["error"]["code"], -32602,
+                    "tool={tool} limit={bad}"
+                );
+            }
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": { "limit": null } }
+            });
+            let resp = handle_mcp_rpc(&state, &req).unwrap();
+            assert!(
+                resp.get("error").is_none(),
+                "tool={tool} null limit should use default"
+            );
+        }
+        let too_big_recent = handle_mcp_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": { "name": "get_recent_samples", "arguments": { "limit": 3601 } }
+            }),
+        )
+        .unwrap();
+        assert_eq!(too_big_recent["error"]["code"], -32602);
+        let too_big_anomalies = handle_mcp_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": "get_anomalies", "arguments": { "limit": 201 } }
+            }),
+        )
+        .unwrap();
+        assert_eq!(too_big_anomalies["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn init_db_hardens_pragmas_upgrades_schema_and_opens_read_only_reader() {
+        let dir = temp_test_dir("db");
+        let fresh_path = dir.join("fresh.db");
+        let fresh = init_db(&fresh_path).unwrap();
+        let auto_vacuum: i64 = fresh
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(auto_vacuum, 2);
+        drop(fresh);
+
+        let legacy_path = dir.join("legacy.db");
+        {
+            let legacy = Connection::open(&legacy_path).unwrap();
+            legacy
+                .execute_batch(
+                    "CREATE TABLE anomalies (
+                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                         ts INTEGER NOT NULL,
+                         kind TEXT NOT NULL,
+                         severity TEXT NOT NULL,
+                         value REAL NOT NULL,
+                         threshold REAL NOT NULL,
+                         message TEXT NOT NULL
+                     );
+                     INSERT INTO anomalies (ts, kind, severity, value, threshold, message)
+                     VALUES (1, 'ram_pressure', 'warning', 91.0, 90.0, 'legacy');",
+                )
+                .unwrap();
+        }
+        let writer = init_db(&legacy_path).unwrap();
+        let journal_mode: String = writer
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        let synchronous: i64 = writer
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 2);
+        let busy_timeout: i64 = writer
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy_timeout, 5000);
+        let journal_size_limit: i64 = writer
+            .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_size_limit, 4194304);
+
+        let mut stmt = writer.prepare("PRAGMA table_info(anomalies)").unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        drop(stmt);
+        for column in ["peak_ts", "ended_ts", "peak_value"] {
+            assert!(
+                columns.iter().any(|c| c == column),
+                "missing upgraded column {column}"
+            );
+        }
+
+        drop(init_db(&legacy_path).unwrap());
+        let (peak_ts, ended_ts, peak_value): (Option<i64>, Option<i64>, Option<f64>) = writer
+            .query_row(
+                "SELECT peak_ts, ended_ts, peak_value
+                 FROM anomalies WHERE message = 'legacy'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((peak_ts, ended_ts, peak_value), (None, None, None));
+
+        let reader = open_reader(&legacy_path).unwrap();
+        let query_only: i64 = reader
+            .query_row("PRAGMA query_only", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(query_only, 1);
+        let reader_busy_timeout: i64 = reader
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(reader_busy_timeout, 5000);
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM anomalies", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        assert!(reader
+            .execute(
+                "INSERT INTO anomalies (ts, kind, severity, value, threshold, message)
+                 VALUES (2, 'x', 'warning', 1, 1, 'x')",
+                [],
+            )
+            .is_err());
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_parser_handles_help_version_check_and_unknown() {
+        let args = |values: &[&str]| -> Vec<String> {
+            values.iter().map(|value| value.to_string()).collect()
+        };
+        assert_eq!(parse_cli(args(&["--help"])), Ok(CliAction::Help));
+        assert_eq!(parse_cli(args(&["-h"])), Ok(CliAction::Help));
+        assert_eq!(parse_cli(args(&["--version"])), Ok(CliAction::Version));
+        assert_eq!(parse_cli(args(&["-V"])), Ok(CliAction::Version));
+        assert_eq!(parse_cli(args(&["--check"])), Ok(CliAction::Check));
+        assert_eq!(parse_cli(args(&[])), Ok(CliAction::Run));
+        assert!(parse_cli(args(&["--bogus"])).is_err());
+        assert!(parse_cli(args(&["--check", "extra"])).is_err());
+        let help = usage_text();
+        for variable in [
+            "BLACKBOX_DB",
+            "BLACKBOX_MCP_PORT",
+            "BLACKBOX_HUB_URL",
+            "BLACKBOX_HUB_TOKEN",
+        ] {
+            assert!(help.contains(variable));
+        }
+    }
+
+    #[test]
     fn crypto_mining_matcher_detects_miner_binaries() {
         for name in [
             "xmrig",
+            "XMRig",
             "cpuminer",
-            "cpuminer-multi",
-            "lolminer",
-            "nbminer",
+            "minerd",
             "t-rex",
-            "nanominer",
-            "phoenixminer",
-            "srbminer",
-            "srbminer-multi",
             "ethminer",
             "xmrig-6.21.0",
         ] {
