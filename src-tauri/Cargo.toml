@@ -1,6 +1,6 @@
 [package]
 name = "blackbox"
-version = "0.3.0"
+version = "0.3.1"
 description = "BlackBox: real-time telemetry monitor and flight recorder for Windows"
 authors = ["Anabella"]
 edition = "2024"
