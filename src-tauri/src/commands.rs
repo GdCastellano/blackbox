@@ -392,3 +392,13 @@ pub async fn get_hardware_profile() -> AppResult<crate::telemetry::hardware::Har
         .await
         .map_err(|err| AppError::Internal(format!("get_hardware_profile: {err}")))
 }
+
+#[tauri::command]
+pub fn toggle_widget(app: AppHandle) -> bool {
+    crate::toggle_widget_window(&app)
+}
+
+#[tauri::command]
+pub fn open_main_window(app: AppHandle) {
+    crate::show_main_window(&app);
+}

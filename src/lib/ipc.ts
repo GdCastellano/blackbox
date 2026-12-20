@@ -74,6 +74,8 @@ export const api = {
     invoke<AlertTestResult>("request_hermes_analysis", { anomalyId }),
   hardwareProfile: () => invoke<HardwareProfile>("get_hardware_profile"),
   setTrayLanguage: (lang: "es" | "en") => invoke<void>("set_tray_language", { lang }),
+  toggleWidget: () => invoke<boolean>("toggle_widget"),
+  openMainWindow: () => invoke<void>("open_main_window"),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */
