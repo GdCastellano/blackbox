@@ -126,8 +126,8 @@ fn parse_cpu_stat(content: &str) -> (u64, u64) {
 
 #[cfg(target_os = "linux")]
 fn parse_meminfo(content: &str) -> (f64, f64) {
-    let mut total_kb = 0.0;
-    let mut avail_kb = 0.0;
+    let mut total_kb: f64 = 0.0;
+    let mut avail_kb: f64 = 0.0;
     for line in content.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
             total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -275,8 +275,9 @@ fn evaluate_and_persist(conn: &Connection, sample: &Sample, tick: u64) -> rusqli
     }
     if tick % 300 == 0 {
         let cutoff = sample.ts - RETENTION_SECONDS * 1000;
+        let anomaly_cutoff = sample.ts - 7 * RETENTION_SECONDS * 1000;
         let _ = conn.execute("DELETE FROM samples WHERE ts < ?1", params![cutoff]);
-        let _ = conn.execute("DELETE FROM anomalies WHERE ts < ?1", params![cutoff * 7]);
+        let _ = conn.execute("DELETE FROM anomalies WHERE ts < ?1", params![anomaly_cutoff]);
     }
     Ok(())
 }
@@ -418,15 +419,54 @@ fn write_http(mut stream: TcpStream, status: &str, body: &str) {
     let _ = stream.write_all(resp.as_bytes());
 }
 
-fn handle_client(mut stream: TcpStream, state: &SharedState) {
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut buf = [0u8; 32 * 1024];
-    let n = match stream.read(&mut buf) {
-        Ok(n) if n > 0 => n,
-        _ => return,
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > 32 * 1024 {
+            return None;
+        }
     };
-    let text = String::from_utf8_lossy(&buf[..n]);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let content_len = head
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                v.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
+        .min(256 * 1024);
+
+    let body_start = header_end + 4;
+    while buf.len() < body_start + content_len {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body_end = (body_start + content_len).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[body_start..body_end]).into_owned();
+    Some((head, body))
+}
+
+fn handle_client(mut stream: TcpStream, state: &SharedState) {
+    let Some((head, body)) = read_http_request(&mut stream) else {
+        return;
+    };
     let mut line = head.lines().next().unwrap_or("").split_whitespace();
     let method = line.next().unwrap_or("");
     let path = line.next().unwrap_or("");
@@ -534,6 +574,7 @@ fn main() {
     thread::spawn(move || {
         let mut prev = PrevCounters::default();
         let mut tick = 0u64;
+        let mut next_tick = std::time::Instant::now() + Duration::from_secs(1);
         loop {
             let sample = collect_sample(&mut prev);
             if let Ok(conn) = collector_state.db.lock() {
@@ -571,7 +612,11 @@ fn main() {
                 *latest = Some(sample);
             }
             tick = tick.wrapping_add(1);
-            thread::sleep(Duration::from_secs(1));
+            let now_inst = std::time::Instant::now();
+            if next_tick > now_inst {
+                thread::sleep(next_tick - now_inst);
+            }
+            next_tick += Duration::from_secs(1);
         }
     });
 
