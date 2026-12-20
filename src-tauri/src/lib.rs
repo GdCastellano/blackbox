@@ -30,6 +30,7 @@ use crate::telemetry::sensors::SensorHandle;
 use crate::tray::{system_language, tray_texts, TrayMenu};
 
 pub const MAIN_WINDOW: &str = "main";
+pub const WIDGET_WINDOW: &str = "widget";
 pub const TRAY_ID: &str = "blackbox-tray";
 const FLAG_MINIMIZED: &str = "--minimized";
 
@@ -58,10 +59,40 @@ fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWin
     .build()
 }
 
+/// Opens or closes the discrete always-on-top streaming HUD widget.
+pub fn toggle_widget_window(app: &tauri::AppHandle) -> bool {
+    if let Some(win) = app.get_webview_window(WIDGET_WINDOW) {
+        let _ = win.close();
+        return false;
+    }
+    let app_clone = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("blackbox-widget".into())
+        .spawn(move || {
+            let builder = tauri::WebviewWindowBuilder::new(
+                &app_clone,
+                WIDGET_WINDOW,
+                tauri::WebviewUrl::App("index.html?mode=widget".into()),
+            )
+            .title("BlackBox HUD")
+            .inner_size(340.0, 42.0)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(true);
+            if let Err(err) = builder.build() {
+                log::error!("no se pudo abrir el widget HUD: {err}");
+            }
+        });
+    true
+}
+
 /// Opens the main window (creating it if the user closed it earlier) or
 /// brings an existing one to the front. Runs on a worker thread because
 /// creating a WebView2 window from a synchronous event handler deadlocks.
-fn show_main_window(app: &tauri::AppHandle) {
+pub fn show_main_window(app: &tauri::AppHandle) {
     let app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("blackbox-window".into())
@@ -148,9 +179,10 @@ fn fit_main_window(window: &tauri::WebviewWindow) {
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let texts = tray_texts(system_language());
     let open_item = MenuItem::with_id(app, "open", texts.open, true, None::<&str>)?;
+    let widget_item = MenuItem::with_id(app, "widget", "Widget HUD", true, None::<&str>)?;
     let bookmark_item = MenuItem::with_id(app, "bookmark", texts.bookmark, true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", texts.quit, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &bookmark_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&open_item, &widget_item, &bookmark_item, &quit_item])?;
     app.manage(TrayMenu {
         open: open_item.clone(),
         bookmark: bookmark_item.clone(),
@@ -163,6 +195,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app),
+            "widget" => {
+                toggle_widget_window(app);
+            }
             "bookmark" => {
                 if let Some(state) = app.try_state::<AppState>() {
                     if let Ok(mut conn) = state.db.lock() {
@@ -429,6 +464,8 @@ pub fn run() {
             commands::set_tray_language,
             commands::get_sensor_helper_status,
             commands::install_sensor_helper,
+            commands::toggle_widget,
+            commands::open_main_window,
         ]);
 
     let app = builder

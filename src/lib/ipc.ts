@@ -77,6 +77,8 @@ export const api = {
   getSensorHelperStatus: () => invoke<SensorHelperStatus>("get_sensor_helper_status"),
   installSensorHelper: () => invoke<SensorHelperStatus>("install_sensor_helper"),
   setTrayLanguage: (lang: "es" | "en") => invoke<void>("set_tray_language", { lang }),
+  toggleWidget: () => invoke<boolean>("toggle_widget"),
+  openMainWindow: () => invoke<void>("open_main_window"),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */

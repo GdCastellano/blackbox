@@ -4,6 +4,7 @@ import { CircleAlert, LoaderCircle } from "lucide-react";
 
 import { ProcessInspectorDrawer } from "./components/forensics/ProcessInspectorDrawer";
 import { Sidebar, type ViewId } from "./components/layout/Sidebar";
+import { WidgetHud } from "./components/layout/WidgetHud";
 import { Toast, useToast } from "./components/ui/Toast";
 import { AnomaliesView } from "./views/AnomaliesView";
 import { HardwareView } from "./views/HardwareView";
@@ -19,6 +20,13 @@ import { useI18n } from "./lib/i18n";
 const HISTORY_SECONDS = 120;
 
 export default function App() {
+  const isWidget =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("mode") === "widget";
+  if (isWidget) {
+    return <WidgetHud />;
+  }
+
   const { t } = useI18n();
   const [view, setView] = useState<ViewId>("live");
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);

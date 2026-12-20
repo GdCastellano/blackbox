@@ -5,11 +5,13 @@ import {
   Cpu,
   History,
   LoaderCircle,
+  PictureInPicture2,
   Radar,
   Settings as SettingsIcon,
   type LucideIcon,
 } from "lucide-react";
 
+import { api } from "../../lib/ipc";
 import { useI18n } from "../../lib/i18n";
 
 export type ViewId = "live" | "hardware" | "postmortem" | "anomalies" | "health" | "settings";
@@ -128,7 +130,17 @@ export function Sidebar({
         })}
       </nav>
 
-      <div className="mt-auto flex flex-col gap-3">
+      <div className="mt-auto flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={() => void api.toggleWidget()}
+          title="Abrir / cerrar widget HUD discreto (ideal para streaming)"
+          className="flex h-8 w-full items-center gap-2 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-muted transition-colors hover:border-line hover:bg-white/[0.05] hover:text-ink"
+        >
+          <PictureInPicture2 className="h-3.5 w-3.5 text-faint" />
+          <span>Widget HUD</span>
+        </button>
+
         <button
           type="button"
           disabled={bookmarkBusy}
