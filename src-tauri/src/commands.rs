@@ -399,6 +399,15 @@ pub fn toggle_widget(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
+pub fn set_widget_click_through(app: AppHandle, enabled: bool) -> bool {
+    if let Some(win) = app.get_webview_window(crate::WIDGET_WINDOW) {
+        let _ = win.set_ignore_cursor_events(enabled);
+        return enabled;
+    }
+    false
+}
+
+#[tauri::command]
 pub fn open_main_window(app: AppHandle) {
     crate::show_main_window(&app);
 }

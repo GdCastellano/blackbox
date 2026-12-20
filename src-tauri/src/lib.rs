@@ -463,6 +463,7 @@ pub fn run() {
             commands::get_hardware_profile,
             commands::set_tray_language,
             commands::toggle_widget,
+            commands::set_widget_click_through,
             commands::open_main_window,
         ]);
 

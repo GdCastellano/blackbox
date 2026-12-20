@@ -75,6 +75,8 @@ export const api = {
   hardwareProfile: () => invoke<HardwareProfile>("get_hardware_profile"),
   setTrayLanguage: (lang: "es" | "en") => invoke<void>("set_tray_language", { lang }),
   toggleWidget: () => invoke<boolean>("toggle_widget"),
+  setWidgetClickThrough: (enabled: boolean) =>
+    invoke<boolean>("set_widget_click_through", { enabled }),
   openMainWindow: () => invoke<void>("open_main_window"),
 };
 
