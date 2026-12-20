@@ -14,8 +14,8 @@ import type { LucideIcon } from "lucide-react";
 import { Sparkline } from "../components/charts/Sparkline";
 import { DvrBar, type DvrSelection } from "../components/dvr/DvrBar";
 import { ViewHeader } from "../components/layout/ViewHeader";
-import { FileText } from "lucide-react";
-import { openPrintableForensicReport } from "../lib/forensicReport";
+import { FileText, Printer, X } from "lucide-react";
+import { generateForensicReportHtml } from "../lib/forensicReport";
 import { clock, fmtInt, fmtNum } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { api } from "../lib/ipc";
@@ -289,6 +289,7 @@ export function LiveMonitorView({
   const { t } = useI18n();
   const [extras, setExtras] = useState<ExtraSensor[]>([]);
   const [dvr, setDvr] = useState<DvrSelection | null>(null);
+  const [reportHtml, setReportHtml] = useState<string | null>(null);
   const handleDvrChange = useCallback((selection: DvrSelection | null) => {
     setDvr(selection);
   }, []);
@@ -340,11 +341,11 @@ export function LiveMonitorView({
   const diskTone = ssdTone(sample, settings);
 
   const cpuSub = t("{freq} · {threads} hilos", {
-    freq: sample.cpuFreqMhz != null ? `${(sample.cpuFreqMhz / 1000).toFixed(2)} GHz` : "— GHz",
+    freq: sample.cpuFreqMhz != null ? `${(sample.cpuFreqMhz / 1000).toFixed(2)} GHz` : "-- GHz",
     threads: session.cpuCores,
   });
   const cpuTitle = t("{freq} · {threads} hilos lógicos · umbral {pct}% por {secs} s", {
-    freq: sample.cpuFreqMhz != null ? `${fmtInt(sample.cpuFreqMhz)} MHz` : t("frecuencia —"),
+    freq: sample.cpuFreqMhz != null ? `${fmtInt(sample.cpuFreqMhz)} MHz` : t("frecuencia --"),
     threads: session.cpuCores,
     pct: settings.cpuSustainedPct,
     secs: settings.cpuSustainedSeconds,
@@ -412,7 +413,9 @@ export function LiveMonitorView({
             <span className="num text-faint">· {clock(sample.ts)}</span>
             <button
               type="button"
-              onClick={() => void openPrintableForensicReport({ sample, processes })}
+              onClick={() => {
+                void generateForensicReportHtml({ sample, processes }).then(setReportHtml);
+              }}
               className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-white/[0.04]"
             >
               <FileText className="h-3 w-3 text-muted" />
@@ -421,6 +424,43 @@ export function LiveMonitorView({
           </div>
         }
       />
+
+      {reportHtml ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm">
+          <div className="flex h-[88vh] w-full max-w-[920px] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
+            <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+              <span className="text-[13px] font-semibold text-ink">{t("Vista previa: Informe Forense")}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const frame = document.getElementById("forensic-preview-frame") as HTMLIFrameElement | null;
+                    frame?.contentWindow?.print();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-healthy px-3 py-1 text-[11.5px] font-medium text-black transition-opacity hover:opacity-90"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>{t("Imprimir / PDF")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportHtml(null)}
+                  aria-label={t("Cerrar")}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-white/[0.06] hover:text-ink"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <iframe
+              id="forensic-preview-frame"
+              title="Informe Forense"
+              srcDoc={reportHtml}
+              className="h-full w-full flex-1 bg-white"
+            />
+          </div>
+        </div>
+      ) : null}
 
       <DvrBar jumpTs={jumpTs} onClearJump={onClearJump} onSelectionChange={handleDvrChange} />
 

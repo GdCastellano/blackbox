@@ -94,6 +94,8 @@ fn default_db_path() -> PathBuf {
 enum CliAction {
     Run,
     Hub,
+    Status,
+    Report,
     Help,
     Version,
     Check,
@@ -126,8 +128,95 @@ where
         "-V" | "--version" => Ok(CliAction::Version),
         "--check" => Ok(CliAction::Check),
         "--hub" => Ok(CliAction::Hub),
+        "--status" => Ok(CliAction::Status),
+        "--report" => Ok(CliAction::Report),
         other => Err(format!("unknown argument: {other}")),
     }
+}
+
+fn ascii_bar(pct: f64, width: usize) -> String {
+    let clamped = pct.clamp(0.0, 100.0);
+    let filled = ((clamped / 100.0) * width as f64).round() as usize;
+    let empty = width.saturating_sub(filled);
+    format!("[{}{}] {:5.1}%", "#".repeat(filled), "-".repeat(empty), clamped)
+}
+
+fn run_terminal_status(db_path: &Path) -> Result<String, String> {
+    let conn = init_db(db_path).map_err(|err| format!("failed to open SQLite database: {err}"))?;
+    let host = read_hostname();
+    let mut prev = PrevCounters::default();
+    let sample = collect_sample(&mut prev);
+    let sensors = collect_sysfs_sensors(Path::new("/sys/class/hwmon"));
+    let anom_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM anomalies", [], |r| r.get(0))
+        .unwrap_or(0);
+    let temp_str = sensors
+        .cpu_temp_c
+        .map(|t| format!("{t:.1} C"))
+        .unwrap_or_else(|| "n/a".into());
+    Ok(format!(
+        "BlackBox Terminal Status ({host})\n\
+         --------------------------------------------------\n\
+         CPU   {}  (load1: {:.2})\n\
+         RAM   {}  ({:.0} / {:.0} MB)\n\
+         TEMP  {}\n\
+         DISK  R: {:.2} MB/s | W: {:.2} MB/s\n\
+         ALERTS {} anomaly record(s) in {}\n",
+        ascii_bar(sample.cpu_pct, 20),
+        sample.load1,
+        ascii_bar(sample.ram_pct, 20),
+        sample.ram_used_mb,
+        sample.ram_total_mb,
+        temp_str,
+        sample.disk_read_mb_s,
+        sample.disk_write_mb_s,
+        anom_count,
+        db_path.display()
+    ))
+}
+
+fn run_terminal_report(db_path: &Path) -> Result<String, String> {
+    let conn = init_db(db_path).map_err(|err| format!("failed to open SQLite database: {err}"))?;
+    let host = read_hostname();
+    let mut prev = PrevCounters::default();
+    let sample = collect_sample(&mut prev);
+    let mut stmt = conn
+        .prepare("SELECT ts, kind, severity, message FROM anomalies ORDER BY ts DESC LIMIT 20")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut anom_html = String::new();
+    for row in rows.flatten() {
+        anom_html.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            row.0, row.1, row.2, row.3
+        ));
+    }
+    if anom_html.is_empty() {
+        anom_html.push_str("<tr><td colspan=\"4\">0 anomalies recorded.</td></tr>");
+    }
+    Ok(format!(
+        "<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\"/><title>BlackBox VPS Report ({host})</title>\
+         <style>body{{font-family:system-ui,sans-serif;padding:28px;color:#111}}table{{width:100%;border-collapse:collapse}}th,td{{border-bottom:1px solid #e5e7eb;padding:8px;text-align:left}}</style>\
+         </head><body><h1>BlackBox VPS Forensic Report: {host}</h1>\
+         <p>CPU: {:.1}% | RAM: {:.1}% ({:.0}/{:.0} MB) | Load1: {:.2} | Disk R/W: {:.2}/{:.2} MB/s</p>\
+         <h2>Recent Anomalies</h2><table><thead><tr><th>Timestamp</th><th>Kind</th><th>Severity</th><th>Message</th></tr></thead><tbody>{anom_html}</tbody></table></body></html>",
+        sample.cpu_pct,
+        sample.ram_pct,
+        sample.ram_used_mb,
+        sample.ram_total_mb,
+        sample.load1,
+        sample.disk_read_mb_s,
+        sample.disk_write_mb_s
+    ))
 }
 
 fn run_check(db_path: &Path) -> Result<String, String> {
@@ -486,6 +575,26 @@ fn main() {
                 Ok(output) => println!("{output}"),
                 Err(err) => {
                     eprintln!("blackboxd: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Ok(CliAction::Status) => {
+            let db_path = default_db_path();
+            match run_terminal_status(&db_path) {
+                Ok(out) => print!("{out}"),
+                Err(err) => {
+                    eprintln!("blackboxd --status failed: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Ok(CliAction::Report) => {
+            let db_path = default_db_path();
+            match run_terminal_report(&db_path) {
+                Ok(html) => println!("{html}"),
+                Err(err) => {
+                    eprintln!("blackboxd --report failed: {err}");
                     std::process::exit(1);
                 }
             }

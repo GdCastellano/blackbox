@@ -134,7 +134,7 @@ function SelectedSecond({
     { label: t("CPU"), value: `${sample.cpuPct.toFixed(1)} %` },
     {
       label: t("Frecuencia"),
-      value: sample.cpuFreqMhz != null ? `${fmtInt(sample.cpuFreqMhz)} MHz` : "—",
+      value: sample.cpuFreqMhz != null ? `${fmtInt(sample.cpuFreqMhz)} MHz` : "--",
     },
     { label: t("RAM"), value: `${sample.ramPct.toFixed(1)} % · ${sample.ramUsedGb.toFixed(2)} GB` },
     {
@@ -142,11 +142,11 @@ function SelectedSecond({
       value:
         sample.commitPct != null
           ? `${fmtNum(sample.commitUsedGb, 1)} GB (${sample.commitPct.toFixed(0)} %)`
-          : "—",
+          : "--",
     },
     {
       label: t("Latencia disco"),
-      value: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "—",
+      value: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "--",
     },
     {
       label: t("Latencia L / E"),
@@ -159,14 +159,14 @@ function SelectedSecond({
     },
     {
       label: t("Disco activo"),
-      value: sample.diskBusyPct != null ? `${sample.diskBusyPct.toFixed(0)} %` : "—",
+      value: sample.diskBusyPct != null ? `${sample.diskBusyPct.toFixed(0)} %` : "--",
     },
     {
       label: t("Sensores"),
       value:
         sample.cpuTempC != null || sample.ssdTempC != null
           ? `CPU ${fmtNum(sample.cpuTempC, 1)} °C · SSD ${fmtNum(sample.ssdTempC, 1)} °C`
-          : "—",
+          : "--",
     },
   ];
 
@@ -451,7 +451,7 @@ export function PostMortemView({
                   <MiniStat
                     label={t("Latencia pico")}
                     value={
-                      peaks.diskLatencyMs != null ? `${fmtNum(peaks.diskLatencyMs, 1)} ms` : "—"
+                      peaks.diskLatencyMs != null ? `${fmtNum(peaks.diskLatencyMs, 1)} ms` : "--"
                     }
                     sub={
                       peaks.diskQueueLength != null
@@ -466,14 +466,14 @@ export function PostMortemView({
                   <PeakItem label={t("RAM pico")} value={`${fmtNum(peaks.ramPct, 1)}%`} />
                   <PeakItem
                     label={t("Temp pico")}
-                    value={peaks.temperatureC != null ? `${fmtNum(peaks.temperatureC, 1)} °C` : "—"}
+                    value={peaks.temperatureC != null ? `${fmtNum(peaks.temperatureC, 1)} °C` : "--"}
                   />
                   <PeakItem
                     label={t("Top al latido")}
                     value={
                       topAtHeartbeat.length > 0
                         ? `${topAtHeartbeat[0].name} (${topAtHeartbeat[0].cpuPct.toFixed(1)}%)`
-                        : "—"
+                        : "--"
                     }
                   />
                 </div>
@@ -544,7 +544,7 @@ export function PostMortemView({
                     <div className="flex items-baseline gap-2.5">
                       <span className="label">{t("Segundo seleccionado")}</span>
                       <span className="num text-[12px] text-ink">
-                        {selectedSample ? clock(selectedSample.ts) : "—"}
+                        {selectedSample ? clock(selectedSample.ts) : "--"}
                       </span>
                       {selectedSample && selectedSample.ts === incident.lastHeartbeatAt ? (
                         <Badge tone="warning">{t("último latido")}</Badge>

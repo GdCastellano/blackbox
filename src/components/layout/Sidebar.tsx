@@ -79,20 +79,21 @@ export function Sidebar({
 }) {
   const { t } = useI18n();
   return (
-    <aside className="flex h-full w-[216px] shrink-0 flex-col border-r border-line bg-[#0b0b0d] px-3 py-4">
+    <aside className="flex h-full w-[224px] shrink-0 flex-col border-r border-line bg-[#090a0d] px-3.5 py-4">
       <div className="mb-6 flex items-center gap-2.5 px-1.5">
         <BrandMark />
         <div className="min-w-0">
-          <div className="text-[13.5px] leading-none font-semibold tracking-tight text-ink">
-            BlackBox
+          <div className="flex items-center gap-1.5 text-[14px] leading-none font-semibold tracking-tight text-ink">
+            <span>BlackBox</span>
+            <span className="live-dot h-1.5 w-1.5 rounded-full bg-healthy" />
           </div>
-          <div className="num mt-1 text-[8.5px] leading-none tracking-[0.2em] text-faint uppercase">
+          <div className="num mt-1 text-[8.5px] leading-none tracking-[0.22em] text-faint uppercase">
             Flight Recorder
           </div>
         </div>
       </div>
 
-      <nav className="flex flex-col gap-0.5" aria-label={t("Vistas")}>
+      <nav className="flex flex-col gap-1" aria-label={t("Vistas")}>
         {NAV.map(({ id, icon: Icon }) => {
           const active = view === id;
           const badge =
@@ -103,12 +104,15 @@ export function Sidebar({
               type="button"
               onClick={() => onNavigate(id)}
               aria-current={active ? "page" : undefined}
-              className={`flex h-8 items-center gap-2.5 rounded-md px-2.5 text-left text-[12.5px] transition-colors ${
+              className={`relative flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-left text-[12.5px] transition-all ${
                 active
-                  ? "bg-white/[0.06] font-medium text-ink"
+                  ? "bg-white/[0.06] font-medium text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
                   : "text-muted hover:bg-white/[0.03] hover:text-ink"
               }`}
             >
+              {active ? (
+                <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-healthy" />
+              ) : null}
               <Icon
                 className={`h-[15px] w-[15px] shrink-0 ${active ? "text-healthy" : "text-faint"}`}
                 strokeWidth={1.8}
@@ -165,7 +169,7 @@ export function Sidebar({
             <span>{t("Muestreando · 1 Hz")}</span>
           </div>
           <div className="num mt-1.5 text-[10.5px] text-faint">
-            {sessionId != null ? t("Sesión #{id}", { id: sessionId }) : t("Sesión —")}
+            {sessionId != null ? t("Sesión #{id}", { id: sessionId }) : t("Sesión --")}
             {version ? ` · v${version}` : ""}
           </div>
         </div>

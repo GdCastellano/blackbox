@@ -70,7 +70,7 @@ export const settingsEn: Record<string, string> = {
   "Clock máx.": "Max clock",
   Duración: "Duration",
 
-  // Integrations tab — MCP server
+  // Integrations tab: MCP server
   "Servidor MCP local": "Local MCP server",
   "Conecta cualquier agente IA (Hermes, Claude, Codex, Gemini, Cursor o Grok) por loopback.":
     "Connect any AI agent (Hermes, Claude, Codex, Gemini, Cursor or Grok) over loopback.",
@@ -103,7 +103,7 @@ export const settingsEn: Record<string, string> = {
   Copiado: "Copied",
   Copiar: "Copy",
 
-  // Integrations tab — Hermes alerts
+  // Integrations tab: Hermes alerts
   "Alertas Hermes (Telegram)": "Hermes alerts (Telegram)",
   "Envía webhooks firmados en anomalías nuevas o incidentes post-mortem.":
     "Sends signed webhooks on new anomalies or post-mortem incidents.",

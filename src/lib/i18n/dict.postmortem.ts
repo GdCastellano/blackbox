@@ -3,7 +3,7 @@
  * Keys are the exact Spanish UI copy.
  */
 export const postmortemEn: Record<string, string> = {
-  // Post-Mortem view — list
+  // Post-Mortem view: list
   "Post-Mortem": "Post-Mortem",
   "Latido {time} · {detected}": "Heartbeat {time} · {detected}",
   "{count} muestras · caída {downtime}": "{count} samples · downtime {downtime}",
@@ -13,7 +13,7 @@ export const postmortemEn: Record<string, string> = {
   "Si el equipo se congela o se apaga de golpe, los últimos minutos de telemetría y los eventos críticos del sistema aparecerán congelados acá.":
     "If the machine freezes or powers off abruptly, the last minutes of telemetry and critical system events will appear frozen here.",
 
-  // Post-Mortem view — header and actions
+  // Post-Mortem view: header and actions
   "Exportar JSON": "Export JSON",
   Markdown: "Markdown",
   "Exportar paquete HTML autocontenido listo para compartir":
@@ -92,7 +92,7 @@ export const postmortemEn: Record<string, string> = {
   "← → segundo a segundo": "← → second by second",
   "Rebobinar línea de tiempo": "Scrub timeline",
 
-  // Process inspector drawer — header
+  // Process inspector drawer: header
   "Sin firma verificable": "No verifiable signature",
   Firmado: "Signed",
   "Sin firmar": "Unsigned",
@@ -106,7 +106,7 @@ export const postmortemEn: Record<string, string> = {
     "Seen in {samples} samples (24 h) · {anomalies} anomalies (7 d)",
   "Señales heurísticas": "Heuristic signals",
 
-  // Process inspector drawer — binary and signature
+  // Process inspector drawer: binary and signature
   "Binario y firma": "Binary and signature",
   "Ruta ejecutable": "Executable path",
   "No accesible (proceso protegido)": "Not accessible (protected process)",
@@ -118,7 +118,7 @@ export const postmortemEn: Record<string, string> = {
   "Tiempo activo": "Uptime",
   "Línea de comandos": "Command line",
 
-  // Process inspector drawer — parent chain, network, history
+  // Process inspector drawer: parent chain, network, history
   "Cadena de procesos padre": "Parent process chain",
   "Conexiones de red": "Network connections",
   "{tcp} TCP · {udp} UDP": "{tcp} TCP · {udp} UDP",

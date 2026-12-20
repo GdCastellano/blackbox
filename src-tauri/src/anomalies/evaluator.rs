@@ -51,6 +51,7 @@ impl RuleKind {
     }
 }
 
+#[derive(Debug, Clone)]
 struct RuleDraft {
     value: f64,
     threshold: f64,
@@ -69,6 +70,15 @@ struct ActiveEpisode {
     anomaly: Anomaly,
     /// Last second in which the condition held (used as `ended_at` on close).
     last_ts: i64,
+}
+
+#[derive(Debug, Clone)]
+struct HitRun {
+    start_ts: i64,
+    last_ts: i64,
+    /// Worst draft seen during the run so the episode reports the peak and
+    /// not the value at the moment the required duration was reached.
+    peak: RuleDraft,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +111,7 @@ struct ThrottleRun {
 #[derive(Debug, Default)]
 pub struct AnomalyEvaluator {
     active: HashMap<RuleKind, ActiveEpisode>,
+    pending: HashMap<RuleKind, HitRun>,
     cpu_run: Option<CpuRun>,
     fan_window: VecDeque<FanWindowPoint>,
     cpu_clock_mhz: Option<f64>,
@@ -264,7 +275,14 @@ impl AnomalyEvaluator {
             }
             _ => None,
         };
-        self.apply_hit_rule(conn, RuleKind::SsdLatency, draft, sample, changes)
+        self.apply_sustained_hit(
+            conn,
+            RuleKind::SsdLatency,
+            draft,
+            sample,
+            settings.ssd_sustained_seconds,
+            changes,
+        )
     }
 
     // -- RAM pressure -------------------------------------------------------
@@ -298,7 +316,7 @@ impl AnomalyEvaluator {
         } else {
             None
         };
-        self.apply_hit_rule(conn, RuleKind::RamPressure, draft, sample, changes)
+        self.apply_hit_rule(conn, RuleKind::RamPressure, draft, sample, sample.ts, changes)
     }
 
     // -- Thermal ------------------------------------------------------------
@@ -324,7 +342,14 @@ impl AnomalyEvaluator {
             }),
             _ => None,
         };
-        self.apply_hit_rule(conn, RuleKind::Thermal, draft, sample, changes)
+        self.apply_sustained_hit(
+            conn,
+            RuleKind::Thermal,
+            draft,
+            sample,
+            settings.thermal_sustained_seconds,
+            changes,
+        )
     }
 
     // -- Sustained CPU ------------------------------------------------------
@@ -509,7 +534,7 @@ impl AnomalyEvaluator {
         } else {
             None
         };
-        self.apply_hit_rule(conn, RuleKind::FanLoad, draft, sample, changes)
+        self.apply_hit_rule(conn, RuleKind::FanLoad, draft, sample, sample.ts, changes)
     }
 
     // -- CPU throttling ------------------------------------------------------
@@ -629,12 +654,15 @@ impl AnomalyEvaluator {
 
     // -- Shared episode lifecycle (SSD, RAM, thermal) -----------------------
 
+    /// Rules that fire on a single sample (RAM) or after a sustained run
+    /// (SSD, thermal) converge here once the episode can be opened.
     fn apply_hit_rule(
         &mut self,
         conn: &Connection,
         kind: RuleKind,
         draft: Option<RuleDraft>,
         sample: &Sample,
+        started_at: i64,
         changes: &mut Vec<AnomalyChange>,
     ) -> AppResult<()> {
         match draft {
@@ -650,7 +678,7 @@ impl AnomalyEvaluator {
                         });
                     }
                 } else {
-                    let anomaly = self.insert_episode(conn, kind, sample.ts, &draft, sample)?;
+                    let anomaly = self.insert_episode(conn, kind, started_at, &draft, sample)?;
                     changes.push(AnomalyChange {
                         action: AnomalyAction::Created,
                         anomaly: anomaly.clone(),
@@ -678,6 +706,71 @@ impl AnomalyEvaluator {
             }
         }
         Ok(())
+    }
+
+    /// Gated variant of `apply_hit_rule`: the condition must hold for
+    /// `sustained_seconds` before an episode opens, so short spikes of a
+    /// couple of seconds are ignored. While the run is pending, the worst
+    /// draft is kept so the episode reports the peak (value, message and
+    /// context from that second). The run starts at the first above-threshold
+    /// second and resets as soon as the condition clears.
+    fn apply_sustained_hit(
+        &mut self,
+        conn: &Connection,
+        kind: RuleKind,
+        draft: Option<RuleDraft>,
+        sample: &Sample,
+        sustained_seconds: u64,
+        changes: &mut Vec<AnomalyChange>,
+    ) -> AppResult<()> {
+        match draft {
+            None => {
+                self.pending.remove(&kind);
+                self.apply_hit_rule(conn, kind, None, sample, sample.ts, changes)
+            }
+            Some(draft) => {
+                // An open episode keeps folding samples until it closes.
+                if self.active.contains_key(&kind) || sustained_seconds == 0 {
+                    self.pending.remove(&kind);
+                    return self.apply_hit_rule(
+                        conn,
+                        kind,
+                        Some(draft),
+                        sample,
+                        sample.ts,
+                        changes,
+                    );
+                }
+                let started_at = match self.pending.get_mut(&kind) {
+                    Some(run) => {
+                        run.last_ts = sample.ts;
+                        if draft.value > run.peak.value {
+                            run.peak = draft;
+                        }
+                        run.start_ts
+                    }
+                    None => {
+                        let start = sample.ts;
+                        self.pending.insert(
+                            kind,
+                            HitRun {
+                                start_ts: start,
+                                last_ts: start,
+                                peak: draft,
+                            },
+                        );
+                        start
+                    }
+                };
+                let elapsed_ms = sample.ts - started_at;
+                if elapsed_ms >= (sustained_seconds as i64) * 1000 {
+                    let run = self.pending.remove(&kind).expect("pending run exists");
+                    self.apply_hit_rule(conn, kind, Some(run.peak), sample, started_at, changes)
+                } else {
+                    Ok(())
+                }
+            }
+        }
     }
 
     fn insert_episode(
@@ -830,7 +923,8 @@ mod tests {
     fn ssd_latency_rule_requires_low_throughput_and_folds_episodes() {
         let mut fx = Fixture::new();
         let mut eval = AnomalyEvaluator::new();
-        let settings = Settings::default();
+        let mut settings = Settings::default();
+        settings.ssd_sustained_seconds = 0; // older single-sample semantics
         let procs = vec![
             proc(100, "SearchIndexer.exe", 12.0, 210.0, 1.2),
             proc(200, "BlackBox.exe", 1.0, 40.0, 0.1),
@@ -1069,7 +1163,8 @@ mod tests {
     fn thermal_rule_only_fires_when_a_sensor_is_available() {
         let mut fx = Fixture::new();
         let mut eval = AnomalyEvaluator::new();
-        let settings = Settings::default();
+        let mut settings = Settings::default();
+        settings.thermal_sustained_seconds = 0; // older single-sample semantics
         let procs: Vec<ProcessUsage> = vec![];
 
         // No sensors -> thermal never fires.
@@ -1110,10 +1205,131 @@ mod tests {
     }
 
     #[test]
+    fn short_ssd_spike_is_ignored_but_sustained_latency_opens_an_episode() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default(); // ssd_sustained_seconds = 3
+        let procs = vec![proc(100, "msedgewebview2.exe", 5.0, 120.0, 0.2)];
+        let start = fx.ts;
+
+        // 2-second spike: below the 3 s requirement, no anomaly.
+        for i in 0..2i64 {
+            fx.ts = start + i * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.disk_latency_ms = Some(400.0);
+            s.disk_read_mb_s = Some(0.2);
+            s.disk_write_mb_s = Some(0.1);
+            let s = fx.persist(s, &procs);
+            assert!(
+                eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty(),
+                "short spike at tick {i}"
+            );
+        }
+        // A normal sample clears the pending run.
+        fx.ts = start + 2_000;
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+        assert!(fx.anomalies().is_empty());
+
+        // Sustained run 400, 600, 500, 450 ms at t3..t6 -> fires at elapsed 3 s.
+        let vals = [400.0, 600.0, 500.0, 450.0];
+        let mut created = None;
+        for (i, value) in vals.iter().enumerate() {
+            fx.ts = start + (3 + i as i64) * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.disk_latency_ms = Some(*value);
+            s.disk_read_mb_s = Some(0.2);
+            s.disk_write_mb_s = Some(0.1);
+            let s = fx.persist(s, &procs);
+            let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+            if i < vals.len() - 1 {
+                assert!(changes.is_empty(), "must wait for 3 s (tick {i})");
+            } else {
+                assert_eq!(changes.len(), 1);
+                created = Some(changes[0].anomaly.clone());
+            }
+        }
+        let a = created.expect("episode created");
+        assert_eq!(a.kind, "ssd_latency");
+        assert_eq!(a.started_at, start + 3_000, "starts at the first above-threshold second");
+        assert_eq!(a.peak_at, start + 4_000, "peak is the 600 ms sample");
+        assert_eq!(a.value, 600.0);
+        assert_eq!(a.severity, "critical");
+        assert_eq!(a.top_process_name.as_deref(), Some("msedgewebview2.exe"));
+        assert!(a.message.contains("600 ms"));
+
+        fx.ts = start + 7_000;
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].action, AnomalyAction::Closed);
+        assert_eq!(changes[0].anomaly.ended_at, Some(start + 6_000));
+        assert_eq!(fx.anomalies().len(), 1);
+    }
+
+    #[test]
+    fn short_thermal_spike_is_ignored_but_sustained_heat_opens_an_episode() {
+        let mut fx = Fixture::new();
+        let mut eval = AnomalyEvaluator::new();
+        let settings = Settings::default(); // thermal_sustained_seconds = 5
+        let procs: Vec<ProcessUsage> = vec![];
+        let start = fx.ts;
+
+        // 4-second burst at 97 C: below the 5 s requirement.
+        for i in 0..4i64 {
+            fx.ts = start + i * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.cpu_temp_c = Some(97.0);
+            let s = fx.persist(s, &procs);
+            assert!(
+                eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty(),
+                "burst at tick {i}"
+            );
+        }
+        fx.ts = start + 4_000;
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        assert!(eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap().is_empty());
+        assert!(fx.anomalies().is_empty());
+
+        // Sustained heat: 92, 94, 96, 93, 91, 92 C at t5..t10 -> fires at elapsed 5 s.
+        let temps = [92.0, 94.0, 96.0, 93.0, 91.0, 92.0];
+        let mut a = None;
+        for (i, temp) in temps.iter().enumerate() {
+            fx.ts = start + (5 + i as i64) * 1_000;
+            let mut s = base_sample(fx.ts);
+            s.cpu_temp_c = Some(*temp);
+            let s = fx.persist(s, &procs);
+            let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+            if i < temps.len() - 1 {
+                assert!(changes.is_empty(), "must wait for 5 s (tick {i})");
+            } else {
+                assert_eq!(changes.len(), 1);
+                a = Some(changes[0].anomaly.clone());
+            }
+        }
+        let a = a.expect("thermal episode");
+        assert_eq!(a.kind, "thermal");
+        assert_eq!(a.started_at, start + 5_000);
+        assert_eq!(a.peak_at, start + 7_000, "peak 96 C at the third sample");
+        assert_eq!(a.value, 96.0);
+        assert_eq!(a.severity, "critical");
+        assert!(a.message.contains("CPU"));
+        assert_eq!(fx.anomalies().len(), 1);
+
+        fx.ts = start + 11_000;
+        let s = fx.persist(base_sample(fx.ts), &procs);
+        let changes = eval.evaluate(&fx.conn, &s, &procs, &settings).unwrap();
+        assert_eq!(changes[0].action, AnomalyAction::Closed);
+        assert_eq!(changes[0].anomaly.ended_at, Some(start + 10_000));
+    }
+
+    #[test]
     fn rules_are_independent_within_the_same_tick() {
         let mut fx = Fixture::new();
         let mut eval = AnomalyEvaluator::new();
-        let settings = Settings::default();
+        let mut settings = Settings::default();
+        settings.ssd_sustained_seconds = 0;
+        settings.thermal_sustained_seconds = 0;
         let procs = vec![proc(5, "hot.exe", 99.0, 4000.0, 0.0)];
 
         let mut s = base_sample(fx.ts);

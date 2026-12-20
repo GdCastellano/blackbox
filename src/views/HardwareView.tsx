@@ -255,7 +255,7 @@ export function HardwareView({
     },
     ssd: {
       tone: diskTone,
-      primaryText: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "—",
+      primaryText: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "--",
       secondaryText: t("{rate} MB/s · cola {queue}", {
         rate: throughput.toFixed(1),
         queue: fmtNum(sample.diskQueueLength, 1),
@@ -264,7 +264,7 @@ export function HardwareView({
     },
     battery: {
       tone: batTone,
-      primaryText: batCharge != null ? `${batCharge.toFixed(0)}%` : "—",
+      primaryText: batCharge != null ? `${batCharge.toFixed(0)}%` : "--",
       secondaryText:
         batPower != null
           ? batHealth != null
@@ -301,10 +301,10 @@ export function HardwareView({
       case "cpu":
         return [
           { label: t("Uso actual"), value: `${sample.cpuPct.toFixed(1)}%` },
-          { label: t("Temperatura"), value: cpuTemp != null ? `${cpuTemp.toFixed(1)} °C` : "—" },
-          { label: t("Frecuencia"), value: cpuClock != null ? `${fmtInt(cpuClock)} MHz` : "—" },
-          { label: t("Potencia"), value: cpuPower != null ? `${cpuPower.toFixed(1)} W` : "—" },
-          { label: t("GPU integrada"), value: gpuLoad != null ? `${gpuLoad.toFixed(0)}%` : "—" },
+          { label: t("Temperatura"), value: cpuTemp != null ? `${cpuTemp.toFixed(1)} °C` : "--" },
+          { label: t("Frecuencia"), value: cpuClock != null ? `${fmtInt(cpuClock)} MHz` : "--" },
+          { label: t("Potencia"), value: cpuPower != null ? `${cpuPower.toFixed(1)} W` : "--" },
+          { label: t("GPU integrada"), value: gpuLoad != null ? `${gpuLoad.toFixed(0)}%` : "--" },
           {
             label: t("Umbral aviso / crítico"),
             value: `${settings.cpuSustainedPct}% / ${settings.cpuCriticalPct}%`,
@@ -320,7 +320,7 @@ export function HardwareView({
                 : t("Proxy por carga"),
           },
           { label: t("Carga CPU actual"), value: `${sample.cpuPct.toFixed(1)}%` },
-          { label: t("Temperatura CPU"), value: cpuTemp != null ? `${cpuTemp.toFixed(1)} °C` : "—" },
+          { label: t("Temperatura CPU"), value: cpuTemp != null ? `${cpuTemp.toFixed(1)} °C` : "--" },
           {
             label: t("Umbral carga sostenida"),
             value: t("> {pct}% en {secs} s", {
@@ -341,7 +341,7 @@ export function HardwareView({
             value:
               sample.commitPct != null
                 ? `${fmtNum(sample.commitUsedGb, 1)} GB (${sample.commitPct.toFixed(0)}%)`
-                : "—",
+                : "--",
           },
           {
             label: t("Umbral aviso / crítico"),
@@ -352,7 +352,7 @@ export function HardwareView({
         return [
           {
             label: t("Latencia promedio"),
-            value: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "—",
+            value: sample.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(1)} ms` : "--",
           },
           {
             label: t("Latencia L / E"),
@@ -365,7 +365,7 @@ export function HardwareView({
           { label: t("Cola de disco"), value: fmtNum(sample.diskQueueLength, 2) },
           {
             label: t("Temperatura SSD"),
-            value: sample.ssdTempC != null ? `${sample.ssdTempC.toFixed(1)} °C` : "—",
+            value: sample.ssdTempC != null ? `${sample.ssdTempC.toFixed(1)} °C` : "--",
           },
           {
             label: t("Umbral aviso / crítico"),
@@ -376,19 +376,19 @@ export function HardwareView({
         return [
           {
             label: t("Carga actual"),
-            value: batCharge != null ? `${batCharge.toFixed(1)}%` : "—",
+            value: batCharge != null ? `${batCharge.toFixed(1)}%` : "--",
           },
           {
             label: t("Salud estimada"),
-            value: batDegradation != null ? `${(100 - batDegradation).toFixed(1)}%` : "—",
+            value: batDegradation != null ? `${(100 - batDegradation).toFixed(1)}%` : "--",
           },
           {
             label: t("Consumo / carga"),
-            value: batPower != null ? `${batPower.toFixed(1)} W` : "—",
+            value: batPower != null ? `${batPower.toFixed(1)} W` : "--",
           },
           {
             label: t("Capacidad restante"),
-            value: batRemainingMwh != null ? `${(batRemainingMwh / 1000).toFixed(1)} Wh` : "—",
+            value: batRemainingMwh != null ? `${(batRemainingMwh / 1000).toFixed(1)} Wh` : "--",
           },
           {
             label: t("Diseño original"),

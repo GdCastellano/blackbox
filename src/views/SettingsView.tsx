@@ -523,6 +523,16 @@ export function SettingsView({
                       onChange={(value) => update({ ssdThroughputCeilingMbS: value })}
                       hint={t("Solo dispara si lectura + escritura está debajo de este valor.")}
                     />
+                    <NumberField
+                      label="Duración sostenida"
+                      unit="s"
+                      value={draft.ssdSustainedSeconds}
+                      step={1}
+                      min={1}
+                      max={600}
+                      onChange={(value) => update({ ssdSustainedSeconds: Math.round(value) })}
+                      hint="Los picos más cortos que este tiempo se ignoran."
+                    />
                   </div>
                 </div>
                 <div>
@@ -602,6 +612,16 @@ export function SettingsView({
                       min={20}
                       max={150}
                       onChange={(value) => update({ thermalCriticalC: value })}
+                    />
+                    <NumberField
+                      label="Duración sostenida"
+                      unit="s"
+                      value={draft.thermalSustainedSeconds}
+                      step={1}
+                      min={1}
+                      max={600}
+                      onChange={(value) => update({ thermalSustainedSeconds: Math.round(value) })}
+                      hint="Un pico más corto que este tiempo no dispara alerta."
                     />
                   </div>
                 </div>
@@ -936,15 +956,15 @@ export function SettingsView({
                           </td>
                           <td className="py-2 pr-3 text-muted">{sourceLabel(rule.source, lang)}</td>
                           <td className="num py-2 pr-3 text-muted">
-                            {rule.confidence != null ? `${Math.round(rule.confidence * 100)}%` : "—"}
+                            {rule.confidence != null ? `${Math.round(rule.confidence * 100)}%` : "--"}
                             {rule.source === "hermes" ? ` · ${rule.corroborations}/2` : ""}
                           </td>
                           <td className="num py-2 pr-3 text-muted">{rule.hits}</td>
                           <td className="num py-2 pr-3 text-muted">
-                            {rule.maxBenignValue != null ? fmtNum(rule.maxBenignValue, 1) : "—"}
+                            {rule.maxBenignValue != null ? fmtNum(rule.maxBenignValue, 1) : "--"}
                           </td>
                           <td className="num py-2 pr-3 text-muted">
-                            {rule.expiresAt != null ? smartTime(rule.expiresAt) : "—"}
+                            {rule.expiresAt != null ? smartTime(rule.expiresAt) : "--"}
                           </td>
                           <td className="py-2 text-right">
                             <button
@@ -976,7 +996,7 @@ export function SettingsView({
                     <div key={item.id} className="flex flex-wrap items-center gap-x-2.5">
                       <span className="num text-faint">{smartTime(item.createdAt)}</span>
                       <span className="text-zinc-200">
-                        {kindLabel(item.kind, lang)} · {item.processName ?? "—"}
+                        {kindLabel(item.kind, lang)} · {item.processName ?? "--"}
                       </span>
                       <span className="num">
                         {fmtNum(item.value, item.unit === "ms" ? 0 : 1)} {item.unit}

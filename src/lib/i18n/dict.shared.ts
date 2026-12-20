@@ -16,7 +16,7 @@ export const sharedEn: Record<string, string> = {
     "Freeze the last 2 minutes as a manual bookmark (Ctrl+Shift+B)",
   "Muestreando · 1 Hz": "Sampling · 1 Hz",
   "Sesión #{id}": "Session #{id}",
-  "Sesión —": "Session —",
+  "Sesión --": "Session --",
 
   // App shell
   "No se pudo iniciar la interfaz": "Could not start the interface",
@@ -48,7 +48,7 @@ export const sharedEn: Record<string, string> = {
   Información: "Information",
 
   // Engine-generated anomaly messages (display-only translations)
-  " — Proceso top: {process}": " — Top process: {process}",
+  ": Proceso top: {process}": ": Top process: {process}",
   "Pico de latencia SSD: {ms} ms con solo {mbps} MB/s":
     "SSD latency spike: {ms} ms at only {mbps} MB/s",
   "Presión de memoria: {pct}% de RAM en uso": "Memory pressure: {pct}% RAM in use",

@@ -15,7 +15,7 @@ import type {
 } from "../lib/types";
 
 function mwhToWh(value: number | undefined): string {
-  return value != null ? `${(value / 1000).toFixed(1)} Wh` : "—";
+  return value != null ? `${(value / 1000).toFixed(1)} Wh` : "--";
 }
 
 function Card({
@@ -62,7 +62,7 @@ function TrendCard({
       <div className="flex items-baseline justify-between gap-2">
         <span className="label">{title}</span>
         <span className="num text-[11px] text-zinc-200">
-          {latest ? `${fmtNum(latest.avg, 1)} ${unit}` : "—"}
+          {latest ? `${fmtNum(latest.avg, 1)} ${unit}` : "--"}
         </span>
       </div>
       <div className="mt-2">
@@ -96,13 +96,13 @@ function StatTableRow({
     <tr className="border-t border-line-soft/60">
       <td className="py-1.5 pr-3 text-muted">{label}</td>
       <td className="num py-1.5 px-2 text-right text-zinc-200">
-        {stat.latest != null ? `${fmtNum(stat.latest, 1)} ${unit}` : "—"}
+        {stat.latest != null ? `${fmtNum(stat.latest, 1)} ${unit}` : "--"}
       </td>
       <td className="num py-1.5 px-2 text-right text-faint">
-        {stat.avg != null ? `${fmtNum(stat.avg, 1)}` : "—"}
+        {stat.avg != null ? `${fmtNum(stat.avg, 1)}` : "--"}
       </td>
       <td className="num py-1.5 pl-2 text-right text-zinc-300">
-        {stat.max != null ? `${fmtNum(stat.max, 1)}` : "—"}
+        {stat.max != null ? `${fmtNum(stat.max, 1)}` : "--"}
       </td>
     </tr>
   );
@@ -249,7 +249,7 @@ export function HealthView({
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Card
               label={t("Salud batería")}
-              value={battery?.healthPct != null ? fmtNum(battery.healthPct, 1) : "—"}
+              value={battery?.healthPct != null ? fmtNum(battery.healthPct, 1) : "--"}
               unit={battery?.healthPct != null ? "%" : undefined}
               sub={
                 battery?.degradationPct != null
@@ -264,7 +264,7 @@ export function HealthView({
                   ? fmtNum(tempStat.latest, 1)
                   : tempStat?.max != null
                     ? fmtNum(tempStat.max, 1)
-                    : "—"
+                    : "--"
               }
               unit="°C"
               sub={
@@ -278,7 +278,7 @@ export function HealthView({
             />
             <Card
               label={t("Potencia CPU")}
-              value={powerStat?.latest != null ? fmtNum(powerStat.latest, 1) : "—"}
+              value={powerStat?.latest != null ? fmtNum(powerStat.latest, 1) : "--"}
               unit="W"
               sub={
                 powerStat?.max != null
@@ -320,7 +320,7 @@ export function HealthView({
                 <div className="flex items-baseline justify-between gap-3 py-1.5">
                   <dt className="text-muted">{t("Carga actual")}</dt>
                   <dd className="num text-zinc-200">
-                    {battery?.chargePct != null ? `${fmtNum(battery.chargePct, 1)}%` : "—"}
+                    {battery?.chargePct != null ? `${fmtNum(battery.chargePct, 1)}%` : "--"}
                   </dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-3 py-1.5">

@@ -39,19 +39,19 @@ export function startOfTodayMs(now = Date.now()): number {
   return d.getTime();
 }
 
-export function fmtNum(value: number | null | undefined, digits = 1, dash = "—"): string {
+export function fmtNum(value: number | null | undefined, digits = 1, dash = "--"): string {
   if (value == null || !Number.isFinite(value)) return dash;
   return value.toFixed(digits);
 }
 
-export function fmtInt(value: number | null | undefined, dash = "—"): string {
+export function fmtInt(value: number | null | undefined, dash = "--"): string {
   if (value == null || !Number.isFinite(value)) return dash;
   return Math.round(value).toLocaleString("es-AR");
 }
 
 /** Human readable duration from milliseconds (e.g. "4 min 12 s"). */
 export function humanDurationMs(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (!Number.isFinite(ms) || ms < 0) return "--";
   const totalSeconds = Math.max(0, Math.round(ms / 1000));
   if (totalSeconds < 60) return `${totalSeconds} s`;
   const minutes = Math.floor(totalSeconds / 60);
@@ -150,7 +150,7 @@ export function eventLevelLabel(level: number, lang: Lang = "es"): string {
 /**
  * Display-only English rendering of engine-generated anomaly messages
  * (the stored record stays untouched and remains the source of truth). Unknown
- * patterns — Hermes text, user notes — fall back to the original message.
+ * patterns: Hermes text, user notes: fall back to the original message.
  */
 export function anomalyMessage(kind: string, message: string, lang: Lang = "es"): string {
   if (lang !== "en") return message;
@@ -158,21 +158,21 @@ export function anomalyMessage(kind: string, message: string, lang: Lang = "es")
   switch (kind) {
     case "ssd_latency":
       match = message.match(
-        /^Pico de latencia SSD: ([\d.]+) ms con solo ([\d.]+) MB\/s(?: — Proceso top: (.+))?$/,
+        /^Pico de latencia SSD: ([\d.]+) ms con solo ([\d.]+) MB\/s(?:: Proceso top: (.+))?$/,
       );
       if (!match) break;
       return (
         translate(lang, "Pico de latencia SSD: {ms} ms con solo {mbps} MB/s", {
           ms: match[1],
           mbps: match[2],
-        }) + (match[3] ? translate(lang, " — Proceso top: {process}", { process: match[3] }) : "")
+        }) + (match[3] ? translate(lang, ": Proceso top: {process}", { process: match[3] }) : "")
       );
     case "ram_pressure":
-      match = message.match(/^Presión de memoria: ([\d.]+)% de RAM en uso(?: — Proceso top: (.+))?$/);
+      match = message.match(/^Presión de memoria: ([\d.]+)% de RAM en uso(?:: Proceso top: (.+))?$/);
       if (!match) break;
       return (
         translate(lang, "Presión de memoria: {pct}% de RAM en uso", { pct: match[1] }) +
-        (match[2] ? translate(lang, " — Proceso top: {process}", { process: match[2] }) : "")
+        (match[2] ? translate(lang, ": Proceso top: {process}", { process: match[2] }) : "")
       );
     case "thermal":
       match = message.match(/^Temperatura elevada: ([\d.]+) °C \((.+)\)$/);
@@ -183,18 +183,18 @@ export function anomalyMessage(kind: string, message: string, lang: Lang = "es")
       });
     case "cpu_sustained":
       match = message.match(
-        /^CPU sostenida: pico de ([\d.]+)% durante ([\d.]+) s(?: — Proceso top: (.+))?$/,
+        /^CPU sostenida: pico de ([\d.]+)% durante ([\d.]+) s(?:: Proceso top: (.+))?$/,
       );
       if (!match) break;
       return (
         translate(lang, "CPU sostenida: pico de {value}% durante {seconds} s", {
           value: match[1],
           seconds: match[2],
-        }) + (match[3] ? translate(lang, " — Proceso top: {process}", { process: match[3] }) : "")
+        }) + (match[3] ? translate(lang, ": Proceso top: {process}", { process: match[3] }) : "")
       );
     case "fan_load":
       match = message.match(
-        /^Carga sostenida de CPU: ([\d.]+)% promedio en ([\d.]+) s(?: — Proceso top: (.+))? \(posible ventilador alto\)(?: · Ventilador: (\d+) rpm)?$/,
+        /^Carga sostenida de CPU: ([\d.]+)% promedio en ([\d.]+) s(?:: Proceso top: (.+))? \(posible ventilador alto\)(?: · Ventilador: (\d+) rpm)?$/,
       );
       if (!match) break;
       return (
@@ -202,13 +202,13 @@ export function anomalyMessage(kind: string, message: string, lang: Lang = "es")
           value: match[1],
           seconds: match[2],
         }) +
-        (match[3] ? translate(lang, " — Proceso top: {process}", { process: match[3] }) : "") +
+        (match[3] ? translate(lang, ": Proceso top: {process}", { process: match[3] }) : "") +
         translate(lang, " (posible ventilador alto)") +
         (match[4] ? translate(lang, " · Ventilador: {rpm} rpm", { rpm: match[4] }) : "")
       );
     case "cpu_throttle":
       match = message.match(
-        /^CPU limitada: ([\d.]+) MHz con carga ([\d.]+)% durante ([\d.]+) s(?: · (\d+) °C)?(?: — Proceso top: (.+))?$/,
+        /^CPU limitada: ([\d.]+) MHz con carga ([\d.]+)% durante ([\d.]+) s(?: · (\d+) °C)?(?:: Proceso top: (.+))?$/,
       );
       if (!match) break;
       return (
@@ -218,7 +218,7 @@ export function anomalyMessage(kind: string, message: string, lang: Lang = "es")
           seconds: match[3],
         }) +
         (match[4] ? translate(lang, " · {temp} °C", { temp: match[4] }) : "") +
-        (match[5] ? translate(lang, " — Proceso top: {process}", { process: match[5] }) : "")
+        (match[5] ? translate(lang, ": Proceso top: {process}", { process: match[5] }) : "")
       );
     default:
       break;

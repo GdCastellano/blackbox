@@ -113,11 +113,11 @@ function AnomalyDetails({
   const { t, lang } = useI18n();
   const context: AnomalyContext = anomaly.context ?? {};
   const chips: { label: string; value: string }[] = [
-    { label: t("CPU"), value: context.cpuPct != null ? `${context.cpuPct.toFixed(1)} %` : "—" },
-    { label: t("RAM"), value: context.ramPct != null ? `${context.ramPct.toFixed(1)} %` : "—" },
+    { label: t("CPU"), value: context.cpuPct != null ? `${context.cpuPct.toFixed(1)} %` : "--" },
+    { label: t("RAM"), value: context.ramPct != null ? `${context.ramPct.toFixed(1)} %` : "--" },
     {
       label: t("Latencia disco"),
-      value: context.diskLatencyMs != null ? `${context.diskLatencyMs.toFixed(1)} ms` : "—",
+      value: context.diskLatencyMs != null ? `${context.diskLatencyMs.toFixed(1)} ms` : "--",
     },
     { label: t("Cola de disco"), value: fmtNum(context.diskQueueLength, 2) },
     {
@@ -126,14 +126,14 @@ function AnomalyDetails({
     },
     {
       label: t("Disco activo"),
-      value: context.diskBusyPct != null ? `${context.diskBusyPct.toFixed(0)} %` : "—",
+      value: context.diskBusyPct != null ? `${context.diskBusyPct.toFixed(0)} %` : "--",
     },
     {
       label: t("Temp CPU / SSD"),
       value:
         context.cpuTempC != null || context.ssdTempC != null
           ? `${fmtNum(context.cpuTempC, 1)} / ${fmtNum(context.ssdTempC, 1)} °C`
-          : "—",
+          : "--",
     },
     { label: t("Pico"), value: smartTime(anomaly.peakAt) },
   ];

@@ -213,6 +213,7 @@ export interface Settings {
   ssdLatencyMs: number;
   ssdThroughputCeilingMbS: number;
   ssdLatencyCriticalMs: number;
+  ssdSustainedSeconds: number;
   cpuSustainedPct: number;
   cpuSustainedSeconds: number;
   cpuCriticalPct: number;
@@ -220,6 +221,7 @@ export interface Settings {
   ramCriticalPct: number;
   thermalLimitC: number;
   thermalCriticalC: number;
+  thermalSustainedSeconds: number;
   fanLoadCpuPct: number;
   fanLoadWindowSeconds: number;
   cpuThrottleLoadPct: number;

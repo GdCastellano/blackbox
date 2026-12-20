@@ -411,6 +411,7 @@ pub struct Settings {
     pub ssd_latency_ms: f64,
     pub ssd_throughput_ceiling_mb_s: f64,
     pub ssd_latency_critical_ms: f64,
+    pub ssd_sustained_seconds: u64,
     pub cpu_sustained_pct: f64,
     pub cpu_sustained_seconds: u64,
     pub cpu_critical_pct: f64,
@@ -423,6 +424,7 @@ pub struct Settings {
     pub ram_critical_pct: f64,
     pub thermal_limit_c: f64,
     pub thermal_critical_c: f64,
+    pub thermal_sustained_seconds: u64,
     pub retention_telemetry_hours: u64,
     pub retention_anomalies_days: u64,
     pub retention_incidents_days: u64,
@@ -446,6 +448,7 @@ impl Default for Settings {
             ssd_latency_ms: 100.0,
             ssd_throughput_ceiling_mb_s: 25.0,
             ssd_latency_critical_ms: 500.0,
+            ssd_sustained_seconds: 3,
             cpu_sustained_pct: 90.0,
             cpu_sustained_seconds: 10,
             cpu_critical_pct: 98.0,
@@ -458,6 +461,7 @@ impl Default for Settings {
             ram_critical_pct: 97.0,
             thermal_limit_c: 90.0,
             thermal_critical_c: 95.0,
+            thermal_sustained_seconds: 5,
             retention_telemetry_hours: 24,
             retention_anomalies_days: 30,
             retention_incidents_days: 0,
@@ -524,6 +528,11 @@ impl Settings {
                         settings.ssd_latency_critical_ms = v;
                     }
                 }
+                "anomaly.ssd.sustained_seconds" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.ssd_sustained_seconds = v;
+                    }
+                }
                 "anomaly.cpu.sustained_pct" => {
                     if let Some(v) = parse_f64(raw) {
                         settings.cpu_sustained_pct = v;
@@ -582,6 +591,11 @@ impl Settings {
                 "anomaly.thermal.critical_c" => {
                     if let Some(v) = parse_f64(raw) {
                         settings.thermal_critical_c = v;
+                    }
+                }
+                "anomaly.thermal.sustained_seconds" => {
+                    if let Some(v) = parse_u64(raw) {
+                        settings.thermal_sustained_seconds = v;
                     }
                 }
                 "retention.telemetry_hours" => {
@@ -672,6 +686,10 @@ impl Settings {
                 "anomaly.ssd.latency_critical_ms",
                 self.ssd_latency_critical_ms.to_string(),
             ),
+            (
+                "anomaly.ssd.sustained_seconds",
+                self.ssd_sustained_seconds.to_string(),
+            ),
             ("anomaly.cpu.sustained_pct", self.cpu_sustained_pct.to_string()),
             (
                 "anomaly.cpu.sustained_seconds",
@@ -699,6 +717,10 @@ impl Settings {
             ("anomaly.ram.critical_pct", self.ram_critical_pct.to_string()),
             ("anomaly.thermal.limit_c", self.thermal_limit_c.to_string()),
             ("anomaly.thermal.critical_c", self.thermal_critical_c.to_string()),
+            (
+                "anomaly.thermal.sustained_seconds",
+                self.thermal_sustained_seconds.to_string(),
+            ),
             (
                 "retention.telemetry_hours",
                 self.retention_telemetry_hours.to_string(),
@@ -762,6 +784,9 @@ impl Settings {
         if self.ssd_latency_critical_ms < self.ssd_latency_ms {
             return Err("El umbral crítico de latencia SSD debe ser mayor o igual al umbral de advertencia.".into());
         }
+        if !(1..=600).contains(&self.ssd_sustained_seconds) {
+            return Err("La duración sostenida de SSD debe estar entre 1 y 600 segundos.".into());
+        }
         if !(self.cpu_sustained_pct > 0.0 && self.cpu_sustained_pct <= 100.0) {
             return Err("El umbral de CPU sostenida debe estar entre 0 y 100 %.".into());
         }
@@ -797,6 +822,9 @@ impl Settings {
         }
         if self.thermal_critical_c < self.thermal_limit_c || self.thermal_critical_c > 150.0 {
             return Err("El umbral térmico crítico debe ser mayor o igual al límite y no superar 150 °C.".into());
+        }
+        if !(1..=600).contains(&self.thermal_sustained_seconds) {
+            return Err("La duración sostenida térmica debe estar entre 1 y 600 segundos.".into());
         }
         if !(1..=720).contains(&self.retention_telemetry_hours) {
             return Err("La retención de telemetría debe estar entre 1 y 720 horas.".into());

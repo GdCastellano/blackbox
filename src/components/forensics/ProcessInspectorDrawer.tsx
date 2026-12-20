@@ -23,7 +23,7 @@ import type {
 } from "../../lib/types";
 
 function formatBytes(bytes: number | undefined): string {
-  if (bytes == null || !Number.isFinite(bytes)) return "—";
+  if (bytes == null || !Number.isFinite(bytes)) return "--";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -248,7 +248,7 @@ export function ProcessInspectorDrawer({
                       <dd className="num mt-0.5 text-zinc-200">
                         {match.uptimeSeconds != null
                           ? humanDurationMs(match.uptimeSeconds * 1000)
-                          : "—"}
+                          : "--"}
                       </dd>
                     </div>
                   </div>
@@ -303,7 +303,7 @@ export function ProcessInspectorDrawer({
                         className="num flex items-center justify-between gap-2 border-b border-line-soft/50 py-1 last:border-b-0"
                       >
                         <span className="truncate text-zinc-200">
-                          {conn.remote ?? conn.local ?? "—"}
+                          {conn.remote ?? conn.local ?? "--"}
                         </span>
                         <span className="shrink-0 text-[10px] text-faint">{conn.state ?? "TCP"}</span>
                       </div>
@@ -313,7 +313,7 @@ export function ProcessInspectorDrawer({
                         key={`udp-${idx}`}
                         className="num flex items-center justify-between gap-2 border-b border-line-soft/50 py-1 last:border-b-0"
                       >
-                        <span className="truncate text-zinc-300">{conn.local ?? "—"}</span>
+                        <span className="truncate text-zinc-300">{conn.local ?? "--"}</span>
                         <span className="shrink-0 text-[10px] text-faint">UDP</span>
                       </div>
                     ))}

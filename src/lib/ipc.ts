@@ -24,69 +24,139 @@ import type {
   TelemetryRange,
   TickPayload,
 } from "./types";
+import { webFallbackApi, webOnAnomaly, webOnTick } from "./webFallback";
 
 export const EVENT_TICK = "blackbox://tick";
 export const EVENT_ANOMALY = "blackbox://anomaly";
 
-/** Typed wrappers over the Rust Tauri commands (src-tauri/src/commands.rs). */
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** Typed wrappers over the Rust Tauri commands (src-tauri/src/commands.rs) with web preview fallback. */
 export const api = {
-  runtimeInfo: () => invoke<RuntimeInfo>("get_runtime_info"),
+  runtimeInfo: () =>
+    isTauriRuntime() ? invoke<RuntimeInfo>("get_runtime_info") : webFallbackApi.runtimeInfo(),
   liveSnapshot: (windowSecs = 120) =>
-    invoke<LiveSnapshot>("get_live_snapshot", { windowSecs }),
+    isTauriRuntime()
+      ? invoke<LiveSnapshot>("get_live_snapshot", { windowSecs })
+      : webFallbackApi.liveSnapshot(windowSecs),
   listAnomalies: (filter?: AnomalyFilter) =>
-    invoke<Anomaly[]>("list_anomalies", { filter: filter ?? null }),
-  listIncidents: () => invoke<Incident[]>("list_incidents"),
-  incidentDetail: (id: number) => invoke<IncidentDetail>("get_incident_detail", { id }),
-  getSettings: () => invoke<Settings>("get_settings"),
-  updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
-  getAutostart: () => invoke<boolean>("get_autostart"),
-  setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
+    isTauriRuntime()
+      ? invoke<Anomaly[]>("list_anomalies", { filter: filter ?? null })
+      : webFallbackApi.listAnomalies(),
+  listIncidents: () =>
+    isTauriRuntime() ? invoke<Incident[]>("list_incidents") : webFallbackApi.listIncidents(),
+  incidentDetail: (id: number) =>
+    isTauriRuntime()
+      ? invoke<IncidentDetail>("get_incident_detail", { id })
+      : webFallbackApi.incidentDetail(),
+  getSettings: () =>
+    isTauriRuntime() ? invoke<Settings>("get_settings") : webFallbackApi.getSettings(),
+  updateSettings: (settings: Settings) =>
+    isTauriRuntime()
+      ? invoke<Settings>("update_settings", { settings })
+      : webFallbackApi.updateSettings(settings),
+  getAutostart: () =>
+    isTauriRuntime() ? invoke<boolean>("get_autostart") : webFallbackApi.getAutostart(),
+  setAutostart: (enabled: boolean) =>
+    isTauriRuntime()
+      ? invoke<boolean>("set_autostart", { enabled })
+      : webFallbackApi.setAutostart(enabled),
   exportIncident: (id: number, format: "json" | "markdown" | "html") =>
-    invoke<string>("export_incident", { id, format }),
-  mcpStatus: () => invoke<McpStatus>("get_mcp_status"),
-  alertStatus: () => invoke<AlertStatus>("get_alert_status"),
-  sendTestAlert: (settings: Settings) => invoke<AlertTestResult>("send_test_alert", { settings }),
+    isTauriRuntime()
+      ? invoke<string>("export_incident", { id, format })
+      : webFallbackApi.exportIncident(),
+  mcpStatus: () =>
+    isTauriRuntime() ? invoke<McpStatus>("get_mcp_status") : webFallbackApi.mcpStatus(),
+  alertStatus: () =>
+    isTauriRuntime() ? invoke<AlertStatus>("get_alert_status") : webFallbackApi.alertStatus(),
+  sendTestAlert: (settings: Settings) =>
+    isTauriRuntime()
+      ? invoke<AlertTestResult>("send_test_alert", { settings })
+      : webFallbackApi.sendTestAlert(),
   recordFeedback: (anomalyId: number, verdict: "benign" | "suspicious", reason?: string | null) =>
-    invoke<LearnedRule>("record_feedback", { anomalyId, verdict, reason: reason ?? null }),
-  listLearnedRules: () => invoke<LearnedRule[]>("list_learned_rules"),
+    isTauriRuntime()
+      ? invoke<LearnedRule>("record_feedback", { anomalyId, verdict, reason: reason ?? null })
+      : webFallbackApi.recordFeedback(),
+  listLearnedRules: () =>
+    isTauriRuntime()
+      ? invoke<LearnedRule[]>("list_learned_rules")
+      : webFallbackApi.listLearnedRules(),
   setLearnedRuleEnabled: (id: number, enabled: boolean) =>
-    invoke<boolean>("set_learned_rule_enabled", { id, enabled }),
-  deleteLearnedRule: (id: number) => invoke<boolean>("delete_learned_rule", { id }),
+    isTauriRuntime()
+      ? invoke<boolean>("set_learned_rule_enabled", { id, enabled })
+      : webFallbackApi.setLearnedRuleEnabled(),
+  deleteLearnedRule: (id: number) =>
+    isTauriRuntime()
+      ? invoke<boolean>("delete_learned_rule", { id })
+      : webFallbackApi.deleteLearnedRule(),
   listSuppressions: (limit?: number) =>
-    invoke<AlertSuppression[]>("list_suppressions", { limit: limit ?? null }),
-  sensorSnapshot: () => invoke<SensorSnapshot>("get_sensor_snapshot"),
+    isTauriRuntime()
+      ? invoke<AlertSuppression[]>("list_suppressions", { limit: limit ?? null })
+      : webFallbackApi.listSuppressions(),
+  sensorSnapshot: () =>
+    isTauriRuntime()
+      ? invoke<SensorSnapshot>("get_sensor_snapshot")
+      : webFallbackApi.sensorSnapshot(),
   batteryThermalReport: (hours?: number) =>
-    invoke<BatteryThermalReport>("get_battery_thermal_report", { hours: hours ?? null }),
+    isTauriRuntime()
+      ? invoke<BatteryThermalReport>("get_battery_thermal_report", { hours: hours ?? null })
+      : webFallbackApi.batteryThermalReport(),
   inspectProcess: (pid?: number | null, name?: string | null) =>
-    invoke<ProcessInspectionResult>("inspect_process", {
-      pid: pid ?? null,
-      name: name ?? null,
-    }),
+    isTauriRuntime()
+      ? invoke<ProcessInspectionResult>("inspect_process", {
+          pid: pid ?? null,
+          name: name ?? null,
+        })
+      : webFallbackApi.inspectProcess(pid, name),
   telemetryRange: (fromMs: number, toMs: number, maxPoints = 900) =>
-    invoke<TelemetryRange>("get_telemetry_range", { fromMs, toMs, maxPoints }),
+    isTauriRuntime()
+      ? invoke<TelemetryRange>("get_telemetry_range", { fromMs, toMs, maxPoints })
+      : webFallbackApi.telemetryRange(fromMs, toMs),
   sampleProcesses: (sampleId: number) =>
-    invoke<ProcessUsage[]>("get_sample_processes", { sampleId }),
+    isTauriRuntime()
+      ? invoke<ProcessUsage[]>("get_sample_processes", { sampleId })
+      : webFallbackApi.sampleProcesses(),
   createBookmark: (note?: string | null, windowSecs = 120) =>
-    invoke<Incident>("create_bookmark", { note: note ?? null, windowSecs }),
+    isTauriRuntime()
+      ? invoke<Incident>("create_bookmark", { note: note ?? null, windowSecs })
+      : webFallbackApi.createBookmark(),
   listAnomalyAnalyses: (limit?: number) =>
-    invoke<AnomalyAnalysis[]>("list_anomaly_analyses", { limit: limit ?? null }),
+    isTauriRuntime()
+      ? invoke<AnomalyAnalysis[]>("list_anomaly_analyses", { limit: limit ?? null })
+      : webFallbackApi.listAnomalyAnalyses(),
   requestHermesAnalysis: (anomalyId: number) =>
-    invoke<AlertTestResult>("request_hermes_analysis", { anomalyId }),
-  hardwareProfile: () => invoke<HardwareProfile>("get_hardware_profile"),
-  setTrayLanguage: (lang: "es" | "en") => invoke<void>("set_tray_language", { lang }),
-  toggleWidget: () => invoke<boolean>("toggle_widget"),
+    isTauriRuntime()
+      ? invoke<AlertTestResult>("request_hermes_analysis", { anomalyId })
+      : webFallbackApi.requestHermesAnalysis(),
+  hardwareProfile: () =>
+    isTauriRuntime()
+      ? invoke<HardwareProfile>("get_hardware_profile")
+      : webFallbackApi.hardwareProfile(),
+  setTrayLanguage: (lang: "es" | "en") =>
+    isTauriRuntime()
+      ? invoke<void>("set_tray_language", { lang })
+      : webFallbackApi.setTrayLanguage(),
+  toggleWidget: () =>
+    isTauriRuntime() ? invoke<boolean>("toggle_widget") : webFallbackApi.toggleWidget(),
   setWidgetClickThrough: (enabled: boolean) =>
-    invoke<boolean>("set_widget_click_through", { enabled }),
-  openMainWindow: () => invoke<void>("open_main_window"),
+    isTauriRuntime()
+      ? invoke<boolean>("set_widget_click_through", { enabled })
+      : webFallbackApi.setWidgetClickThrough(),
+  openMainWindow: () =>
+    isTauriRuntime() ? invoke<void>("open_main_window") : webFallbackApi.openMainWindow(),
 };
 
 /** Live 1 Hz tick (only emitted while the main window is visible). */
 export function onTick(handler: (payload: TickPayload) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return webOnTick(handler);
   return listen<TickPayload>(EVENT_TICK, (event) => handler(event.payload));
 }
 
 /** Anomaly episode created / updated / closed. */
 export function onAnomaly(handler: (change: AnomalyChange) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return webOnAnomaly(handler);
   return listen<AnomalyChange>(EVENT_ANOMALY, (event) => handler(event.payload));
 }
 

@@ -27,7 +27,7 @@ export const liveEn: Record<string, string> = {
   "En vivo": "Live",
 
   // Metric cards and tooltips
-  "frecuencia —": "frequency —",
+  "frecuencia --": "frequency --",
   "{freq} · {threads} hilos": "{freq} · {threads} threads",
   "{freq} · {threads} hilos lógicos · umbral {pct}% por {secs} s":
     "{freq} · {threads} logical threads · threshold {pct}% for {secs} s",
