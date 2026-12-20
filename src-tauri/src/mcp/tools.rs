@@ -410,6 +410,12 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
         .map(|ts| (sample.ts - ts).abs() <= 30_000)
         .unwrap_or(false);
     let latest_extras = if extras_fresh { all_extras } else { Vec::new() };
+    let sensors_provider = repository::latest_sensor_provider(&conn)?
+        .filter(|(_, ts)| (sample.ts - ts).abs() <= 30_000)
+        .map(|(provider, _)| provider)
+        .filter(|provider| matches!(provider.as_str(), "wmi" | "http" | "acpi" | "none"))
+        .unwrap_or_else(|| "none".to_string());
+    out.insert("sensorsProvider".into(), json!(sensors_provider));
     let has_sensors = sample.cpu_temp_c.is_some()
         || sample.ssd_temp_c.is_some()
         || sample.fan_rpm.is_some()
@@ -1355,6 +1361,7 @@ mod tests {
         assert_eq!(result["ramPct"], 70.0);
         assert!(result["diskLatencyMs"].is_number());
         assert_eq!(result["sensorsUnavailable"], true);
+        assert_eq!(result["sensorsProvider"], "none");
         let top = result["topProcesses"].as_array().expect("top");
         assert_eq!(top.len(), 3, "top 3 processes (the fourth is left out)");
         assert_eq!(top[0]["name"], "SearchIndexer.exe");
@@ -1665,6 +1672,25 @@ mod tests {
         let result = call(&db, TOOL_HEALTH, None).expect("health tool");
         assert_eq!(result["sensorsUnavailable"], true);
         assert!(result.get("sensors").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_health_reports_fresh_sensor_provider_and_none_when_stale() {
+        let (db, dir) = temp_db();
+        let _ = seed_db(&db);
+        {
+            let conn = db.lock().expect("lock");
+            repo::upsert_sensor_provider(&conn, "http", now_ms()).unwrap();
+        }
+        let result = call(&db, TOOL_HEALTH, None).expect("health tool");
+        assert_eq!(result["sensorsProvider"], "http");
+        {
+            let conn = db.lock().expect("lock");
+            repo::upsert_sensor_provider(&conn, "wmi", now_ms() - 120_000).unwrap();
+        }
+        let stale = call(&db, TOOL_HEALTH, None).expect("health tool");
+        assert_eq!(stale["sensorsProvider"], "none");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

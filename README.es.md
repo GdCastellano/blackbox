@@ -57,7 +57,7 @@ El Administrador de tareas te dice qué está pasando *ahora*. BlackBox te dice 
 | **Reconstrucción post-mortem** | Una sesión que termina de forma anormal genera un incidente con la línea de tiempo de los últimos 60 s, registros correlacionados del Registro de eventos de Windows, un deslizador tipo DVR, marcadores manuales (`Ctrl+Shift+B`) y exportación a JSON / Markdown / HTML. |
 | **Mapa de hardware** | Un plano en vivo de tu laptop: CPU, RAM, NVMe, batería y estado de ventilador/carga, con estado por componente y los procesos que exigen la CPU. |
 | **Forense de solo lectura** | Inspecciona cualquier proceso desde Live Monitor: ruta del ejecutable, línea de comandos, cadena de procesos padre, SHA-256, firma Authenticode/firmante, extremos TCP/UDP, prevalencia e indicadores heurísticos. |
-| **Auditoría de batería y térmica** | Salud, capacidad y degradación de la batería, temperatura y potencia del paquete de CPU, carga/potencia de GPU, muestras calientes y episodios de throttling, con resúmenes horarios (vía LibreHardwareMonitor 0.9.4). |
+| **Auditoría de batería y térmica** | Salud, capacidad y degradación de la batería, temperatura y potencia del paquete de CPU, carga/potencia de GPU, muestras calientes y episodios de throttling, con resúmenes horarios (vía LibreHardwareMonitor — WMI en 0.9.4, servidor web por loopback en 0.9.5+). |
 | **MCP listo para agentes** | Servidor MCP local con **11 herramientas**: 9 de solo lectura (telemetría, forense, sensores, informes) y 2 escritores locales para reglas aprendidas y diagnósticos de Hermes. |
 | **Hermes Agent + Telegram** | Ante anomalías nuevas o post-mortems, BlackBox envía un webhook firmado por loopback a Hermes Agent, que investiga con las herramientas MCP, responde por Telegram y registra qué es normal. |
 | **Huella mínima** | Build release minimizada en la bandeja, medida en Windows 11 x64 durante 10 minutos: **0,34 % de CPU promedio**, **8,66 MB promedio / 10,33 MB pico de working set**, **0 procesos WebView2** con la ventana cerrada. |
@@ -111,6 +111,9 @@ cargo build --release
 
 Se instala con systemd usando `blackboxd/blackboxd.service` (`MemoryMax=64M`). Para acceder al MCP de una VPS remota de forma segura, crea un túnel SSH: `ssh -L 47821:127.0.0.1:47821 user@your-vps`.
 
+- Comprueba configuración y salud: `blackboxd --check`.
+- Instalación en VPS desde el repo: `scripts/install.sh --from-source` (sistema por defecto); usa `--user` en hosts sin privilegios.
+
 ### Conectar un agente de IA (MCP)
 
 Todos los endpoints locales escuchan **solo** en `127.0.0.1:47821/mcp`:
@@ -134,7 +137,7 @@ La app de Windows expone 11 herramientas MCP por HTTP (`127.0.0.1:47821/mcp`). N
 
 | Herramienta | Acceso | Qué devuelve |
 | --- | --- | --- |
-| `get_current_health` | solo lectura | Última muestra a 1 Hz: CPU %, frecuencia, RAM %, latencia/cola/rendimiento de disco, sensores y sensores extra, y umbrales configurados. |
+| `get_current_health` | solo lectura | Última muestra a 1 Hz: CPU %, frecuencia, RAM %, latencia/cola/rendimiento de disco, sensores y sensores extra, `sensorsProvider` activo (`wmi`, `http`, `acpi` o `none`) y umbrales configurados. |
 | `get_today_anomalies` | solo lectura | Total de anomalías de hoy, conteos por tipo/severidad, el peor pico con hora y procesos, y la lista reciente. |
 | `get_top_offenders` | solo lectura | Procesos que más veces aparecieron como proceso principal durante anomalías en las últimas N horas, con desglose por tipo. |
 | `get_latest_postmortem` | solo lectura | Último incidente (congelamiento, apagado súbito o cierre anormal de la app): línea de tiempo de 60 s, procesos principales, resumen y eventos del Registro asociados. |
@@ -167,7 +170,7 @@ BlackBox puede enviar alertas firmadas a un webhook local de Hermes Agent, que i
 flowchart LR
   subgraph PC["PC con Windows · BlackBox"]
     S["Muestreador 1 Hz<br/>PDH · sysinfo · WMI"] --> DB[("SQLite WAL<br/>synchronous = FULL")]
-    LHM["LibreHardwareMonitor 0.9.4<br/>WMI ROOT\\LibreHardwareMonitor"] --> SENS["Sensores extra<br/>cada 15 s + resúmenes horarios"]
+    LHM["LibreHardwareMonitor<br/>WMI (0.9.4) o HTTP por loopback (0.9.5+)"] --> SENS["Sensores extra<br/>cada 15 s + resúmenes horarios"]
     SENS --> DB
     S --> E["Evaluador de anomalías<br/>6 tipos de episodios plegados"]
     E --> DB
@@ -186,7 +189,7 @@ flowchart LR
 - **Local por diseño** — los datos viven en `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (SQLite WAL, con `synchronous = FULL`); los logs quedan en el directorio de logs de Tauri. Nada se sube a ningún lado: las únicas conexiones de red son por loopback (MCP en `127.0.0.1:47821`, webhook de Hermes por loopback) y, si lo habilitas, tu propio Fleet Hub.
 - **Pensado para la bandeja** — la ventana principal se crea bajo demanda y se destruye al cerrarla (`X`), así que WebView2 solo corre mientras la interfaz está abierta; cerrarla mantiene la grabación en la bandeja. **Salir** desde la bandeja marca la sesión como `CLEAN_SHUTDOWN`; las notificaciones de apagado/cierre de sesión de Windows (`WM_QUERYENDSESSION`/`WM_ENDSESSION`) también la marcan limpia. Abrir la ventana suma el árbol de procesos de WebView2 al proceso Rust (se informa aparte de la huella en bandeja).
 - **Retención** — la telemetría cruda a 1 Hz es un buffer rodante (24 h por defecto, 1–720 h); las anomalías, 30 días (0 = conservar); los incidentes y marcadores no se borran por defecto (0 = conservar). Las muestras de sensores extra se guardan `max(retención de telemetría, 48 h)`; los resúmenes horarios de sensores, 365 días; `sensor_hourly` se recalcula para las dos últimas horas completas antes de que la retención pode las filas crudas.
-- **Verdad de hardware** — los sensores vienen de LibreHardwareMonitor **v0.9.4** (la última versión con proveedor WMI; las más nuevas lo quitaron) corriendo como administrador. Sin LHM, BlackBox degrada con elegancia: `get_current_health` informa `sensorsUnavailable` y los umbrales quedan en su modo de respaldo. En laptops que no exponen RPM de ventilador ni temperatura por WMI (por ejemplo, Dell Inspiron 15 3511), `fan_load` sigue siendo un proxy de CPU sostenida y `fanRpm` queda en `null`.
+- **Verdad de hardware** — los sensores vienen de LibreHardwareMonitor corriendo como administrador mediante el proveedor que responda: el namespace WMI `ROOT\LibreHardwareMonitor` (LHM ≤ 0.9.4) o el servidor web `http://127.0.0.1:8085/data.json` (LHM ≥ 0.9.5, **Opciones → Ejecutar servidor web**); si ninguno está disponible, BlackBox recurre a las zonas térmicas ACPI. `get_current_health` informa la fuente activa en `sensorsProvider` (`wmi`, `http`, `acpi` o `none`). El worker vuelve a sondear cuando un proveedor deja de responder, así que LHM se puede reiniciar o actualizar sin reiniciar BlackBox. Sin ningún proveedor, BlackBox degrada con elegancia: `get_current_health` informa `sensorsUnavailable` y los umbrales quedan en su modo de respaldo. En laptops que no exponen RPM de ventilador ni temperatura por el proveedor (por ejemplo, Dell Inspiron 15 3511), `fan_load` sigue siendo un proxy de CPU sostenida y `fanRpm` queda en `null`. El servidor web de LHM no tiene autenticación por defecto y puede escuchar en todas las interfaces (`HTTP://+:8085/`), así que restringe el TCP 8085 a loopback con el Firewall de Windows; BlackBox solo se conecta a `127.0.0.1:8085`.
 - **Idioma de la interfaz** — la interfaz React incluye el texto completo en **inglés** y **español**. El primer arranque sigue el idioma del sistema, **Ajustes → Idioma de la interfaz** cambia al instante y la preferencia se guarda en `localStorage["blackbox.language"]`; el menú nativo de la bandeja se reetiqueta en el momento mediante el comando `set_tray_language`. Los diagnósticos grabados (mensajes de anomalías, titulares de incidentes, respuestas de Hermes) quedan tal como se capturaron.
 
 ## Huella

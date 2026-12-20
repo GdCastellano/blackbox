@@ -13,7 +13,7 @@ export const healthEn: Record<string, string> = {
   // Summary cards
   "Salud batería": "Battery health",
   "Degradación {pct}%": "Degradation {pct}%",
-  "Requiere LHM 0.9.4": "Requires LHM 0.9.4",
+  "Requiere LibreHardwareMonitor": "Requires LibreHardwareMonitor",
   "Temperatura CPU": "CPU temperature",
   "Máx {temp} °C · {count} muestras altas": "Max {temp} °C · {count} high samples",
   "Sin sensores térmicos": "No thermal sensors",

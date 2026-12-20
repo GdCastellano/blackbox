@@ -1,0 +1,18 @@
+[Unit]
+Description=BlackBox Flight Recorder Daemon (Linux/VPS, user)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/blackboxd
+Environment="BLACKBOX_DB=%h/.local/share/blackbox/blackboxd.db"
+Environment="BLACKBOX_MCP_PORT=47821"
+Restart=on-failure
+RestartSec=3
+MemoryMax=64M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/blackbox
+
+[Install]
+WantedBy=default.target

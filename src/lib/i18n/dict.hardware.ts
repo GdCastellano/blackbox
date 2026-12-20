@@ -26,7 +26,7 @@ export const hardwareEn: Record<string, string> = {
   SUAVE: "LOW",
   "{power} W · salud {health}%": "{power} W · health {health}%",
   "Salud {health}%": "Health {health}%",
-  "Requiere LHM 0.9.4": "Requires LHM 0.9.4",
+  "Requiere LibreHardwareMonitor": "Requires LibreHardwareMonitor",
 
   // Detail rows
   "Uso actual": "Current usage",

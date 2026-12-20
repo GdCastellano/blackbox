@@ -4,11 +4,18 @@ After=network.target
 
 [Service]
 Type=simple
+DynamicUser=yes
+StateDirectory=blackbox
 ExecStart=/usr/local/bin/blackboxd
-Environment=BLACKBOX_MCP_PORT=47821
-Restart=always
+Environment="BLACKBOX_DB=/var/lib/blackbox/blackboxd.db"
+Environment="BLACKBOX_MCP_PORT=47821"
+Restart=on-failure
 RestartSec=3
 MemoryMax=64M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target

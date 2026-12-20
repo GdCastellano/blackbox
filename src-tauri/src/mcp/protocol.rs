@@ -104,7 +104,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_HEALTH,
-            "description": "Último segundo capturado de telemetría: CPU %, frecuencia, RAM %, latencia de disco en ms, cola, MB/s de lectura/escritura, sensores disponibles (temperaturas y RPM del ventilador si hay proveedor WMI; pueden faltar en algunas laptops), Top 3 procesos y umbrales activos (incluye el umbral de fan_load: CPU promedio y ventana). Incluye ageSeconds y stale para saber si el dato está fresco. Solo lectura.",
+            "description": "Último segundo capturado de telemetría: CPU %, frecuencia, RAM %, latencia de disco en ms, cola, MB/s de lectura/escritura, sensores disponibles (temperaturas y RPM del ventilador vía LibreHardwareMonitor WMI o su servidor web local; pueden faltar en algunas laptops), sensorsProvider activo (wmi, http, acpi o none), Top 3 procesos y umbrales activos (incluye el umbral de fan_load: CPU promedio y ventana). Incluye ageSeconds y stale para saber si el dato está fresco. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

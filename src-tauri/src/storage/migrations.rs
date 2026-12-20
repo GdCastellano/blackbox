@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
@@ -24,6 +24,8 @@ const SCHEMA_V7: &str = include_str!("../../migrations/007_cpu_throttle.sql");
 const SCHEMA_V8: &str = include_str!("../../migrations/008_manual_bookmarks.sql");
 /// v9: per-anomaly Hermes AI analyses displayed in the UI.
 const SCHEMA_V9: &str = include_str!("../../migrations/009_hermes_analyses.sql");
+/// v10: active sensor provider (WMI / HTTP / ACPI) for get_current_health.
+const SCHEMA_V10: &str = include_str!("../../migrations/010_sensor_runtime.sql");
 
 /// Applies pending migrations inside a transaction. The SQL files themselves
 /// set `PRAGMA user_version`.
@@ -85,6 +87,11 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
         tx.execute_batch(SCHEMA_V9)?;
         tx.commit()?;
     }
+    if version < 10 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V10)?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -115,6 +122,7 @@ mod tests {
             "learned_rule_corroborations",
             "sensor_samples",
             "sensor_hourly",
+            "sensor_runtime",
         ] {
             let count: i64 = conn
                 .query_row(

@@ -738,6 +738,32 @@ pub fn latest_sensor_samples(conn: &Connection) -> AppResult<(Option<i64>, Vec<E
     Ok((Some(ts), rows))
 }
 
+/// Persists the active sensor provider (single row) for `get_current_health`.
+pub fn upsert_sensor_provider(
+    conn: &Connection,
+    provider: &str,
+    updated_at: i64,
+) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO sensor_runtime (id, provider, updated_at) VALUES (1, ?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, updated_at = excluded.updated_at",
+        params![provider, updated_at],
+    )?;
+    Ok(())
+}
+
+/// Latest reported sensor provider (`wmi`, `http`, `acpi` or `none`) and when
+/// it was observed.
+pub fn latest_sensor_provider(conn: &Connection) -> AppResult<Option<(String, i64)>> {
+    conn.query_row(
+        "SELECT provider, updated_at FROM sensor_runtime WHERE id = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 /// Recomputes the hourly rollups for the last two completed hours (plus the
 /// current partial hour is excluded until it ends). Idempotent; called from
 /// the collector maintenance pass.

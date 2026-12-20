@@ -254,7 +254,7 @@ export function HealthView({
               sub={
                 battery?.degradationPct != null
                   ? t("Degradación {pct}%", { pct: fmtNum(battery.degradationPct, 2) })
-                  : t("Requiere LHM 0.9.4")
+                  : t("Requiere LibreHardwareMonitor")
               }
             />
             <Card

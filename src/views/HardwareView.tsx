@@ -275,7 +275,7 @@ export function HardwareView({
             : `${batPower.toFixed(1)} W`
           : batHealth != null
             ? t("Salud {health}%", { health: batHealth })
-            : t("Requiere LHM 0.9.4"),
+            : t("Requiere LibreHardwareMonitor"),
       loadRatio: batCharge != null ? batCharge / 100 : 0,
     },
   };
