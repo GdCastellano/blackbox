@@ -6,6 +6,7 @@ pub mod pdh;
 pub mod processes;
 pub mod sensors;
 
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{
     GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
@@ -45,9 +46,35 @@ pub fn read_commit_memory() -> Option<CommitMemory> {
     })
 }
 
+/// Maps the Win32 `ACLineStatus` byte: 0 = offline (battery), 1 = online (AC),
+/// 255 = unknown.
+fn ac_online_from_status(raw: u8) -> Option<bool> {
+    match raw {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// AC line state sampled on every 1 Hz tick. `None` when Windows reports an
+/// unknown status or the API call fails.
+pub fn read_ac_online() -> Option<bool> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    ac_online_from_status(status.ACLineStatus)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_ac_line_status_bytes() {
+        assert_eq!(ac_online_from_status(0), Some(false));
+        assert_eq!(ac_online_from_status(1), Some(true));
+        assert_eq!(ac_online_from_status(255), None);
+        assert_eq!(ac_online_from_status(2), None);
+    }
 
     #[test]
     fn commit_memory_is_readable() {

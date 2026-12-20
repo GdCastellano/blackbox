@@ -34,6 +34,9 @@ pub struct Sample {
     pub cpu_temp_c: Option<f64>,
     pub ssd_temp_c: Option<f64>,
     pub fan_rpm: Option<f64>,
+    /// AC power source sampled with the tick (`Some(true)` = plugged in,
+    /// `Some(false)` = battery, `None` = unknown).
+    pub ac_online: Option<bool>,
 }
 
 impl Sample {

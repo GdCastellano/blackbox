@@ -247,7 +247,7 @@ fn read_acpi(conn: &WMIConnection) -> Option<SensorReading> {
         if let Some(raw) = number_field(row, "CurrentTemperature") {
             // CurrentTemperature is in tenths of Kelvin.
             let celsius = raw / 10.0 - 273.15;
-            if (0.0..=150.0).contains(&celsius) {
+            if valid_temperature(celsius).is_some() {
                 temps.push(celsius);
             }
         }
@@ -299,6 +299,31 @@ fn max_temp(values: &[f64]) -> Option<f64> {
             _ => Some(v),
         })
         .map(|v| (v * 10.0).round() / 10.0)
+}
+
+/// Rejects readings that hardware monitor providers use as sentinels for a
+/// missing or failed read (for example 0 °C on laptops without a working EC
+/// driver) and values outside physically plausible ranges.
+fn valid_sensor_value(sensor_type: &str, value: f64) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    match sensor_type {
+        "Temperature" => valid_temperature(value).is_some(),
+        "Fan" => value > 0.0 && value < 20_000.0,
+        "Clock" => value > 0.0 && value <= 10_000.0,
+        "Voltage" => value > 0.0 && value <= 30.0,
+        "Load" | "Level" => (0.0..=100.0).contains(&value),
+        "Power" => value.abs() <= 1_000.0,
+        "Energy" => (0.0..=1_000_000.0).contains(&value),
+        _ => true,
+    }
+}
+
+/// Temperatures of 0 °C or below (and implausible values above 150 °C) are
+/// treated as missing readings rather than real data.
+pub(crate) fn valid_temperature(value: f64) -> Option<f64> {
+    (value.is_finite() && value > 0.0 && value <= 150.0).then_some(value)
 }
 
 /// Curated extra sensors persisted for multi-day audits (key, label, unit).
@@ -383,26 +408,25 @@ pub fn parse_lhm_rows(rows: &[HashMap<String, Variant>]) -> SensorReading {
         let raw_name = string_field(row, "Name").unwrap_or_default();
         let name = raw_name.to_ascii_lowercase();
 
-        if value.is_finite() {
-            let identifier = string_field(row, "Identifier").unwrap_or_default();
-            if let Some((key, label, unit)) = classify_extra(&identifier, &raw_name, &sensor_type) {
-                if !extras.iter().any(|existing| existing.key == key) {
-                    extras.push(ExtraSensor {
-                        key: key.to_string(),
-                        name: label.to_string(),
-                        sensor_type: sensor_type.clone(),
-                        unit: unit.to_string(),
-                        value: round3(value),
-                    });
-                }
+        if !valid_sensor_value(&sensor_type, value) {
+            continue;
+        }
+
+        let identifier = string_field(row, "Identifier").unwrap_or_default();
+        if let Some((key, label, unit)) = classify_extra(&identifier, &raw_name, &sensor_type) {
+            if !extras.iter().any(|existing| existing.key == key) {
+                extras.push(ExtraSensor {
+                    key: key.to_string(),
+                    name: label.to_string(),
+                    sensor_type: sensor_type.clone(),
+                    unit: unit.to_string(),
+                    value: round3(value),
+                });
             }
         }
 
         match sensor_type.as_str() {
             "Temperature" => {
-                if !(0.0..=150.0).contains(&value) {
-                    continue;
-                }
                 if contains_any(&name, &["ssd", "nvme", "drive", "disk", "hdd"]) {
                     ssd_temps.push(value);
                 } else if contains_any(
@@ -412,11 +436,7 @@ pub fn parse_lhm_rows(rows: &[HashMap<String, Variant>]) -> SensorReading {
                     cpu_temps.push(value);
                 }
             }
-            "Fan" => {
-                if value > 0.0 && value < 20_000.0 {
-                    fans.push(value);
-                }
-            }
+            "Fan" => fans.push(value),
             _ => {}
         }
     }
@@ -479,6 +499,53 @@ mod tests {
         let reading = parse_lhm_rows(&rows);
         assert_eq!(reading, SensorReading::default());
         assert!(!reading.is_available());
+    }
+
+    #[test]
+    fn rejects_zero_temperatures_and_zero_clock_extras() {
+        let rows = vec![
+            row_with_id(
+                "CPU Package",
+                "Temperature",
+                "/intelcpu/0/temperature/6",
+                Variant::R4(0.0),
+            ),
+            row_with_id(
+                "CPU Package",
+                "Temperature",
+                "/intelcpu/0/temperature/6",
+                Variant::R4(-1.0),
+            ),
+            row_with_id(
+                "CPU Package",
+                "Temperature",
+                "/intelcpu/0/temperature/6",
+                Variant::R4(150.1),
+            ),
+            row_with_id("CPU Package", "Power", "/intelcpu/0/power/0", Variant::R4(12.0)),
+            row_with_id("CPU Core #1", "Clock", "/intelcpu/0/clock/1", Variant::R4(0.0)),
+            row("CPU Fan", "Fan", Variant::R4(0.0)),
+        ];
+        let reading = parse_lhm_rows(&rows);
+        assert_eq!(
+            reading.cpu_temp_c, None,
+            "0 °C and out-of-range temperatures must be rejected"
+        );
+        assert_eq!(reading.fan_rpm, None);
+        let keys: Vec<&str> = reading.extras.iter().map(|e| e.key.as_str()).collect();
+        assert!(!keys.contains(&"cpu_package_temp_c"));
+        assert!(!keys.contains(&"cpu_core_clock_mhz"));
+        assert!(keys.contains(&"cpu_package_power_w"));
+    }
+
+    #[test]
+    fn valid_temperature_rejects_zero_and_out_of_range_boundaries() {
+        assert_eq!(valid_temperature(0.0), None);
+        assert_eq!(valid_temperature(-0.1), None);
+        assert_eq!(valid_temperature(0.1), Some(0.1));
+        assert_eq!(valid_temperature(150.0), Some(150.0));
+        assert_eq!(valid_temperature(150.1), None);
+        assert_eq!(valid_temperature(f64::NAN), None);
     }
 
     fn row_with_id(name: &str, sensor_type: &str, identifier: &str, value: Variant) -> HashMap<String, Variant> {

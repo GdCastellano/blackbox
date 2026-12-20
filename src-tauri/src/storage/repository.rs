@@ -9,12 +9,12 @@ use serde_json::Value as JsonValue;
 use crate::error::AppResult;
 use crate::models::*;
 
-const SAMPLE_COLUMNS: &str = "id, session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm";
+const SAMPLE_COLUMNS: &str = "id, session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online";
 
-const SAMPLE_FIELDS: &str = "session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm";
+const SAMPLE_FIELDS: &str = "session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online";
 
 const SAMPLE_PLACEHOLDERS: &str =
-    "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18";
+    "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19";
 
 const ANOMALY_COLUMNS: &str = "id, session_id, kind, severity, started_at, peak_at, ended_at, value, threshold, unit, score, message, top_process_name, top_process_pid, sample_id, context_json";
 
@@ -52,6 +52,7 @@ fn sample_from_row(row: &Row<'_>) -> rusqlite::Result<Sample> {
         cpu_temp_c: row.get(16)?,
         ssd_temp_c: row.get(17)?,
         fan_rpm: row.get(18)?,
+        ac_online: row.get(19)?,
     })
 }
 
@@ -284,6 +285,7 @@ pub fn insert_sample_tx(
             sample.cpu_temp_c,
             sample.ssd_temp_c,
             sample.fan_rpm,
+            sample.ac_online,
         ],
     )?;
     let sample_id = tx.last_insert_rowid();
@@ -556,10 +558,10 @@ pub fn freeze_incident_window(
     let samples = conn.execute(
         "INSERT INTO incident_samples (incident_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct,
             disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s,
-            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm)
+            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online)
          SELECT ?1, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct,
             disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s,
-            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm
+            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online
          FROM samples
          WHERE session_id = ?2 AND ts >= ?3 AND ts <= ?4
          ORDER BY ts ASC",
@@ -605,7 +607,7 @@ pub fn latest_incident(conn: &Connection) -> AppResult<Option<Incident>> {
 /// because they belong to the incident copy, not to the live stream.
 pub fn get_incident_samples(conn: &Connection, incident_id: i64) -> AppResult<Vec<Sample>> {
     let sql = format!(
-        "SELECT id, 0 AS session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm
+        "SELECT id, 0 AS session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online
          FROM incident_samples WHERE incident_id = ?1 ORDER BY ts ASC, id ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -1038,6 +1040,37 @@ mod tests {
         let latest = fetch_latest_sample(&conn).unwrap().unwrap();
         assert_eq!(latest.ts, 2_000);
         assert_eq!(latest.cpu_pct, 10.0);
+    }
+
+    #[test]
+    fn sample_power_source_roundtrips_and_freezes_into_incidents() {
+        let mut conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        for (ts, ac_online) in [(10_000, Some(false)), (11_000, Some(true)), (12_000, None)] {
+            let mut s = sample(ts, 10.0);
+            s.ac_online = ac_online;
+            insert_sample_tx(&mut conn, session_id, &s, &[]).unwrap();
+        }
+        let samples = fetch_samples_range(&conn, session_id, 10_000, 12_000).unwrap();
+        let values: Vec<Option<bool>> = samples.iter().map(|s| s.ac_online).collect();
+        assert_eq!(values, vec![Some(false), Some(true), None]);
+
+        let incident = Incident {
+            session_id,
+            detected_at: 30_000,
+            last_heartbeat_at: 12_000,
+            window_start_at: 10_000,
+            kind: "sudden_shutdown".into(),
+            headline: "test".into(),
+            summary: serde_json::json!({}),
+            created_at: 30_000,
+            ..Incident::default()
+        };
+        let incident_id = insert_incident(&conn, &incident).unwrap();
+        freeze_incident_window(&conn, incident_id, session_id, 10_000, 12_000).unwrap();
+        let frozen = get_incident_samples(&conn, incident_id).unwrap();
+        let frozen_values: Vec<Option<bool>> = frozen.iter().map(|s| s.ac_online).collect();
+        assert_eq!(frozen_values, vec![Some(false), Some(true), None]);
     }
 
     #[test]

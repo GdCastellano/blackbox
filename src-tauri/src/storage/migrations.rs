@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
@@ -26,6 +26,8 @@ const SCHEMA_V8: &str = include_str!("../../migrations/008_manual_bookmarks.sql"
 const SCHEMA_V9: &str = include_str!("../../migrations/009_hermes_analyses.sql");
 /// v10: crypto_mining anomaly kind + mining detector settings.
 const SCHEMA_V10: &str = include_str!("../../migrations/010_crypto_mining.sql");
+/// v11: 1 Hz AC power source (`ac_online`) on samples and incident copies.
+const SCHEMA_V11: &str = include_str!("../../migrations/011_power_source.sql");
 
 /// Applies pending migrations inside a transaction. The SQL files themselves
 /// set `PRAGMA user_version`.
@@ -101,6 +103,11 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
         })();
         let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
         result?;
+    }
+    if version < 11 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V11)?;
+        tx.commit()?;
     }
     Ok(())
 }
@@ -650,5 +657,52 @@ mod tests {
             .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
             .unwrap();
         assert_eq!(foreign_keys, 1, "foreign_keys must be restored after v10");
+    }
+
+    #[test]
+    fn v10_database_upgrades_to_v11_adding_ac_online_columns() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for schema in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+            SCHEMA_V8, SCHEMA_V9, SCHEMA_V10,
+        ] {
+            conn.execute_batch(schema).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1000, 1000, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO samples (id, session_id, ts, cpu_pct, ram_used_gb, ram_pct)
+             VALUES (7, 1, 5000, 10.0, 8.0, 50.0)",
+            [],
+        )
+        .unwrap();
+        apply(&mut conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 11);
+        for table in ["samples", "incident_samples"] {
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+            let columns: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert!(
+                columns.iter().any(|name| name == "ac_online"),
+                "{table} must have ac_online after v11"
+            );
+        }
+        let existing: Option<bool> = conn
+            .query_row("SELECT ac_online FROM samples WHERE id = 7", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(existing, None, "pre-migration samples keep ac_online NULL");
     }
 }

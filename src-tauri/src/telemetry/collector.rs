@@ -33,8 +33,8 @@ use crate::storage::{repository, retention, Db};
 use super::mining::MiningHit;
 use super::pdh::DiskSampler;
 use super::processes::SysinfoSampler;
-use super::sensors::SensorHandle;
-use super::read_commit_memory;
+use super::sensors::{valid_temperature, SensorHandle};
+use super::{read_ac_online, read_commit_memory};
 
 pub const EVENT_TICK: &str = "blackbox://tick";
 pub const EVENT_ANOMALY: &str = "blackbox://anomaly";
@@ -89,6 +89,7 @@ impl Sampler {
         let disk = self.disk.sample();
         let sensors = self.sensors.latest();
         let commit = read_commit_memory();
+        let ac_online = read_ac_online();
 
         let sample = Sample {
             id: 0,
@@ -107,9 +108,13 @@ impl Sampler {
             disk_read_mb_s: disk.disk_read_mb_s.map(round2),
             disk_write_mb_s: disk.disk_write_mb_s.map(round2),
             disk_busy_pct: disk.disk_busy_pct.map(round2),
-            cpu_temp_c: sensors.cpu_temp_c.map(round1),
-            ssd_temp_c: sensors.ssd_temp_c.map(round1),
-            fan_rpm: sensors.fan_rpm.map(round1),
+            cpu_temp_c: sensors.cpu_temp_c.and_then(valid_temperature).map(round1),
+            ssd_temp_c: sensors.ssd_temp_c.and_then(valid_temperature).map(round1),
+            fan_rpm: sensors
+                .fan_rpm
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .map(round1),
+            ac_online,
         };
         (
             sample,
