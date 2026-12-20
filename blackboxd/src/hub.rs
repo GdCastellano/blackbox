@@ -31,6 +31,10 @@ pub fn curl_header_config(token: &str) -> Option<String> {
 }
 
 pub fn build_hub_payload(hostname: &str, job: &HubJob) -> Value {
+    build_hub_payload_with_group(hostname, None, job)
+}
+
+pub fn build_hub_payload_with_group(hostname: &str, group: Option<&str>, job: &HubJob) -> Value {
     let mut payload = json!({
         "machineId": hostname,
         "hostname": hostname,
@@ -45,14 +49,19 @@ pub fn build_hub_payload(hostname: &str, job: &HubJob) -> Value {
         "cpuTempC": job.cpu_temp_c,
         "topProcess": job.top_process,
     });
-    if let (Some(obj), Some(anom)) = (payload.as_object_mut(), job.anomaly.as_ref()) {
-        obj.insert("anomaly".into(), anom.clone());
+    if let Some(obj) = payload.as_object_mut() {
+        if let Some(g) = group.map(str::trim).filter(|g| !g.is_empty()) {
+            obj.insert("group".into(), json!(g));
+        }
+        if let Some(anom) = job.anomaly.as_ref() {
+            obj.insert("anomaly".into(), anom.clone());
+        }
     }
     payload
 }
 
-pub fn push_to_hub(url: &str, token: &str, hostname: &str, job: &HubJob) {
-    let payload = build_hub_payload(hostname, job);
+pub fn push_to_hub(url: &str, token: &str, hostname: &str, group: Option<&str>, job: &HubJob) {
+    let payload = build_hub_payload_with_group(hostname, group, job);
     let Some(header_config) = curl_header_config(token) else {
         return;
     };
@@ -97,11 +106,16 @@ pub fn enqueue_hub_job(tx: &SyncSender<HubJob>, job: HubJob) {
     }
 }
 
-pub fn start_hub_worker(url: String, token: String, hostname: String) -> SyncSender<HubJob> {
+pub fn start_hub_worker(
+    url: String,
+    token: String,
+    hostname: String,
+    group: Option<String>,
+) -> SyncSender<HubJob> {
     let (tx, rx) = sync_channel::<HubJob>(HUB_QUEUE_CAPACITY);
     thread::spawn(move || {
         for job in rx {
-            push_to_hub(&url, &token, &hostname, &job);
+            push_to_hub(&url, &token, &hostname, group.as_deref(), &job);
         }
     });
     tx

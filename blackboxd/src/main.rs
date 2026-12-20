@@ -355,8 +355,17 @@ fn run_daemon() {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let hub_group = std::env::var("BLACKBOX_GROUP")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let hub_tx = match (hub_url, hub_token) {
-        (Some(url), Some(token)) => Some(start_hub_worker(url, token, state.hostname.clone())),
+        (Some(url), Some(token)) => Some(start_hub_worker(
+            url,
+            token,
+            state.hostname.clone(),
+            hub_group,
+        )),
         _ => None,
     };
 

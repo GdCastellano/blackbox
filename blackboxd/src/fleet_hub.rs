@@ -23,6 +23,7 @@ const OFFLINE_AFTER_MS: i64 = 30_000;
 pub struct IngestPayload {
     pub machine_id: String,
     pub hostname: String,
+    pub group: Option<String>,
     pub os: Option<String>,
     pub cpu_pct: Option<f64>,
     pub ram_pct: Option<f64>,
@@ -41,6 +42,7 @@ pub struct IngestPayload {
 pub struct MachineState {
     pub machine_id: String,
     pub hostname: String,
+    pub group: String,
     pub os: String,
     pub cpu_pct: f64,
     pub ram_pct: f64,
@@ -61,6 +63,7 @@ pub struct FleetAnomaly {
     pub ts: i64,
     pub machine_id: String,
     pub hostname: String,
+    pub group: String,
     pub kind: String,
     pub severity: String,
     pub message: String,
@@ -92,11 +95,20 @@ impl FleetStore {
             "healthy"
         };
 
+        let group = payload
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .unwrap_or("General")
+            .to_string();
+
         self.machines.insert(
             payload.machine_id.clone(),
             MachineState {
                 machine_id: payload.machine_id.clone(),
                 hostname: payload.hostname.clone(),
+                group: group.clone(),
                 os: payload.os.unwrap_or_else(|| "unknown".to_string()),
                 cpu_pct: cpu,
                 ram_pct: ram,
@@ -132,6 +144,7 @@ impl FleetStore {
                 ts: now,
                 machine_id: payload.machine_id,
                 hostname: payload.hostname,
+                group,
                 kind,
                 severity,
                 message,
@@ -278,6 +291,10 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
   h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
   .sub { color: #9ca3af; font-size: 13px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+  .fbtn { background: #111827; color: #9ca3af; border: 1px solid #1f2937; border-radius: 999px; padding: 5px 12px; font-size: 12px; cursor: pointer; }
+  .fbtn.active { background: rgba(16,185,129,.15); color: #34d399; border-color: rgba(16,185,129,.4); font-weight: 600; }
+  .gtag { font-size: 10px; padding: 2px 7px; border-radius: 4px; background: #1f2937; color: #cbd5e1; margin-left: 6px; font-weight: 500; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; margin-bottom: 28px; }
   .card { background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 16px; }
   .row { display: flex; justify-content: space-between; align-items: center; }
@@ -305,25 +322,34 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
     </div>
     <div class="sub" id="summary">Conectando...</div>
   </div>
+  <div class="filters" id="filters"></div>
   <div class="grid" id="grid"></div>
   <div class="feed">
     <div style="font-weight:600;margin-bottom:8px;">Anomalías recientes</div>
     <div id="anomalies" class="sub">Sin anomalías registradas.</div>
   </div>
   <script>
+    let activeGroup = 'Todos';
     const fmt = (v, s) => (typeof v === 'number' && isFinite(v)) ? Math.round(v) + s : '--';
+    function setGroup(g) { activeGroup = g; refresh(); }
     async function refresh() {
       try {
         const res = await fetch('/api/fleet');
         const data = await res.json();
-        const machines = data.machines || [];
+        const allMachines = data.machines || [];
+        const groups = ['Todos', ...Array.from(new Set(allMachines.map(m => m.group || 'General'))).sort()];
+        if (!groups.includes(activeGroup)) activeGroup = 'Todos';
+        document.getElementById('filters').innerHTML = groups.map(g =>
+          `<button class="fbtn ${g === activeGroup ? 'active' : ''}" onclick="setGroup('${g.replace(/'/g, "\\'")}')">${g}</button>`
+        ).join('');
+        const machines = activeGroup === 'Todos' ? allMachines : allMachines.filter(m => (m.group || 'General') === activeGroup);
         const online = machines.filter(m => m.status !== 'offline').length;
         document.getElementById('summary').textContent = `${online}/${machines.length} máquinas en línea`;
         const grid = document.getElementById('grid');
         grid.innerHTML = machines.map(m => `
           <div class="card">
             <div class="row">
-              <span class="host">${m.hostname}</span>
+              <div><span class="host">${m.hostname}</span><span class="gtag">${m.group || 'General'}</span></div>
               <span class="badge ${m.status}">${m.status}</span>
             </div>
             <div class="metrics">
@@ -337,11 +363,13 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
             </div>
           </div>
         `).join('') || '<div class="sub">Esperando heartbeats en POST /ingest...</div>';
-        const anoms = data.anomalies || [];
+        const allAnoms = data.anomalies || [];
+        const anoms = activeGroup === 'Todos' ? allAnoms : allAnoms.filter(a => (a.group || 'General') === activeGroup);
         const aEl = document.getElementById('anomalies');
         aEl.innerHTML = anoms.length ? anoms.slice(0, 15).map(a => `
           <div class="aitem">
             <span class="badge ${a.severity}">${a.severity}</span>
+            <span class="gtag">${a.group || 'General'}</span>
             <strong>${a.hostname}</strong> · ${a.kind}: ${a.message}
           </div>
         `).join('') : '<div class="sub">Sin anomalías registradas.</div>';
@@ -364,6 +392,7 @@ mod tests {
             IngestPayload {
                 machine_id: "vps-1".into(),
                 hostname: "vps-1".into(),
+                group: Some("Pagos".into()),
                 os: Some("linux".into()),
                 cpu_pct: Some(22.0),
                 ram_pct: Some(45.0),
@@ -380,6 +409,7 @@ mod tests {
         );
         let snap = store.snapshot(15_000);
         assert_eq!(snap["machines"][0]["status"], "healthy");
+        assert_eq!(snap["machines"][0]["group"], "Pagos");
 
         let stale = store.snapshot(50_000);
         assert_eq!(stale["machines"][0]["status"], "offline");
@@ -392,6 +422,7 @@ mod tests {
             IngestPayload {
                 machine_id: "pc-casa".into(),
                 hostname: "pc-casa".into(),
+                group: None,
                 os: Some("windows".into()),
                 cpu_pct: Some(97.0),
                 ram_pct: Some(60.0),
