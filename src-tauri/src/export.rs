@@ -47,9 +47,57 @@ fn escape_html(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Human-readable label for the stored power-source enum. `None` stays an
+/// explicit dash so unknown pre-v11 or unavailable readings are not guessed.
+fn power_source_label(value: Option<&str>) -> &'static str {
+    match value {
+        Some("ac") => "AC",
+        Some("battery") => "Batería",
+        _ => "—",
+    }
+}
+
+fn power_change_when(before_ms: i64) -> String {
+    if before_ms <= 1_000 {
+        "en el último segundo".to_string()
+    } else {
+        format!(
+            "{} s antes del latido",
+            (before_ms as f64 / 1000.0).round() as i64
+        )
+    }
+}
+
+/// Power-source line for the local exports. Returns `None` for older incidents
+/// that have no `powerSource` block in their summary.
+fn power_source_line(summary: &JsonValue) -> Option<String> {
+    let power = summary.get("powerSource")?;
+    let mut line = format!(
+        "Fuente de energía al último latido: {}",
+        power_source_label(power.get("atHeartbeat").and_then(JsonValue::as_str))
+    );
+    if let Some(change) = power.get("lastChange").filter(|value| value.is_object()) {
+        let from = power_source_label(change.get("from").and_then(JsonValue::as_str));
+        let to = power_source_label(change.get("to").and_then(JsonValue::as_str));
+        let before_ms = change
+            .get("beforeLastHeartbeatMs")
+            .and_then(JsonValue::as_i64)
+            .unwrap_or(0)
+            .max(0);
+        line.push_str(&format!(
+            "; último cambio: {from} → {to} ({})",
+            power_change_when(before_ms)
+        ));
+    }
+    Some(line)
+}
+
 pub fn build_incident_html(detail: &IncidentDetail, exported_at: i64) -> String {
     let inc = &detail.incident;
     let peaks = &inc.summary["peaks"];
+    let power_line = power_source_line(&inc.summary)
+        .map(|line| format!("<p class=\"muted\">{}</p>", escape_html(&line)))
+        .unwrap_or_default();
     let mut rows = String::new();
     for event in &detail.events {
         rows.push_str(&format!(
@@ -104,6 +152,7 @@ pub fn build_incident_html(detail: &IncidentDetail, exported_at: i64) -> String 
   <div class="wrap">
     <h1>BlackBox — {headline}</h1>
     <div class="muted">Incidente #{id} · Sesión #{session} · Detectado {detected} · Exportado {exported}</div>
+    {power_line}
     <div class="grid">
       <div class="card"><div class="muted">CPU pico</div><div class="val">{cpu}%</div></div>
       <div class="card"><div class="muted">RAM pico</div><div class="val">{ram}%</div></div>
@@ -199,7 +248,11 @@ pub fn build_incident_markdown(detail: &IncidentDetail, exported_at: i64) -> Str
         format_local(incident.window_start_at),
         format_local(incident.last_heartbeat_at)
     ));
-    out.push_str(&format!("- Muestras congeladas: {}\n\n", detail.samples.len()));
+    out.push_str(&format!("- Muestras congeladas: {}\n", detail.samples.len()));
+    if let Some(line) = power_source_line(summary) {
+        out.push_str(&format!("- {line}\n"));
+    }
+    out.push('\n');
 
     out.push_str("## Picos de la ventana\n\n");
     out.push_str("| Métrica | Valor |\n| --- | ---: |\n");
@@ -256,9 +309,14 @@ pub fn build_incident_markdown(detail: &IncidentDetail, exported_at: i64) -> Str
         out.push_str("_Sin muestras en la ventana._\n");
     } else {
         out.push_str(
-            "| Hora | CPU % | RAM % | Disco ms | Cola | Lect MB/s | Escr MB/s | Proceso top (CPU) |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n",
+            "| Hora | CPU % | RAM % | Fuente | Disco ms | Cola | Lect MB/s | Escr MB/s | Proceso top (CPU) |\n| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |\n",
         );
         for sample in &timeline {
+            let power = power_source_label(
+                sample
+                    .ac_online
+                    .map(|ac_online| if ac_online { "ac" } else { "battery" }),
+            );
             let top_cpu = processes_by_ts
                 .get(&sample.ts)
                 .and_then(|list| {
@@ -269,10 +327,11 @@ pub fn build_incident_markdown(detail: &IncidentDetail, exported_at: i64) -> Str
                 .map(|p| format!("{} ({} %)", md_cell(&p.name), fmt_opt(Some(p.cpu_pct), 1)))
                 .unwrap_or_else(|| "—".to_string());
             out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 format_local(sample.ts),
                 fmt_opt(Some(sample.cpu_pct), 1),
                 fmt_opt(Some(sample.ram_pct), 1),
+                power,
                 fmt_opt(sample.disk_latency_ms, 0),
                 fmt_opt(sample.disk_queue_length, 2),
                 fmt_opt(sample.disk_read_mb_s, 2),
@@ -358,7 +417,11 @@ mod tests {
                 "peaks": {"cpuPct": 22.5, "ramPct": 61.9, "diskLatencyMs": 773.0, "diskQueueLength": 14.0, "temperatureC": null},
                 "topProcessesAtHeartbeat": [
                     {"pid": 4242, "name": "SearchIndexer.exe", "cpuPct": 18.0, "ramMb": 210.5, "diskReadMbS": 1.2, "diskWriteMbS": 0.8}
-                ]
+                ],
+                "powerSource": {
+                    "atHeartbeat": "ac",
+                    "lastChange": {"from": "battery", "to": "ac", "at": last_hb, "beforeLastHeartbeatMs": 0}
+                }
             }),
             created_at: last_hb + 120_000,
         };
@@ -373,6 +436,7 @@ mod tests {
                 disk_queue_length: Some(0.1),
                 disk_read_mb_s: Some(42.0),
                 disk_write_mb_s: Some(30.0),
+                ac_online: Some(false),
                 ..Default::default()
             },
             Sample {
@@ -385,6 +449,7 @@ mod tests {
                 disk_queue_length: Some(14.0),
                 disk_read_mb_s: Some(1.2),
                 disk_write_mb_s: Some(0.8),
+                ac_online: Some(true),
                 ..Default::default()
             },
         ];
@@ -426,7 +491,21 @@ mod tests {
         let parsed: JsonValue = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed["incident"]["id"], 3);
         assert_eq!(parsed["incident"]["kind"], "sudden_shutdown");
+        assert_eq!(
+            parsed["incident"]["summary"]["powerSource"]["atHeartbeat"],
+            "ac"
+        );
+        assert_eq!(
+            parsed["incident"]["summary"]["powerSource"]["lastChange"]["from"],
+            "battery"
+        );
+        assert_eq!(
+            parsed["incident"]["summary"]["powerSource"]["lastChange"]["beforeLastHeartbeatMs"],
+            0
+        );
         assert_eq!(parsed["samples"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["samples"][0]["acOnline"], false);
+        assert_eq!(parsed["samples"][1]["acOnline"], true);
         assert_eq!(parsed["topProcesses"][0]["name"], "SearchIndexer.exe");
         assert_eq!(parsed["events"][0]["eventId"], 41);
         assert_eq!(parsed["exportedAt"], 1_797_612_200_000i64);
@@ -441,6 +520,11 @@ mod tests {
         assert!(md.contains("| CPU | 22.5 % |"));
         assert!(md.contains("| Latencia de disco | 773.0 ms |"));
         assert!(md.contains("| Temperatura | — °C |"));
+        assert!(md.contains(
+            "Fuente de energía al último latido: AC; último cambio: Batería → AC (en el último segundo)"
+        ));
+        assert!(md.contains("| Batería |"), "timeline must show battery before plugging in");
+        assert!(md.contains("| AC |"), "timeline must show AC at the heartbeat");
         assert!(md.contains("SearchIndexer.exe"));
         assert!(
             md.contains("SearchIndexer.exe (18.0 %)"),
@@ -451,6 +535,15 @@ mod tests {
         assert!(md.contains("BugcheckCode=0"));
         assert!(md.contains("\\|"), "pipes inside event messages must be escaped");
         assert!(md.contains("Generado por BlackBox"));
+    }
+
+    #[test]
+    fn html_export_includes_power_source_line() {
+        let detail = fixture();
+        let html = build_incident_html(&detail, 1_797_612_200_000);
+        assert!(html.contains(
+            "Fuente de energía al último latido: AC; último cambio: Batería → AC (en el último segundo)"
+        ));
     }
 
     #[test]

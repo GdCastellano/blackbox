@@ -74,6 +74,44 @@ fn max_opt<T: Copy + PartialOrd>(values: impl Iterator<Item = T>) -> Option<T> {
     })
 }
 
+fn power_source_name(ac_online: Option<bool>) -> Option<&'static str> {
+    match ac_online {
+        Some(true) => Some("ac"),
+        Some(false) => Some("battery"),
+        None => None,
+    }
+}
+
+/// Power source at the last heartbeat and the most recent AC/battery change
+/// inside the frozen window. `beforeLastHeartbeatMs` lets consumers flag
+/// freezes that line up with plugging or unplugging the charger.
+fn power_source_summary(samples: &[Sample], last_heartbeat_at: i64) -> JsonValue {
+    let mut previous: Option<&'static str> = None;
+    let mut last_change: Option<JsonValue> = None;
+    for sample in samples {
+        let Some(current) = power_source_name(sample.ac_online) else {
+            continue;
+        };
+        if let Some(from) = previous {
+            if from != current {
+                last_change = Some(json!({
+                    "from": from,
+                    "to": current,
+                    "at": sample.ts,
+                    "beforeLastHeartbeatMs": (last_heartbeat_at - sample.ts).max(0),
+                }));
+            }
+        }
+        previous = Some(current);
+    }
+    json!({
+        "atHeartbeat": samples
+            .last()
+            .and_then(|sample| power_source_name(sample.ac_online)),
+        "lastChange": last_change,
+    })
+}
+
 /// Summary stored in `incidents.summary_json`: last sample, top processes at
 /// the heartbeat and the peaks of the frozen window.
 pub fn build_summary(
@@ -131,6 +169,7 @@ pub fn build_summary(
         "downtimeMs": (detected_at - last_heartbeat_at).max(0),
         "lastSample": last_sample.and_then(|s| serde_json::to_value(s).ok()),
         "topProcessesAtHeartbeat": sorted_top.into_iter().map(process_json).collect::<Vec<_>>(),
+        "powerSource": power_source_summary(samples, last_heartbeat_at),
         "peaks": {
             "cpuPct": peak_cpu.map(round2),
             "ramPct": peak_ram.map(round2),
@@ -452,6 +491,71 @@ mod tests {
         assert!(detect_on_startup(&mut conn, &Settings::default(), last_ts + 2_000, Some(9_000_000))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn summary_marks_power_source_and_last_change_before_heartbeat() {
+        let powered = |ts: i64, ac: Option<bool>| {
+            let mut value = sample(ts, 10.0, 50.0, Some(1.0));
+            value.ac_online = ac;
+            value
+        };
+
+        // Charger plugged in during the last sampled second.
+        let samples = vec![
+            powered(10_000, Some(false)),
+            powered(11_000, Some(false)),
+            powered(12_000, Some(true)),
+        ];
+        let summary = build_summary(&samples, &[], 10_000, 12_000, 20_000);
+        assert_eq!(summary["powerSource"]["atHeartbeat"], "ac");
+        assert_eq!(summary["powerSource"]["lastChange"]["from"], "battery");
+        assert_eq!(summary["powerSource"]["lastChange"]["to"], "ac");
+        assert_eq!(summary["powerSource"]["lastChange"]["at"], 12_000);
+        assert_eq!(
+            summary["powerSource"]["lastChange"]["beforeLastHeartbeatMs"], 0
+        );
+
+        // One second before the heartbeat, and only the latest transition counts.
+        let samples = vec![
+            powered(8_000, Some(true)),
+            powered(9_000, Some(false)),
+            powered(10_000, Some(true)),
+            powered(11_000, Some(false)),
+        ];
+        let summary = build_summary(&samples, &[], 8_000, 11_000, 20_000);
+        assert_eq!(summary["powerSource"]["atHeartbeat"], "battery");
+        assert_eq!(summary["powerSource"]["lastChange"]["from"], "ac");
+        assert_eq!(summary["powerSource"]["lastChange"]["to"], "battery");
+        assert_eq!(summary["powerSource"]["lastChange"]["at"], 11_000);
+        assert_eq!(
+            summary["powerSource"]["lastChange"]["beforeLastHeartbeatMs"], 0
+        );
+
+        let one_second_before = vec![
+            powered(9_000, Some(true)),
+            powered(10_000, Some(false)),
+            powered(11_000, Some(false)),
+        ];
+        let summary = build_summary(&one_second_before, &[], 9_000, 11_000, 20_000);
+        assert_eq!(
+            summary["powerSource"]["lastChange"]["beforeLastHeartbeatMs"], 1_000
+        );
+
+        // Unknown readings do not fabricate transitions.
+        let unknown = vec![
+            powered(10_000, Some(true)),
+            powered(11_000, None),
+            powered(12_000, None),
+        ];
+        let summary = build_summary(&unknown, &[], 10_000, 12_000, 20_000);
+        assert!(summary["powerSource"]["atHeartbeat"].is_null());
+        assert!(summary["powerSource"]["lastChange"].is_null());
+
+        let steady = vec![powered(10_000, Some(false)), powered(11_000, Some(false))];
+        let summary = build_summary(&steady, &[], 10_000, 11_000, 20_000);
+        assert_eq!(summary["powerSource"]["atHeartbeat"], "battery");
+        assert!(summary["powerSource"]["lastChange"].is_null());
     }
 
     #[test]

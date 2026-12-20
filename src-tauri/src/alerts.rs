@@ -202,6 +202,7 @@ pub fn build_incident_payload(incident: &Incident, now: i64) -> Value {
             "window_seconds": summary.get("windowSeconds").cloned().unwrap_or(Value::Null),
             "downtime_ms": summary.get("downtimeMs").cloned().unwrap_or(Value::Null),
             "peaks": summary.get("peaks").cloned().unwrap_or(Value::Null),
+            "power_source": summary.get("powerSource").cloned().unwrap_or(Value::Null),
             "top_process_at_heartbeat": top,
         }
     })
@@ -765,6 +766,10 @@ mod tests {
                 "windowSeconds": 12.0,
                 "downtimeMs": 1000,
                 "peaks": {"cpuPct": 55.0, "ramPct": 70.0},
+                "powerSource": {
+                    "atHeartbeat": "ac",
+                    "lastChange": {"from": "battery", "to": "ac", "at": 8000, "beforeLastHeartbeatMs": 0}
+                },
                 "topProcessesAtHeartbeat": [{"pid": 7, "name": "opencode.exe"}]
             }),
             created_at: 9_000,
@@ -916,6 +921,9 @@ mod tests {
         assert_eq!(event["event_type"], "blackbox.incident");
         assert_eq!(event["incident"]["frozen_samples"], 12);
         assert_eq!(event["incident"]["top_process_at_heartbeat"]["name"], "opencode.exe");
+        assert_eq!(event["incident"]["power_source"]["atHeartbeat"], "ac");
+        assert_eq!(event["incident"]["power_source"]["lastChange"]["from"], "battery");
+        assert_eq!(event["incident"]["power_source"]["lastChange"]["to"], "ac");
 
         let test = build_test_payload(1_000);
         assert_eq!(test["event_type"], "blackbox.test");

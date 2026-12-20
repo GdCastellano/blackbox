@@ -202,6 +202,7 @@ fn snapshot_context(sample: &Sample, processes: &[ProcessUsage], top: Option<&Pr
         "cpuTempC": sample.cpu_temp_c,
         "ssdTempC": sample.ssd_temp_c,
         "fanRpm": sample.fan_rpm,
+        "acOnline": sample.ac_online,
         "topProcess": top.map(process_json),
         "topProcesses": by_cpu.iter().map(|p| process_json(p)).collect::<Vec<_>>(),
     })

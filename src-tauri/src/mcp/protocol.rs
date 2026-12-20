@@ -94,7 +94,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_POSTMORTEM,
-            "description": "Último incidente post-mortem (congelamiento, apagado súbito o cierre anormal de la app): línea de tiempo resumida de los últimos 60 s antes del último latido, proceso top en ese momento, picos de la ventana y errores críticos correlacionados del Visor de Eventos de Windows. Solo lectura.",
+            "description": "Último incidente post-mortem (congelamiento, apagado súbito o cierre anormal de la app): línea de tiempo resumida de los últimos 60 s antes del último latido (incluye `acOnline` por segundo), proceso top en ese momento, picos de la ventana, fuente de energía al último latido y último cambio AC/batería (`powerSource`, con `beforeLastHeartbeatMs`) y errores críticos correlacionados del Visor de Eventos de Windows. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -104,7 +104,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_HEALTH,
-            "description": "Último segundo capturado de telemetría: CPU %, frecuencia, RAM %, latencia de disco en ms, cola, MB/s de lectura/escritura, sensores disponibles (temperaturas y RPM del ventilador si hay proveedor WMI; pueden faltar en algunas laptops), Top 3 procesos y umbrales activos (incluye el umbral de fan_load: CPU promedio y ventana). Incluye ageSeconds y stale para saber si el dato está fresco. Solo lectura.",
+            "description": "Último segundo capturado de telemetría: CPU %, frecuencia, RAM %, latencia de disco en ms, cola, MB/s de lectura/escritura, fuente de energía (`acOnline`: true = cargador/AC, false = batería, null = desconocido), sensores disponibles (temperaturas y RPM del ventilador si hay proveedor WMI; pueden faltar en algunas laptops), Top 3 procesos y umbrales activos (incluye el umbral de fan_load: CPU promedio y ventana). Incluye ageSeconds y stale para saber si el dato está fresco. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
