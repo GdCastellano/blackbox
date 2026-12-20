@@ -13,7 +13,13 @@ import { PostMortemView } from "./views/PostMortemView";
 import { SettingsView } from "./views/SettingsView";
 import { startOfTodayMs } from "./lib/format";
 import { api, errorMessage, onAnomaly, onTick } from "./lib/ipc";
-import type { LiveSnapshot, ProcessInspectionTarget, RuntimeInfo, Settings } from "./lib/types";
+import type {
+  Incident,
+  LiveSnapshot,
+  ProcessInspectionTarget,
+  RuntimeInfo,
+  Settings,
+} from "./lib/types";
 import { useI18n } from "./lib/i18n";
 
 const HISTORY_SECONDS = 120;
@@ -26,6 +32,7 @@ export default function App() {
   const [live, setLive] = useState<LiveSnapshot | null>(null);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [incidentCount, setIncidentCount] = useState(0);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
   const [todayAnomalyCount, setTodayAnomalyCount] = useState(0);
   const [inspectTarget, setInspectTarget] = useState<ProcessInspectionTarget | null>(null);
   const [jumpTs, setJumpTs] = useState<number | null>(null);
@@ -38,6 +45,7 @@ export default function App() {
         api.listIncidents(),
         api.listAnomalies({ sinceMs: startOfTodayMs(), limit: 1000 }),
       ]);
+      setIncidents(incidents);
       setIncidentCount(incidents.length);
       setTodayAnomalyCount(anomaliesToday.length);
     } catch {
@@ -192,6 +200,18 @@ export default function App() {
     );
   }
 
+  const sessionStartedAt = live?.session.startedAt ?? null;
+  // A post-mortem incident written when this session started means Windows
+  // (or BlackBox itself) came back from an unexpected exit.
+  const bootIncident =
+    sessionStartedAt != null
+      ? (incidents.find(
+          (incident) =>
+            incident.kind !== "manual_bookmark" &&
+            Math.abs(incident.detectedAt - sessionStartedAt) <= 120_000,
+        ) ?? null)
+      : null;
+
   return (
     <div className="flex h-full overflow-hidden bg-bg text-ink">
       <Sidebar
@@ -203,6 +223,9 @@ export default function App() {
         todayAnomalyCount={todayAnomalyCount}
         sessionId={runtime.sessionId}
         version={runtime.appVersion}
+        bootTimeMs={live?.session.osBootTime ?? null}
+        sessionStartedAt={sessionStartedAt}
+        unexpectedIncident={bootIncident}
       />
       <main className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1120px] px-7 py-6">

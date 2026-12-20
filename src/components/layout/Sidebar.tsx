@@ -2,6 +2,7 @@ import {
   Activity,
   BatteryCharging,
   Bookmark,
+  CircleAlert,
   Cpu,
   History,
   LoaderCircle,
@@ -10,7 +11,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { humanDurationMs } from "../../lib/format";
 import { useI18n } from "../../lib/i18n";
+import type { Incident } from "../../lib/types";
 
 export type ViewId = "live" | "hardware" | "postmortem" | "anomalies" | "health" | "settings";
 
@@ -65,6 +68,9 @@ export function Sidebar({
   todayAnomalyCount,
   sessionId,
   version,
+  bootTimeMs,
+  sessionStartedAt,
+  unexpectedIncident,
 }: {
   view: ViewId;
   onNavigate: (view: ViewId) => void;
@@ -74,6 +80,9 @@ export function Sidebar({
   todayAnomalyCount: number;
   sessionId: number | null;
   version: string | null;
+  bootTimeMs: number | null;
+  sessionStartedAt: number | null;
+  unexpectedIncident: Incident | null;
 }) {
   const { t } = useI18n();
   return (
@@ -156,6 +165,32 @@ export function Sidebar({
             {sessionId != null ? t("Sesión #{id}", { id: sessionId }) : t("Sesión —")}
             {version ? ` · v${version}` : ""}
           </div>
+          {bootTimeMs != null ? (
+            <div
+              className="num mt-1 text-[10.5px] text-faint"
+              title={t("Tiempo encendido del sistema")}
+            >
+              {t("Sistema encendido hace {duration}", {
+                duration: humanDurationMs(Date.now() - bootTimeMs),
+              })}
+            </div>
+          ) : null}
+          {sessionStartedAt != null ? (
+            <div className="num text-[10.5px] text-faint">
+              {t("Sesión iniciada hace {duration}", {
+                duration: humanDurationMs(Date.now() - sessionStartedAt),
+              })}
+            </div>
+          ) : null}
+          {unexpectedIncident ? (
+            <div
+              className="mt-1.5 flex items-start gap-1.5 text-[10.5px] leading-snug text-warning"
+              title={unexpectedIncident.headline}
+            >
+              <CircleAlert className="mt-px h-3 w-3 shrink-0" />
+              <span>{t("Arranque tras cierre inesperado")}</span>
+            </div>
+          ) : null}
         </div>
       </div>
     </aside>

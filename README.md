@@ -137,7 +137,7 @@ The Windows app exposes 11 MCP tools over HTTP (`127.0.0.1:47821/mcp`). Nine are
 
 | Tool | Access | What it returns |
 | --- | --- | --- |
-| `get_current_health` | read-only | Latest 1 Hz sample: CPU %, frequency, RAM %, disk latency/queue/throughput, sensors/extra sensor values, active `sensorsProvider` (`wmi`, `http`, `acpi` or `none`) and configured thresholds. |
+| `get_current_health` | read-only | Latest 1 Hz sample: CPU %, frequency, RAM %, disk latency/queue/throughput, sensors/extra sensor values, active `sensorsProvider` (`wmi`, `http`, `acpi` or `none`), thresholds, system uptime (`uptimeSeconds`, `bootTime`, `bootTimeMs`), current session age (`sessionStartedAt`, `sessionAgeSeconds`) and `unexpectedShutdown` when this boot followed an unclean exit. |
 | `get_today_anomalies` | read-only | Today's anomaly total, counts by kind/severity, the worst peak with time and processes, and the recent list. |
 | `get_top_offenders` | read-only | Processes that most often appeared as top process during anomalies in the last N hours, with per-kind breakdown. |
 | `get_latest_postmortem` | read-only | Latest incident (freeze, sudden shutdown or abnormal app exit): 60 s timeline, top processes, summary and linked Event Log entries. |

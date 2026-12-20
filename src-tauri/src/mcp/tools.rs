@@ -393,6 +393,19 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
     if let Some(session) = &session {
         out.insert("ramTotalGb".into(), json!(round(session.ram_total_gb, 1)));
         out.insert("sessionStatus".into(), json!(session.status));
+        out.insert("sessionStartedAt".into(), json!(local_datetime(session.started_at)));
+        out.insert(
+            "sessionAgeSeconds".into(),
+            json!((now - session.started_at).max(0) / 1000),
+        );
+        if let Some(boot_time) = session.os_boot_time {
+            out.insert("bootTime".into(), json!(local_datetime(boot_time)));
+            out.insert("bootTimeMs".into(), json!(boot_time));
+            out.insert(
+                "uptimeSeconds".into(),
+                json!((now - boot_time).max(0) / 1000),
+            );
+        }
     }
     put_rounded(&mut out, "commitPct", sample.commit_pct, 1);
     put_rounded(&mut out, "commitUsedGb", sample.commit_used_gb, 2);
@@ -482,6 +495,29 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
             "cpuThrottleSeconds": settings.cpu_throttle_seconds
         }),
     );
+
+    // Aviso de arranque tras un cierre inesperado: el detector post-mortem
+    // inserta el incidente al iniciar la sesión actual (mismo `started_at`).
+    if let Some(session) = &session {
+        let boot_incident = repository::list_incidents(&conn)?
+            .into_iter()
+            .find(|incident| incident.kind != "manual_bookmark");
+        if let Some(incident) = boot_incident {
+            let delta_ms = (incident.detected_at - session.started_at).abs();
+            if delta_ms <= 120_000 {
+                out.insert(
+                    "unexpectedShutdown".into(),
+                    json!({
+                        "incidentId": incident.id,
+                        "kind": incident.kind,
+                        "headline": incident.headline,
+                        "detectedAt": local_datetime(incident.detected_at),
+                        "detectedAtMs": incident.detected_at,
+                    }),
+                );
+            }
+        }
+    }
 
     Ok(Value::Object(out))
 }
@@ -1225,7 +1261,7 @@ mod tests {
     fn seed_db(db: &Db) -> i64 {
         let now = now_ms();
         let mut conn = db.lock().expect("lock");
-        let session_id = repo::create_session(&conn, now - 240_000, "0.1.0", 8, 16.0, Some(1)).expect("session");
+        let session_id = repo::create_session(&conn, now - 240_000, "0.1.0", 8, 16.0, Some(now - 3_600_000)).expect("session");
 
         // Last three minutes of 1 Hz samples (180 samples) written in a single
         // transaction, so seeding stays fast even on a slow-fsync disk. The
@@ -1370,6 +1406,88 @@ mod tests {
         assert_eq!(result["thresholds"]["cpuSustainedPct"], 90.0);
         assert_eq!(result["thresholds"]["ssdLatencyMs"], 100.0);
         assert_eq!(result["ramTotalGb"], 16.0);
+        assert!(result["uptimeSeconds"].as_i64().unwrap() >= 3_590);
+        assert!(result["bootTime"].as_str().unwrap().contains(' '));
+        assert!(result["bootTimeMs"].as_i64().unwrap() > 0);
+        assert!(result["sessionAgeSeconds"].as_i64().unwrap() >= 239);
+        assert!(result["sessionStartedAt"].as_str().unwrap().contains(' '));
+        assert!(result.get("unexpectedShutdown").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_health_flags_unexpected_shutdown_on_boot_incident() {
+        let (db, dir) = temp_db();
+        let session_id = seed_db(&db);
+        let now = now_ms();
+        {
+            let conn = db.lock().expect("lock");
+            // The post-mortem detector writes the incident when the current
+            // session starts (detected_at ~= session.started_at).
+            let boot_incident = Incident {
+                id: 0,
+                session_id,
+                detected_at: now - 239_000,
+                last_heartbeat_at: now - 240_000,
+                window_start_at: now - 300_000,
+                kind: "sudden_shutdown".into(),
+                headline: "Congelamiento o apagado súbito detectado".into(),
+                summary: j!({}),
+                created_at: now - 239_000,
+                ..Incident::default()
+            };
+            repo::insert_incident(&conn, &boot_incident).expect("incident");
+            // A newer manual bookmark must not hide the boot incident.
+            let bookmark = Incident {
+                id: 0,
+                session_id,
+                detected_at: now - 1_000,
+                last_heartbeat_at: now - 1_000,
+                window_start_at: now - 121_000,
+                kind: "manual_bookmark".into(),
+                headline: "Marcador manual de Caja Negra".into(),
+                summary: j!({}),
+                created_at: now - 1_000,
+                ..Incident::default()
+            };
+            repo::insert_incident(&conn, &bookmark).expect("bookmark");
+        }
+        let result = call(&db, TOOL_HEALTH, None).expect("health tool");
+        let unexpected = &result["unexpectedShutdown"];
+        assert_eq!(unexpected["kind"], "sudden_shutdown");
+        assert_eq!(
+            unexpected["headline"],
+            "Congelamiento o apagado súbito detectado"
+        );
+        assert!(unexpected["incidentId"].as_i64().unwrap() > 0);
+        assert!(unexpected["detectedAt"].as_str().unwrap().contains(' '));
+        assert!(unexpected["detectedAtMs"].as_i64().unwrap() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_health_ignores_old_incidents_from_previous_boots() {
+        let (db, dir) = temp_db();
+        let session_id = seed_db(&db);
+        let now = now_ms();
+        {
+            let conn = db.lock().expect("lock");
+            let old_incident = Incident {
+                id: 0,
+                session_id,
+                detected_at: now - 86_400_000,
+                last_heartbeat_at: now - 86_500_000,
+                window_start_at: now - 86_800_000,
+                kind: "sudden_shutdown".into(),
+                headline: "Congelamiento o apagado súbito detectado".into(),
+                summary: j!({}),
+                created_at: now - 86_400_000,
+                ..Incident::default()
+            };
+            repo::insert_incident(&conn, &old_incident).expect("incident");
+        }
+        let result = call(&db, TOOL_HEALTH, None).expect("health tool");
+        assert!(result.get("unexpectedShutdown").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

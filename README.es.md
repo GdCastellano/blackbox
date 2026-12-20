@@ -137,7 +137,7 @@ La app de Windows expone 11 herramientas MCP por HTTP (`127.0.0.1:47821/mcp`). N
 
 | Herramienta | Acceso | Qué devuelve |
 | --- | --- | --- |
-| `get_current_health` | solo lectura | Última muestra a 1 Hz: CPU %, frecuencia, RAM %, latencia/cola/rendimiento de disco, sensores y sensores extra, `sensorsProvider` activo (`wmi`, `http`, `acpi` o `none`) y umbrales configurados. |
+| `get_current_health` | solo lectura | Última muestra a 1 Hz: CPU %, frecuencia, RAM %, latencia/cola/rendimiento de disco, sensores y sensores extra, `sensorsProvider` activo (`wmi`, `http`, `acpi` o `none`), umbrales, uptime del sistema (`uptimeSeconds`, `bootTime`, `bootTimeMs`), antigüedad de la sesión actual (`sessionStartedAt`, `sessionAgeSeconds`) y `unexpectedShutdown` si este arranque siguió a un cierre inesperado. |
 | `get_today_anomalies` | solo lectura | Total de anomalías de hoy, conteos por tipo/severidad, el peor pico con hora y procesos, y la lista reciente. |
 | `get_top_offenders` | solo lectura | Procesos que más veces aparecieron como proceso principal durante anomalías en las últimas N horas, con desglose por tipo. |
 | `get_latest_postmortem` | solo lectura | Último incidente (congelamiento, apagado súbito o cierre anormal de la app): línea de tiempo de 60 s, procesos principales, resumen y eventos del Registro asociados. |

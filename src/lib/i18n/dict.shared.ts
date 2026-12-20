@@ -17,6 +17,10 @@ export const sharedEn: Record<string, string> = {
   "Muestreando · 1 Hz": "Sampling · 1 Hz",
   "Sesión #{id}": "Session #{id}",
   "Sesión —": "Session —",
+  "Tiempo encendido del sistema": "System uptime",
+  "Sistema encendido hace {duration}": "System up for {duration}",
+  "Sesión iniciada hace {duration}": "Session started {duration} ago",
+  "Arranque tras cierre inesperado": "Restarted after unexpected exit",
 
   // App shell
   "No se pudo iniciar la interfaz": "Could not start the interface",
