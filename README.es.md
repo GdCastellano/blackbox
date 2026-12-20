@@ -57,7 +57,7 @@ El Administrador de tareas te dice qué está pasando *ahora*. BlackBox te dice 
 | **Reconstrucción post-mortem** | Una sesión que termina de forma anormal genera un incidente con la línea de tiempo de los últimos 60 s, registros correlacionados del Registro de eventos de Windows, un deslizador tipo DVR, marcadores manuales (`Ctrl+Shift+B`) y exportación a JSON / Markdown / HTML. |
 | **Mapa de hardware** | Un plano en vivo de tu laptop: CPU, RAM, NVMe, batería y estado de ventilador/carga, con estado por componente y los procesos que exigen la CPU. |
 | **Forense de solo lectura** | Inspecciona cualquier proceso desde Live Monitor: ruta del ejecutable, línea de comandos, cadena de procesos padre, SHA-256, firma Authenticode/firmante, extremos TCP/UDP, prevalencia e indicadores heurísticos. |
-| **Auditoría de batería y térmica** | Salud, capacidad y degradación de la batería, temperatura y potencia del paquete de CPU, carga/potencia de GPU, muestras calientes y episodios de throttling, con resúmenes horarios (vía LibreHardwareMonitor — WMI en 0.9.4, servidor web por loopback en 0.9.5+). |
+| **Auditoría de batería y térmica** | Salud, capacidad y degradación de la batería, temperatura y potencia del paquete de CPU, carga/potencia de GPU, muestras calientes y episodios de throttling, con resúmenes horarios (vía LibreHardwareMonitor: WMI en 0.9.4, servidor web por loopback en 0.9.5+). |
 | **MCP listo para agentes** | Servidor MCP local con **11 herramientas**: 9 de solo lectura (telemetría, forense, sensores, informes) y 2 escritores locales para reglas aprendidas y diagnósticos de Hermes. |
 | **Hermes Agent + Telegram** | Ante anomalías nuevas o post-mortems, BlackBox envía un webhook firmado por loopback a Hermes Agent, que investiga con las herramientas MCP, responde por Telegram y registra qué es normal. |
 | **Huella mínima** | Build release minimizada en la bandeja, medida en Windows 11 x64 durante 10 minutos: **0,34 % de CPU promedio**, **8,66 MB promedio / 10,33 MB pico de working set**, **0 procesos WebView2** con la ventana cerrada. |
@@ -69,18 +69,18 @@ El Administrador de tareas te dice qué está pasando *ahora*. BlackBox te dice 
 <p align="center">
   <img src="docs/screenshots/es/hardware.png" alt="Mapa de hardware: plano en vivo con CPU, RAM, NVMe, batería y estado de ventilador/carga" width="100%" />
 </p>
-<p align="center"><sub><b>Mapa de hardware</b> — plano en vivo de la laptop con estado por componente y procesos que más CPU consumen.</sub></p>
+<p align="center"><sub><b>Mapa de hardware</b>: plano en vivo de la laptop con estado por componente y procesos que más CPU consumen.</sub></p>
 
 <p align="center">
   <img src="docs/screenshots/es/postmortem.png" alt="Vista Post-Mortem con línea de tiempo del incidente y gráficas" width="49%" />
   <img src="docs/screenshots/es/anomalies.png" alt="Feed de anomalías con filtros, detalle y opinión de Hermes" width="49%" />
 </p>
-<p align="center"><sub><b>Post-Mortem</b> — línea de tiempo, deslizador DVR y exportación · <b>Anomalías</b> — episodios, contexto y opinión de Hermes.</sub></p>
+<p align="center"><sub><b>Post-Mortem</b>: línea de tiempo, deslizador DVR y exportación · <b>Anomalías</b>: episodios, contexto y opinión de Hermes.</sub></p>
 
 <p align="center">
   <img src="docs/screenshots/es/battery-thermal.png" alt="Vista de auditoría de batería y térmica" width="100%" />
 </p>
-<p align="center"><sub><b>Batería y térmica</b> — salud de batería, temperaturas y potencia de CPU, episodios de throttling y carga sostenida, tendencias horarias.</sub></p>
+<p align="center"><sub><b>Batería y térmica</b>: salud de batería, temperaturas y potencia de CPU, episodios de throttling y carga sostenida, tendencias horarias.</sub></p>
 
 ## Inicio rápido
 
@@ -118,12 +118,12 @@ Se instala con systemd usando `blackboxd/blackboxd.service` (`MemoryMax=64M`). P
 
 Todos los endpoints locales escuchan **solo** en `127.0.0.1:47821/mcp`:
 
-- **Claude Code** — `claude mcp add --transport http blackbox http://127.0.0.1:47821/mcp`
-- **Hermes** — `mcp_servers.blackbox.url: http://127.0.0.1:47821/mcp`
-- **Codex** (`~/.codex/config.toml`) — `[mcp_servers.blackbox]` con `url = "http://127.0.0.1:47821/mcp"`
-- **Gemini CLI** (`~/.gemini/settings.json`) — `{"mcpServers":{"blackbox":{"httpUrl":"http://127.0.0.1:47821/mcp"}}}`
-- **Cursor / Grok / HTTP genérico** — los fragmentos listos para copiar están en **Ajustes → MCP y Hermes**.
-- **Orquestadores de agentes (T3 Code, Orca, Herdr)** — cualquier agente Claude Code, Codex o Gemini que se ejecute dentro de esos workspaces obtiene la telemetría/forense de BlackBox apenas su configuración MCP apunte a `http://127.0.0.1:47821/mcp` (útil para detectar cuellos de botella de RAM/SSD/térmicos en compilaciones paralelas).
+- **Claude Code**: `claude mcp add --transport http blackbox http://127.0.0.1:47821/mcp`
+- **Hermes**: `mcp_servers.blackbox.url: http://127.0.0.1:47821/mcp`
+- **Codex** (`~/.codex/config.toml`): `[mcp_servers.blackbox]` con `url = "http://127.0.0.1:47821/mcp"`
+- **Gemini CLI** (`~/.gemini/settings.json`): `{"mcpServers":{"blackbox":{"httpUrl":"http://127.0.0.1:47821/mcp"}}}`
+- **Cursor / Grok / HTTP genérico**: los fragmentos listos para copiar están en **Ajustes → MCP y Hermes**.
+- **Orquestadores de agentes (T3 Code, Orca, Herdr)**: cualquier agente Claude Code, Codex o Gemini que se ejecute dentro de esos workspaces obtiene la telemetría/forense de BlackBox apenas su configuración MCP apunte a `http://127.0.0.1:47821/mcp` (útil para detectar cuellos de botella de RAM/SSD/térmicos en compilaciones paralelas).
 
 Desde WSL2, `127.0.0.1` solo llega a Windows con redes en modo espejo (`networkingMode=mirrored`).
 
@@ -155,11 +155,11 @@ Las salidas JSON son compactas; `inspect_process` es evidencia, no un veredicto 
 
 BlackBox puede enviar alertas firmadas a un webhook local de Hermes Agent, que investiga con las herramientas MCP, responde por Telegram y devuelve su veredicto a BlackBox.
 
-- **Configuración** — activa las alertas en **Ajustes → Alertas Hermes (Telegram)**, pega el secreto HMAC compartido (se guarda solo en la base SQLite local, nunca en logs), elige la severidad mínima, el cooldown por tipo de anomalía + proceso principal y el tope por hora. **Probar alerta** envía un evento `blackbox.test` firmado.
-- **Webhook** — los eventos (`blackbox.anomaly`, `blackbox.incident`, `blackbox.test`) van al webhook local de Hermes (`http://127.0.0.1:8644/webhooks/blackbox` por defecto) con `X-Webhook-Signature-V2 = HMAC-SHA256(secret, "<timestamp>.<body>")`. La entrega usa una bandeja de salida con reintentos y backoff (hasta 5 intentos); las respuestas no-2xx o `{"status":"ignored"}` cuentan como fallos; los IDs de pedido son estables por fila de la bandeja.
-- **Skill** — instala [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md) en `~/.hermes/skills/blackbox-diagnostics/SKILL.md`. Le enseña a Hermes cuándo llamar a cada herramienta, cómo correlacionar umbrales y cómo responder en un formato breve y humano para Telegram.
-- **Ciclo de aprendizaje** — Hermes llama a `record_alert_feedback` después de investigar, o el usuario responde **Normal** / **Sospechosa** directamente en el detalle de la anomalía. Las confirmaciones del usuario suprimen de inmediato (TTL 90 días); las reglas benignas de Hermes necesitan **2 corroboraciones de anomalías distintas** cuando el proceso tiene firma Authenticode válida y **3** cuando es inválida o no se pudo verificar (TTL 30 días). `suspicious`/`malicious` nunca suprimen. Las anomalías críticas y los incidentes ignoran las reglas aprendidas; las advertencias cuyo valor o score supera 2× el máximo benigno aprendido vuelven a alertar (el tope horario sigue aplicando).
-- **Diagnósticos de Hermes en la interfaz** — el detalle de una anomalía puede pedirle un análisis a Hermes (`request_hermes_analysis`); Hermes lo guarda con `record_anomaly_analysis` y BlackBox lo muestra en **Opinión de Hermes**.
+- **Configuración**: activa las alertas en **Ajustes → Alertas Hermes (Telegram)**, pega el secreto HMAC compartido (se guarda solo en la base SQLite local, nunca en logs), elige la severidad mínima, el cooldown por tipo de anomalía + proceso principal y el tope por hora. **Probar alerta** envía un evento `blackbox.test` firmado.
+- **Webhook**: los eventos (`blackbox.anomaly`, `blackbox.incident`, `blackbox.test`) van al webhook local de Hermes (`http://127.0.0.1:8644/webhooks/blackbox` por defecto) con `X-Webhook-Signature-V2 = HMAC-SHA256(secret, "<timestamp>.<body>")`. La entrega usa una bandeja de salida con reintentos y backoff (hasta 5 intentos); las respuestas no-2xx o `{"status":"ignored"}` cuentan como fallos; los IDs de pedido son estables por fila de la bandeja.
+- **Skill**: instala [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md) en `~/.hermes/skills/blackbox-diagnostics/SKILL.md`. Le enseña a Hermes cuándo llamar a cada herramienta, cómo correlacionar umbrales y cómo responder en un formato breve y humano para Telegram.
+- **Ciclo de aprendizaje**: Hermes llama a `record_alert_feedback` después de investigar, o el usuario responde **Normal** / **Sospechosa** directamente en el detalle de la anomalía. Las confirmaciones del usuario suprimen de inmediato (TTL 90 días); las reglas benignas de Hermes necesitan **2 corroboraciones de anomalías distintas** cuando el proceso tiene firma Authenticode válida y **3** cuando es inválida o no se pudo verificar (TTL 30 días). `suspicious`/`malicious` nunca suprimen. Las anomalías críticas y los incidentes ignoran las reglas aprendidas; las advertencias cuyo valor o score supera 2× el máximo benigno aprendido vuelven a alertar (el tope horario sigue aplicando).
+- **Diagnósticos de Hermes en la interfaz**: el detalle de una anomalía puede pedirle un análisis a Hermes (`request_hermes_analysis`); Hermes lo guarda con `record_anomaly_analysis` y BlackBox lo muestra en **Opinión de Hermes**.
 - **Reiniciar el gateway** después de cambiar la configuración de Hermes: `hermes gateway restart` → verificar `GET http://127.0.0.1:8644/health` y `hermes mcp test blackbox` (11 herramientas).
 
 `hermes/config.yaml.fragment`, `hermes/env.alerts.fragment` y `hermes/webhook.config.yaml.fragment` contienen los fragmentos de configuración listos para copiar.
@@ -186,11 +186,11 @@ flowchart LR
   D -. "envío opcional" .-> HUB
 ```
 
-- **Local por diseño** — los datos viven en `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (SQLite WAL, con `synchronous = FULL`); los logs quedan en el directorio de logs de Tauri. Nada se sube a ningún lado: las únicas conexiones de red son por loopback (MCP en `127.0.0.1:47821`, webhook de Hermes por loopback) y, si lo habilitas, tu propio Fleet Hub.
-- **Pensado para la bandeja** — la ventana principal se crea bajo demanda y se destruye al cerrarla (`X`), así que WebView2 solo corre mientras la interfaz está abierta; cerrarla mantiene la grabación en la bandeja. **Salir** desde la bandeja marca la sesión como `CLEAN_SHUTDOWN`; las notificaciones de apagado/cierre de sesión de Windows (`WM_QUERYENDSESSION`/`WM_ENDSESSION`) también la marcan limpia. Abrir la ventana suma el árbol de procesos de WebView2 al proceso Rust (se informa aparte de la huella en bandeja).
-- **Retención** — la telemetría cruda a 1 Hz es un buffer rodante (24 h por defecto, 1–720 h); las anomalías, 30 días (0 = conservar); los incidentes y marcadores no se borran por defecto (0 = conservar). Las muestras de sensores extra se guardan `max(retención de telemetría, 48 h)`; los resúmenes horarios de sensores, 365 días; `sensor_hourly` se recalcula para las dos últimas horas completas antes de que la retención pode las filas crudas.
-- **Verdad de hardware** — los sensores vienen de LibreHardwareMonitor corriendo como administrador mediante el proveedor que responda: el namespace WMI `ROOT\LibreHardwareMonitor` (LHM ≤ 0.9.4) o el servidor web `http://127.0.0.1:8085/data.json` (LHM ≥ 0.9.5, **Opciones → Ejecutar servidor web**); si ninguno está disponible, BlackBox recurre a las zonas térmicas ACPI. `get_current_health` informa la fuente activa en `sensorsProvider` (`wmi`, `http`, `acpi` o `none`). El worker vuelve a sondear cuando un proveedor deja de responder, así que LHM se puede reiniciar o actualizar sin reiniciar BlackBox. Sin ningún proveedor, BlackBox degrada con elegancia: `get_current_health` informa `sensorsUnavailable` y los umbrales quedan en su modo de respaldo. En laptops que no exponen RPM de ventilador ni temperatura por el proveedor (por ejemplo, Dell Inspiron 15 3511), `fan_load` sigue siendo un proxy de CPU sostenida y `fanRpm` queda en `null`. El servidor web de LHM no tiene autenticación por defecto y puede escuchar en todas las interfaces (`HTTP://+:8085/`), así que restringe el TCP 8085 a loopback con el Firewall de Windows; BlackBox solo se conecta a `127.0.0.1:8085`.
-- **Idioma de la interfaz** — la interfaz React incluye el texto completo en **inglés** y **español**. El primer arranque sigue el idioma del sistema, **Ajustes → Idioma de la interfaz** cambia al instante y la preferencia se guarda en `localStorage["blackbox.language"]`; el menú nativo de la bandeja se reetiqueta en el momento mediante el comando `set_tray_language`. Los diagnósticos grabados (mensajes de anomalías, titulares de incidentes, respuestas de Hermes) quedan tal como se capturaron.
+- **Local por diseño**: los datos viven en `%LOCALAPPDATA%\com.blackbox.desktop\blackbox.db` (SQLite WAL, con `synchronous = FULL`); los logs quedan en el directorio de logs de Tauri. Nada se sube a ningún lado: las únicas conexiones de red son por loopback (MCP en `127.0.0.1:47821`, webhook de Hermes por loopback) y, si lo habilitas, tu propio Fleet Hub.
+- **Pensado para la bandeja**: la ventana principal se crea bajo demanda y se destruye al cerrarla (`X`), así que WebView2 solo corre mientras la interfaz está abierta; cerrarla mantiene la grabación en la bandeja. **Salir** desde la bandeja marca la sesión como `CLEAN_SHUTDOWN`; las notificaciones de apagado/cierre de sesión de Windows (`WM_QUERYENDSESSION`/`WM_ENDSESSION`) también la marcan limpia. Abrir la ventana suma el árbol de procesos de WebView2 al proceso Rust (se informa aparte de la huella en bandeja).
+- **Retención**: la telemetría cruda a 1 Hz es un buffer rodante (24 h por defecto, 1–720 h); las anomalías, 30 días (0 = conservar); los incidentes y marcadores no se borran por defecto (0 = conservar). Las muestras de sensores extra se guardan `max(retención de telemetría, 48 h)`; los resúmenes horarios de sensores, 365 días; `sensor_hourly` se recalcula para las dos últimas horas completas antes de que la retención pode las filas crudas.
+- **Verdad de hardware**: los sensores vienen de LibreHardwareMonitor corriendo como administrador mediante el proveedor que responda: el namespace WMI `ROOT\LibreHardwareMonitor` (LHM ≤ 0.9.4) o el servidor web `http://127.0.0.1:8085/data.json` (LHM ≥ 0.9.5, **Opciones → Ejecutar servidor web**); si ninguno está disponible, BlackBox recurre a las zonas térmicas ACPI. `get_current_health` informa la fuente activa en `sensorsProvider` (`wmi`, `http`, `acpi` o `none`). El worker vuelve a sondear cuando un proveedor deja de responder, así que LHM se puede reiniciar o actualizar sin reiniciar BlackBox. Sin ningún proveedor, BlackBox degrada con elegancia: `get_current_health` informa `sensorsUnavailable` y los umbrales quedan en su modo de respaldo. En laptops que no exponen RPM de ventilador ni temperatura por el proveedor (por ejemplo, Dell Inspiron 15 3511), `fan_load` sigue siendo un proxy de CPU sostenida y `fanRpm` queda en `null`. El servidor web de LHM no tiene autenticación por defecto y puede escuchar en todas las interfaces (`HTTP://+:8085/`), así que restringe el TCP 8085 a loopback con el Firewall de Windows; BlackBox solo se conecta a `127.0.0.1:8085`.
+- **Idioma de la interfaz**: la interfaz React incluye el texto completo en **inglés** y **español**. El primer arranque sigue el idioma del sistema, **Ajustes → Idioma de la interfaz** cambia al instante y la preferencia se guarda en `localStorage["blackbox.language"]`; el menú nativo de la bandeja se reetiqueta en el momento mediante el comando `set_tray_language`. Los diagnósticos grabados (mensajes de anomalías, titulares de incidentes, respuestas de Hermes) quedan tal como se capturaron.
 
 ## Huella
 
@@ -217,11 +217,11 @@ El CSV de 10 minutos no está versionado; los números están registrados en el 
 
 ## Documentación y mapa del repositorio
 
-- [`hub/README.md`](hub/README.md) — despliegue del Fleet Hub + PWA, API de ingesta y MCP de flota.
-- [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md) — manual de diagnóstico para Hermes.
-- [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md) — especificación y log de las fases 1–4 + T9.
-- [`odd/tasks/blackbox-hermes-alerts.md`](odd/tasks/blackbox-hermes-alerts.md) · [`blackbox-learning.md`](odd/tasks/blackbox-learning.md) · [`blackbox-fan-load.md`](odd/tasks/blackbox-fan-load.md) · [`blackbox-sensor-audit.md`](odd/tasks/blackbox-sensor-audit.md) · [`blackbox-battery-thermal.md`](odd/tasks/blackbox-battery-thermal.md) — fases 5–9.
-- [`odd/tasks/blackbox-i18n-docs.md`](odd/tasks/blackbox-i18n-docs.md) — interfaz bilingüe, README y capturas.
+- [`hub/README.md`](hub/README.md): despliegue del Fleet Hub + PWA, API de ingesta y MCP de flota.
+- [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md): manual de diagnóstico para Hermes.
+- [`odd/tasks/blackbox-flight-recorder.md`](odd/tasks/blackbox-flight-recorder.md): especificación y log de las fases 1–4 + T9.
+- [`odd/tasks/blackbox-hermes-alerts.md`](odd/tasks/blackbox-hermes-alerts.md) · [`blackbox-learning.md`](odd/tasks/blackbox-learning.md) · [`blackbox-fan-load.md`](odd/tasks/blackbox-fan-load.md) · [`blackbox-sensor-audit.md`](odd/tasks/blackbox-sensor-audit.md) · [`blackbox-battery-thermal.md`](odd/tasks/blackbox-battery-thermal.md): fases 5–9.
+- [`odd/tasks/blackbox-i18n-docs.md`](odd/tasks/blackbox-i18n-docs.md): interfaz bilingüe, README y capturas.
 
 <details>
 <summary><b>Historia de implementación</b> (fases 1–9 + funcionalidades posteriores)</summary>
@@ -240,4 +240,4 @@ El CSV de 10 minutos no está versionado; los números están registrados en el 
 
 ## Licencia
 
-MIT — ver [`LICENSE`](LICENSE).
+MIT: ver [`LICENSE`](LICENSE).
