@@ -535,3 +535,27 @@ pub fn record_crypto_mining_anomaly(
         "message": message,
     }))
 }
+
+#[cfg(target_os = "linux")]
+pub fn record_simple_anomaly(
+    conn: &Connection,
+    now_ms: i64,
+    kind: &str,
+    severity: &str,
+    value: f64,
+    threshold: f64,
+    message: &str,
+) -> rusqlite::Result<Value> {
+    conn.execute(
+        "INSERT INTO anomalies (ts, kind, severity, value, threshold, message, peak_ts, ended_ts, peak_value)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, ?1, ?4)",
+        params![now_ms, kind, severity, value, threshold, message],
+    )?;
+    Ok(serde_json::json!({
+        "ts": now_ms,
+        "kind": kind,
+        "severity": severity,
+        "value": value,
+        "message": message,
+    }))
+}

@@ -106,3 +106,135 @@ pub fn start_hub_worker(url: String, token: String, hostname: String) -> SyncSen
     });
     tx
 }
+
+pub struct WebhookPayload {
+    pub body: String,
+    pub content_type: &'static str,
+    pub extra_headers: Vec<(&'static str, String)>,
+}
+
+pub fn format_webhook_request(
+    url: &str,
+    hostname: &str,
+    kind: &str,
+    severity: &str,
+    message: &str,
+) -> WebhookPayload {
+    let summary = format!("[BlackBox · {hostname}] ({severity}) {kind}: {message}");
+    if url.contains("discord.com/api/webhooks") || url.contains("discordapp.com/api/webhooks") {
+        return WebhookPayload {
+            body: json!({ "content": summary }).to_string(),
+            content_type: "application/json",
+            extra_headers: Vec::new(),
+        };
+    }
+    if url.contains("api.telegram.org/") {
+        return WebhookPayload {
+            body: json!({ "text": summary }).to_string(),
+            content_type: "application/json",
+            extra_headers: Vec::new(),
+        };
+    }
+    if url.contains("ntfy.sh/") || url.contains("/ntfy") {
+        let priority = if severity == "critical" { "high" } else { "default" };
+        return WebhookPayload {
+            body: format!("({severity}) {kind}: {message}"),
+            content_type: "text/plain; charset=utf-8",
+            extra_headers: vec![
+                ("Title", format!("BlackBox · {hostname}")),
+                ("Priority", priority.to_string()),
+            ],
+        };
+    }
+    WebhookPayload {
+        body: json!({
+            "hostname": hostname,
+            "kind": kind,
+            "severity": severity,
+            "message": message,
+        })
+        .to_string(),
+        content_type: "application/json",
+        extra_headers: Vec::new(),
+    }
+}
+
+pub fn fire_webhook_nonblocking(
+    url: String,
+    hostname: String,
+    kind: String,
+    severity: String,
+    message: String,
+) {
+    thread::spawn(move || {
+        let req = format_webhook_request(&url, &hostname, &kind, &severity, &message);
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args([
+            "-fsS",
+            "--max-time",
+            "5",
+            "-X",
+            "POST",
+            &url,
+            "-H",
+            &format!("Content-Type: {}", req.content_type),
+        ]);
+        for (k, v) in req.extra_headers {
+            cmd.args(["-H", &format!("{k}: {v}")]);
+        }
+        cmd.args(["-d", &req.body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Ok(mut child) = cmd.spawn() {
+            let _ = child.wait();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_discord_telegram_ntfy_and_generic_webhooks() {
+        let discord = format_webhook_request(
+            "https://discord.com/api/webhooks/123/abc",
+            "vps-01",
+            "oom_kill",
+            "critical",
+            "OOM killer invoked",
+        );
+        assert_eq!(discord.content_type, "application/json");
+        assert!(discord.body.contains("\"content\""));
+        assert!(discord.body.contains("vps-01"));
+
+        let tg = format_webhook_request(
+            "https://api.telegram.org/bot123/sendMessage?chat_id=1",
+            "vps-01",
+            "ssh_bruteforce",
+            "high",
+            "6 failed logins",
+        );
+        assert!(tg.body.contains("\"text\""));
+
+        let ntfy = format_webhook_request(
+            "https://ntfy.sh/my-blackbox-alerts",
+            "vps-01",
+            "oom_kill",
+            "critical",
+            "OOM killer invoked",
+        );
+        assert_eq!(ntfy.content_type, "text/plain; charset=utf-8");
+        assert!(ntfy.extra_headers.iter().any(|(k, v)| *k == "Priority" && v == "high"));
+
+        let generic = format_webhook_request(
+            "https://example.com/hook",
+            "vps-01",
+            "cpu",
+            "high",
+            "CPU 95%",
+        );
+        assert!(generic.body.contains("\"hostname\":\"vps-01\""));
+    }
+}

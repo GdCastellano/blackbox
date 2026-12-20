@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 #[cfg(target_os = "linux")]
-use crate::collector::scan_mining_processes;
+use crate::collector::{read_oom_kill_count, scan_mining_processes, scan_ssh_bruteforce};
 use crate::collector::{
     collect_sample, collect_sysfs_sensors, collect_top_processes, read_boot_time, read_hostname,
     PrevCounters,
@@ -38,9 +38,9 @@ use crate::domain::{
     HUB_HEARTBEAT_TICKS, SENSOR_REFRESH_TICKS,
 };
 use crate::http::serve_http;
-use crate::hub::{enqueue_hub_job, start_hub_worker, HubJob};
+use crate::hub::{enqueue_hub_job, fire_webhook_nonblocking, start_hub_worker, HubJob};
 #[cfg(target_os = "linux")]
-use crate::storage::record_crypto_mining_anomaly;
+use crate::storage::{record_crypto_mining_anomaly, record_simple_anomaly};
 use crate::storage::{
     attach_top_process_to_alert, evaluate_and_persist_with_temp, init_db, mark_clean_shutdown,
     open_readonly_db, recover_and_start_session, SharedState, DB_ERROR_LOG,
@@ -214,6 +214,10 @@ fn run_daemon() {
         db_path.display()
     );
 
+    let webhook_url = std::env::var("BLACKBOX_WEBHOOK_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let hub_tx = match (hub_url, hub_token) {
         (Some(url), Some(token)) => Some(start_hub_worker(url, token, state.hostname.clone())),
         _ => None,
@@ -233,6 +237,10 @@ fn run_daemon() {
         let mut last_proc_cpu_total = 0u64;
         #[cfg(target_os = "linux")]
         let mut mining_alert_state = MiningAlertState::new();
+        #[cfg(target_os = "linux")]
+        let mut prev_oom_kill: Option<u64> = read_oom_kill_count();
+        #[cfg(target_os = "linux")]
+        let mut last_ssh_alert_ms: i64 = 0;
         while !shutdown_requested() {
             let sample = collect_sample(&mut prev);
             let refresh_proc_and_sensors = tick % SENSOR_REFRESH_TICKS == 0;
@@ -290,6 +298,20 @@ fn run_daemon() {
                             }
                         }
                     }
+                    if let Some(ref url) = webhook_url {
+                        for alert in &alerts {
+                            let sev = alert.severity.as_str();
+                            if sev == "critical" || sev == "high" {
+                                fire_webhook_nonblocking(
+                                    url.clone(),
+                                    collector_state.hostname.clone(),
+                                    alert.kind.to_string(),
+                                    sev.to_string(),
+                                    alert.message.clone(),
+                                );
+                            }
+                        }
+                    }
                     if let Some(tx) = hub_tx.as_ref() {
                         for alert in alerts {
                             alerts_sent = true;
@@ -307,6 +329,65 @@ fn run_daemon() {
                 }
                 Err(err) => {
                     DB_ERROR_LOG.warn(&format!("blackboxd: failed to persist sample: {err}"));
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(curr_oom) = read_oom_kill_count() {
+                    if let Some(prev_oom) = prev_oom_kill {
+                        if curr_oom > prev_oom {
+                            let delta = curr_oom - prev_oom;
+                            let msg = format!(
+                                "OOM Killer invoked {delta} time(s) (total oom_kill={curr_oom})"
+                            );
+                            let _ = record_simple_anomaly(
+                                &conn,
+                                sample.ts,
+                                "oom_kill",
+                                "critical",
+                                delta as f64,
+                                1.0,
+                                &msg,
+                            );
+                            if let Some(ref url) = webhook_url {
+                                fire_webhook_nonblocking(
+                                    url.clone(),
+                                    collector_state.hostname.clone(),
+                                    "oom_kill".to_string(),
+                                    "critical".to_string(),
+                                    msg,
+                                );
+                            }
+                        }
+                    }
+                    prev_oom_kill = Some(curr_oom);
+                }
+                if tick % 15 == 0 && sample.ts.saturating_sub(last_ssh_alert_ms) >= 300_000 {
+                    if let Some((count, top_ip)) = scan_ssh_bruteforce() {
+                        last_ssh_alert_ms = sample.ts;
+                        let ip_label = top_ip.unwrap_or_else(|| "unknown".to_string());
+                        let msg = format!(
+                            "SSH brute-force detected: {count} failed attempts (top IP: {ip_label})"
+                        );
+                        let _ = record_simple_anomaly(
+                            &conn,
+                            sample.ts,
+                            "ssh_bruteforce",
+                            "high",
+                            count as f64,
+                            5.0,
+                            &msg,
+                        );
+                        if let Some(ref url) = webhook_url {
+                            fire_webhook_nonblocking(
+                                url.clone(),
+                                collector_state.hostname.clone(),
+                                "ssh_bruteforce".to_string(),
+                                "high".to_string(),
+                                msg,
+                            );
+                        }
+                    }
                 }
             }
             #[cfg(target_os = "linux")]

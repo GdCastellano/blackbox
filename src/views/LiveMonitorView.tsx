@@ -394,6 +394,35 @@ export function LiveMonitorView({
         }
       />
 
+      {(() => {
+        const tones = [cpuTone, ramTone, diskTone];
+        const overall: Tone = tones.includes("critical")
+          ? "critical"
+          : tones.includes("warning")
+            ? "warning"
+            : "healthy";
+        const bannerText =
+          overall === "critical"
+            ? t("Alerta crítica · Revisa temperatura, CPU, RAM o disco")
+            : overall === "warning"
+              ? t("Atención · Algunos recursos están bajo carga elevada")
+              : t("Tu equipo está sano · Todos los sensores en rango normal");
+        const borderCls =
+          overall === "critical"
+            ? "border-critical/40 bg-critical/10 text-critical"
+            : overall === "warning"
+              ? "border-warning/40 bg-warning/10 text-warning"
+              : "border-healthy/30 bg-healthy/10 text-healthy";
+        return (
+          <div
+            className={`mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-[12px] font-medium ${borderCls}`}
+          >
+            <span className={`h-2 w-2 rounded-full ${toneDotClass[overall]}`} />
+            <span>{bannerText}</span>
+          </div>
+        );
+      })()}
+
       <DvrBar jumpTs={jumpTs} onClearJump={onClearJump} onSelectionChange={handleDvrChange} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

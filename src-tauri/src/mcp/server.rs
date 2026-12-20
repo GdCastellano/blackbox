@@ -14,8 +14,8 @@
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
@@ -31,6 +31,7 @@ struct McpAppState {
 
 pub fn router(db: Db) -> Router {
     Router::new()
+        .route("/overlay", get(handle_overlay_html))
         .route(
             "/mcp",
             post(handle_post)
@@ -38,6 +39,99 @@ pub fn router(db: Db) -> Router {
                 .delete(handle_method_not_allowed),
         )
         .with_state(McpAppState { db })
+}
+
+async fn handle_overlay_html() -> Html<&'static str> {
+    Html(
+        r#"<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>BlackBox OBS Overlay</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    color: #f3f4f6;
+    overflow: hidden;
+  }
+  .hud {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: rgba(10, 14, 20, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(8px);
+    font-size: 13px;
+    line-height: 1;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 8px #10b981;
+  }
+  .metric { display: flex; align-items: baseline; gap: 5px; }
+  .lbl { color: #9ca3af; font-size: 11px; }
+  .val { font-weight: 700; color: #f9fafb; }
+  .warn { color: #f59e0b; }
+  .crit { color: #ef4444; }
+</style>
+</head>
+<body>
+  <div class="hud" id="hud">
+    <span class="dot" id="dot"></span>
+    <span class="metric"><span class="lbl">CPU</span><span class="val" id="cpu">--%</span></span>
+    <span class="metric"><span class="lbl">TEMP</span><span class="val" id="temp">--°C</span></span>
+    <span class="metric"><span class="lbl">GPU</span><span class="val" id="gpu">--%</span></span>
+    <span class="metric"><span class="lbl">RAM</span><span class="val" id="ram">--%</span></span>
+  </div>
+  <script>
+    const fmt = (v, suffix) => (typeof v === 'number' && isFinite(v)) ? Math.round(v) + suffix : '--' + suffix;
+    const cls = (v, w, c) => (typeof v !== 'number') ? 'val' : (v >= c ? 'val crit' : v >= w ? 'val warn' : 'val');
+    async function tick() {
+      try {
+        const res = await fetch('/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'get_current_health', arguments: {} }
+          })
+        });
+        const data = await res.json();
+        const text = data?.result?.content?.[0]?.text;
+        if (!text) return;
+        const h = JSON.parse(text);
+        const s = h.latestSample || {};
+        const cpu = s.cpuPct;
+        const temp = s.cpuTempC;
+        const gpu = s.gpuPct;
+        const ram = s.ramPct;
+        const cpuEl = document.getElementById('cpu');
+        const tempEl = document.getElementById('temp');
+        const gpuEl = document.getElementById('gpu');
+        const ramEl = document.getElementById('ram');
+        cpuEl.textContent = fmt(cpu, '%'); cpuEl.className = cls(cpu, 80, 92);
+        tempEl.textContent = fmt(temp, '°C'); tempEl.className = cls(temp, 82, 92);
+        gpuEl.textContent = fmt(gpu, '%'); gpuEl.className = cls(gpu, 85, 95);
+        ramEl.textContent = fmt(ram, '%'); ramEl.className = cls(ram, 85, 94);
+      } catch (_) {}
+    }
+    tick();
+    setInterval(tick, 1000);
+  </script>
+</body>
+</html>"#,
+    )
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {

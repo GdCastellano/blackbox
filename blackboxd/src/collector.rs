@@ -474,3 +474,96 @@ pub fn scan_mining_processes() -> Vec<MiningProcess> {
     }
     findings
 }
+
+pub fn parse_vmstat_oom_kill(content: &str) -> Option<u64> {
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some("oom_kill") {
+            return parts.next().and_then(|v| v.parse::<u64>().ok());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_oom_kill_count() -> Option<u64> {
+    let content = std::fs::read_to_string("/proc/vmstat").ok()?;
+    parse_vmstat_oom_kill(&content)
+}
+
+pub fn detect_ssh_bruteforce_in_log(content: &str, threshold: usize) -> Option<(usize, Option<String>)> {
+    let mut count = 0usize;
+    let mut ip_counts: HashMap<String, usize> = HashMap::new();
+    for line in content.lines() {
+        if line.contains("Failed password") || line.contains("Invalid user") {
+            count += 1;
+            if let Some(idx) = line.find(" from ") {
+                let rest = &line[idx + 6..];
+                if let Some(ip) = rest.split_whitespace().next() {
+                    if !ip.is_empty() {
+                        *ip_counts.entry(ip.to_string()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
+    if count >= threshold {
+        let top_ip = ip_counts
+            .into_iter()
+            .max_by_key(|(_, c)| *c)
+            .map(|(ip, _)| ip);
+        Some((count, top_ip))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn scan_ssh_bruteforce() -> Option<(usize, Option<String>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    for path in ["/var/log/auth.log", "/var/log/secure"] {
+        let Ok(mut file) = std::fs::File::open(path) else {
+            continue;
+        };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let start = len.saturating_sub(32 * 1024);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            continue;
+        }
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        if let Some(found) = detect_ssh_bruteforce_in_log(&text, 5) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod vps_detector_tests {
+    use super::*;
+
+    #[test]
+    fn parses_vmstat_oom_kill() {
+        let vmstat = "nr_free_pages 12345\noom_kill 3\npgfault 999\n";
+        assert_eq!(parse_vmstat_oom_kill(vmstat), Some(3));
+        assert_eq!(parse_vmstat_oom_kill("pgfault 999\n"), None);
+    }
+
+    #[test]
+    fn detects_ssh_bruteforce_and_top_ip() {
+        let log = "\
+Dec 20 10:00:01 vps sshd[101]: Failed password for root from 203.0.113.42 port 55122 ssh2
+Dec 20 10:00:03 vps sshd[102]: Failed password for root from 203.0.113.42 port 55123 ssh2
+Dec 20 10:00:05 vps sshd[103]: Invalid user admin from 203.0.113.42 port 55124
+Dec 20 10:00:07 vps sshd[104]: Failed password for invalid user admin from 198.51.100.9 port 44100 ssh2
+Dec 20 10:00:09 vps sshd[105]: Failed password for root from 203.0.113.42 port 55125 ssh2
+";
+        let res = detect_ssh_bruteforce_in_log(log, 5);
+        assert_eq!(res, Some((5, Some("203.0.113.42".to_string()))));
+        assert_eq!(detect_ssh_bruteforce_in_log("Accepted publickey for ubuntu", 5), None);
+    }
+}
