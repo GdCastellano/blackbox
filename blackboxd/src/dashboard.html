@@ -501,7 +501,7 @@
     .modal-top p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
     .wizard-steps { display: flex; align-items: center; gap: 9px; margin: 18px 0 20px; }
     .wstep { display: inline-flex; align-items: center; gap: 7px; color: var(--faint); font-size: 11px; font-weight: 540; white-space: nowrap; }
-    .wstep-num { display: inline-grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025); font-family: var(--font-mono); font-size: 9.5px; }
+    .wstep-num { display: inline-grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025); font-family: var(--font-mono); font-size: 9.5px; line-height: 1; }
     .wstep.active { color: var(--ink); }
     .wstep.active .wstep-num { color: #04130c; background: var(--accent); border-color: transparent; font-weight: 600; }
     .wstep.done { color: var(--accent-bright); }
@@ -681,8 +681,8 @@
       .type-option { flex-direction: row; align-items: center; min-height: 0; padding: 11px 12px; }
       .type-option .type-copy { display: flex; flex-direction: column; gap: 1px; }
       .type-option .ico { width: 19px; height: 19px; }
-      .wstep span { display: none; }
-      .wstep.active span { display: inline; }
+      .wstep-label { display: none; }
+      .wstep.active .wstep-label { display: inline; }
       .tour-pop { right: 14px; left: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: auto; }
       .footer { font-size: 10px; }
     }
@@ -1727,7 +1727,7 @@
       const bg = $('wizardBg');
       if (!content || !bg) return;
       const w = state.wizard;
-      const stepLabel = (n, label) => '<span class="wstep ' + (w.step === n ? 'active' : w.step > n ? 'done' : '') + '"' + (w.step === n ? ' aria-current="step"' : '') + '><span class="wstep-num">' + (w.step > n ? icon('check') : n) + '</span><span>' + label + '</span></span>';
+      const stepLabel = (n, label) => '<span class="wstep ' + (w.step === n ? 'active' : w.step > n ? 'done' : '') + '"' + (w.step === n ? ' aria-current="step"' : '') + '><span class="wstep-num">' + (w.step > n ? icon('check') : n) + '</span><span class="wstep-label">' + label + '</span></span>';
       content.innerHTML = '<div class="modal-top"><div><h2 id="wizardTitle">Agregar servidor</h2><p>Conecta otro equipo al hub en tres pasos.</p></div><button type="button" class="icon-btn" aria-label="Cerrar asistente" onclick="closeWizard()">' + icon('x') + '</button></div>' +
         '<div class="wizard-steps" aria-label="Progreso del asistente">' +
           stepLabel(1, 'Equipo') + '<span class="wstep-line ' + (w.step > 1 ? 'done' : '') + '"></span>' +
