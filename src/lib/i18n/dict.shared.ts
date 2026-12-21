@@ -17,6 +17,10 @@ export const sharedEn: Record<string, string> = {
   "Muestreando · 1 Hz": "Sampling · 1 Hz",
   "Sesión #{id}": "Session #{id}",
   "Sesión --": "Session --",
+  "Abrir / cerrar widget HUD discreto (ideal para streaming)":
+    "Open / close the discrete HUD widget (ideal for streaming)",
+  "Fijar (deja pasar clics; ciérralo desde la bandeja)":
+    "Pin (click-through; close it from the tray)",
 
   // App shell
   "No se pudo iniciar la interfaz": "Could not start the interface",
@@ -36,6 +40,7 @@ export const sharedEn: Record<string, string> = {
   Térmica: "Thermal",
   Ventilador: "Fan",
   "CPU limitada": "CPU throttled",
+  Minería: "Mining",
   Crítico: "Critical",
   Advertencia: "Warning",
   "Apagado súbito / congelamiento": "Sudden shutdown / freeze",
@@ -62,6 +67,8 @@ export const sharedEn: Record<string, string> = {
   "CPU limitada: {mhz} MHz con carga {pct}% durante {seconds} s":
     "CPU throttled: {mhz} MHz at {pct}% load for {seconds} s",
   " · {temp} °C": " · {temp} °C",
+  "Posible minero: {process} — {signals} · CPU {cpu}%":
+    "Possible miner: {process} — {signals} · CPU {cpu}%",
 
   // Engine-generated incident headlines (display-only translations)
   "Congelamiento o apagado súbito detectado": "Freeze or sudden shutdown detected",
@@ -70,4 +77,9 @@ export const sharedEn: Record<string, string> = {
   "Cierre inesperado detectado": "Unexpected exit detected",
   "Marcador manual de Caja Negra": "Manual BlackBox bookmark",
   "Marcador: {note}": "Bookmark: {note}",
+
+  // Power source labels (Live Monitor, Anomalies, Post-Mortem)
+  "Energía": "Power",
+  "AC": "AC",
+  "Actualización": "Update",
 };

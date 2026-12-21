@@ -30,10 +30,12 @@ use crate::models::*;
 use crate::state::SettingsStore;
 use crate::storage::{repository, retention, Db};
 
+use super::mining::MiningHit;
+use super::network::NetworkSampler;
 use super::pdh::DiskSampler;
 use super::processes::SysinfoSampler;
-use super::sensors::{SensorHandle, SensorProvider};
-use super::read_commit_memory;
+use super::sensors::{valid_temperature, SensorHandle, SensorProvider};
+use super::{read_ac_online, read_commit_memory};
 
 pub const EVENT_TICK: &str = "blackbox://tick";
 pub const EVENT_ANOMALY: &str = "blackbox://anomaly";
@@ -57,6 +59,8 @@ struct TickSample {
     top_processes: Vec<ProcessUsage>,
     extras: Vec<ExtraSensor>,
     sensor_provider: SensorProvider,
+    mining_hits: Vec<MiningHit>,
+    network: NetworkStats,
 }
 
 /// Gathers one second of telemetry. Lives on the sampler thread because PDH
@@ -65,6 +69,7 @@ pub struct Sampler {
     sysinfo: SysinfoSampler,
     disk: DiskSampler,
     sensors: SensorHandle,
+    network: NetworkSampler,
 }
 
 impl Sampler {
@@ -77,18 +82,28 @@ impl Sampler {
             sysinfo,
             disk,
             sensors,
+            network: NetworkSampler::new(),
         })
     }
 
     pub fn sample(
         &mut self,
         ts: i64,
-    ) -> (Sample, Vec<ProcessUsage>, Vec<ExtraSensor>, SensorProvider) {
+    ) -> (
+        Sample,
+        Vec<ProcessUsage>,
+        Vec<ExtraSensor>,
+        SensorProvider,
+        Vec<MiningHit>,
+        NetworkStats,
+    ) {
         let sys = self.sysinfo.sample();
         let disk = self.disk.sample();
         let sensors = self.sensors.latest();
         let sensor_provider = self.sensors.provider();
+        let network = self.network.sample();
         let commit = read_commit_memory();
+        let ac_online = read_ac_online();
 
         let sample = Sample {
             id: 0,
@@ -107,11 +122,22 @@ impl Sampler {
             disk_read_mb_s: disk.disk_read_mb_s.map(round2),
             disk_write_mb_s: disk.disk_write_mb_s.map(round2),
             disk_busy_pct: disk.disk_busy_pct.map(round2),
-            cpu_temp_c: sensors.cpu_temp_c.map(round1),
-            ssd_temp_c: sensors.ssd_temp_c.map(round1),
-            fan_rpm: sensors.fan_rpm.map(round1),
+            cpu_temp_c: sensors.cpu_temp_c.and_then(valid_temperature).map(round1),
+            ssd_temp_c: sensors.ssd_temp_c.and_then(valid_temperature).map(round1),
+            fan_rpm: sensors
+                .fan_rpm
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .map(round1),
+            ac_online,
         };
-        (sample, sys.top_processes, sensors.extras, sensor_provider)
+        (
+            sample,
+            sys.top_processes,
+            sensors.extras,
+            sensor_provider,
+            sys.mining_hits,
+            network,
+        )
     }
 }
 
@@ -121,7 +147,9 @@ impl Sampler {
 /// blocking round-trip to the main thread (Quit joins this thread from the
 /// main thread, so that round-trip would deadlock).
 fn emit_if_visible<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: &S) {
-    if app.get_webview_window(crate::MAIN_WINDOW).is_none() {
+    let has_target = app.get_webview_window(crate::MAIN_WINDOW).is_some()
+        || app.get_webview_window(crate::WIDGET_WINDOW).is_some();
+    if !has_target {
         return;
     }
     if let Err(err) = app.emit(event, payload.clone()) {
@@ -146,9 +174,15 @@ fn persist_tick(
     let sample_id =
         repository::insert_sample_tx(&mut conn, session_id, &tick.sample, &tick.top_processes)?;
     tick.sample.id = sample_id;
+    if let Err(err) =
+        repository::insert_network_sample(&conn, session_id, tick.sample.ts, &tick.network)
+    {
+        log::warn!("no se pudo guardar la muestra de red: {err}");
+    }
     let after_persist = Instant::now();
 
     evaluator.observe_sensor_extras(&tick.extras);
+    evaluator.observe_mining_hits(&tick.mining_hits);
     let anomaly_changes = evaluator.evaluate(&conn, &tick.sample, &tick.top_processes, settings)?;
     let eval_ms = after_persist.elapsed().as_millis();
 
@@ -183,14 +217,16 @@ fn persist_tick(
                 if report.samples_deleted > 0
                     || report.anomalies_deleted > 0
                     || report.incidents_deleted > 0
-                    || report.sensor_samples_deleted > 0 =>
+                    || report.sensor_samples_deleted > 0
+                    || report.network_samples_deleted > 0 =>
             {
                 log::info!(
-                    "retención: {} muestras, {} anomalías, {} incidentes, {} sensores eliminados",
+                    "retención: {} muestras, {} anomalías, {} incidentes, {} sensores, {} red eliminados",
                     report.samples_deleted,
                     report.anomalies_deleted,
                     report.incidents_deleted,
-                    report.sensor_samples_deleted
+                    report.sensor_samples_deleted,
+                    report.network_samples_deleted
                 );
             }
             Ok(_) => {}
@@ -207,6 +243,8 @@ fn persist_tick(
         TickPayload {
             sample: tick.sample,
             top_processes: tick.top_processes,
+            disk_used_pct: crate::telemetry::read_root_disk_used_pct(),
+            network: Some(tick.network),
         },
         anomaly_changes,
     ))
@@ -324,12 +362,15 @@ pub fn spawn_collector(
                 let ts = now_ms().max(last_ts + 1);
                 last_ts = ts;
 
-                let (sample, top_processes, extras, sensor_provider) = sampler.sample(ts);
+                let (sample, top_processes, extras, sensor_provider, mining_hits, network) =
+                    sampler.sample(ts);
                 match sender.try_send(TickSample {
                     sample,
                     top_processes,
                     extras,
                     sensor_provider,
+                    mining_hits,
+                    network,
                 }) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => log::warn!(
@@ -409,6 +450,8 @@ mod phase8_regression_tests {
                 top_processes: Vec::new(),
                 extras: Vec::new(),
                 sensor_provider: SensorProvider::None,
+                mining_hits: Vec::new(),
+                network: NetworkStats::default(),
             };
             persist_tick(
                 &db,
@@ -433,6 +476,64 @@ mod phase8_regression_tests {
             after,
             (10.0, 40.0, 100.0, 4),
             "complete previous-hour rollup must survive maintenance"
+        );
+        drop(conn);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_tick_stores_network_sample_and_emits_it_in_payload() {
+        let dir = std::env::temp_dir().join(format!(
+            "blackbox-collector-network-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("blackbox.db")).unwrap();
+        let session_id = {
+            let conn = db.lock().unwrap();
+            repo::create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap()
+        };
+        let stats = NetworkStats {
+            rx_mbps: Some(12.34),
+            tx_mbps: Some(2.5),
+            latency_ms: Some(28.0),
+            jitter_ms: Some(3.25),
+            loss_pct: Some(0.0),
+        };
+        let ts = 5_000;
+        let tick = TickSample {
+            sample: Sample {
+                ts,
+                ..Sample::default()
+            },
+            top_processes: Vec::new(),
+            extras: Vec::new(),
+            sensor_provider: SensorProvider::None,
+            mining_hits: Vec::new(),
+            network: stats.clone(),
+        };
+        let mut evaluator = AnomalyEvaluator::new();
+        let mut maintenance = 0u32;
+        let mut sensor = 0u32;
+        let (payload, _changes) = persist_tick(
+            &db,
+            &mut evaluator,
+            session_id,
+            tick,
+            &Settings::default(),
+            &mut maintenance,
+            &mut sensor,
+        )
+        .unwrap();
+        assert_eq!(payload.network, Some(stats.clone()));
+        assert_eq!(payload.sample.ts, ts);
+        let conn = db.lock().unwrap();
+        assert_eq!(
+            repo::fetch_network_sample(&conn, session_id, ts).unwrap(),
+            Some(stats),
+            "network metrics are persisted for the tick"
         );
         drop(conn);
         drop(db);

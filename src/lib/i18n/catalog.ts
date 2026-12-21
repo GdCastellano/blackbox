@@ -5,6 +5,7 @@ import { postmortemEn } from "./dict.postmortem";
 import { anomaliesEn } from "./dict.anomalies";
 import { healthEn } from "./dict.health";
 import { settingsEn } from "./dict.settings";
+import { sensorsEn } from "./dict.sensors";
 
 /**
  * Merged Spanish → English dictionary. Areas are split so each view module
@@ -18,4 +19,5 @@ export const EN_CATALOG: Record<string, string> = {
   ...anomaliesEn,
   ...healthEn,
   ...settingsEn,
+  ...sensorsEn,
 };

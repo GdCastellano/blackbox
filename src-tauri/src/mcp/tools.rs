@@ -141,6 +141,7 @@ struct TimelinePointSample {
     ts: i64,
     cpu: f64,
     ram: f64,
+    ac_online: Option<bool>,
     disk_latency_ms: Option<f64>,
     queue: Option<f64>,
     read_mb_s: Option<f64>,
@@ -193,6 +194,7 @@ fn get_today_anomalies(db: &Db, args: &Map<String, Value>) -> AppResult<Value> {
         "thermal",
         "fan_load",
         "cpu_throttle",
+        "crypto_mining",
     ] {
         by_kind.insert(kind.to_string(), json!(0));
     }
@@ -387,6 +389,7 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
     }
 
     out.insert("cpuPct".into(), json!(round(sample.cpu_pct, 1)));
+    out.insert("acOnline".into(), json!(sample.ac_online));
     put_rounded(&mut out, "cpuFreqMhz", sample.cpu_freq_mhz, 0);
     out.insert("ramPct".into(), json!(round(sample.ram_pct, 1)));
     out.insert("ramUsedGb".into(), json!(round(sample.ram_used_gb, 2)));
@@ -481,7 +484,9 @@ fn get_current_health(db: &Db) -> AppResult<Value> {
             "fanLoadWindowSeconds": settings.fan_load_window_seconds,
             "cpuThrottleLoadPct": settings.cpu_throttle_load_pct,
             "cpuThrottleMaxMhz": settings.cpu_throttle_max_mhz,
-            "cpuThrottleSeconds": settings.cpu_throttle_seconds
+            "cpuThrottleSeconds": settings.cpu_throttle_seconds,
+            "cryptoMiningCpuPct": settings.crypto_mining_cpu_pct,
+            "cryptoMiningSeconds": settings.crypto_mining_seconds
         }),
     );
 
@@ -1013,7 +1018,7 @@ fn get_latest_postmortem(db: &Db) -> AppResult<Value> {
     let mut raw: Vec<TimelinePointSample> = Vec::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT ts, cpu_pct, ram_pct, disk_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s
+            "SELECT ts, cpu_pct, ram_pct, disk_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, ac_online
              FROM incident_samples
              WHERE incident_id = ?1 AND ts >= ?2 AND ts <= ?3
              ORDER BY ts ASC",
@@ -1023,6 +1028,7 @@ fn get_latest_postmortem(db: &Db) -> AppResult<Value> {
                 ts: row.get(0)?,
                 cpu: row.get(1)?,
                 ram: row.get(2)?,
+                ac_online: row.get(7)?,
                 disk_latency_ms: row.get(3)?,
                 queue: row.get(4)?,
                 read_mb_s: row.get(5)?,
@@ -1106,6 +1112,7 @@ fn get_latest_postmortem(db: &Db) -> AppResult<Value> {
         map.insert("sec".into(), json!((*ts - last_heartbeat_at) / 1000));
         map.insert("cpu".into(), json!(round(sample.cpu, 1)));
         map.insert("ram".into(), json!(round(sample.ram, 1)));
+        map.insert("acOnline".into(), json!(sample.ac_online));
         put_rounded(&mut map, "dlatMs", sample.disk_latency_ms, 1);
         put_rounded(&mut map, "q", sample.queue, 2);
         put_rounded(&mut map, "rMbs", sample.read_mb_s, 2);
@@ -1153,6 +1160,10 @@ fn get_latest_postmortem(db: &Db) -> AppResult<Value> {
     out.insert("recent".into(), json!(age_hours <= 24.0));
     out.insert("incident".into(), Value::Object(incident_map));
     out.insert("peaks".into(), Value::Object(peaks));
+    out.insert(
+        "powerSource".into(),
+        summary.get("powerSource").cloned().unwrap_or(Value::Null),
+    );
     if let Some(top) = top_processes.first() {
         out.insert("topProcessAtHeartbeat".into(), top.clone());
     }
@@ -1323,6 +1334,7 @@ mod tests {
         assert_eq!(result["byKind"]["ram_pressure"], 1);
         assert_eq!(result["byKind"]["cpu_sustained"], 1);
         assert_eq!(result["byKind"]["thermal"], 0);
+        assert_eq!(result["byKind"]["crypto_mining"], 0);
         assert_eq!(result["bySeverity"]["critical"], 1);
         assert_eq!(result["bySeverity"]["warning"], 2);
         let most = &result["mostSevere"];
@@ -1371,7 +1383,30 @@ mod tests {
         assert_eq!(top[2]["name"], "chrome.exe");
         assert_eq!(result["thresholds"]["cpuSustainedPct"], 90.0);
         assert_eq!(result["thresholds"]["ssdLatencyMs"], 100.0);
+        assert_eq!(result["thresholds"]["cryptoMiningCpuPct"], 1.0);
+        assert_eq!(result["thresholds"]["cryptoMiningSeconds"], 3);
         assert_eq!(result["ramTotalGb"], 16.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_health_reports_ac_power_source() {
+        let (db, dir) = temp_db();
+        let now = now_ms();
+        let session_id = {
+            let conn = db.lock().expect("lock");
+            repo::create_session(&conn, now - 10_000, "0.1.0", 8, 16.0, Some(1)).unwrap()
+        };
+        for (offset, ac_online) in [(3_000i64, Some(false)), (2_000, Some(true)), (1_000, None)] {
+            {
+                let mut conn = db.lock().expect("lock");
+                let mut sample = sample_at(now - offset, 12.0, 50.0, Some(1.0), Some(0.1));
+                sample.ac_online = ac_online;
+                repo::insert_sample_tx(&mut conn, session_id, &sample, &[]).unwrap();
+            }
+            let result = call(&db, TOOL_HEALTH, None).expect("health tool");
+            assert_eq!(result["acOnline"], j!(ac_online));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1500,6 +1535,71 @@ mod tests {
         assert_eq!(events[1]["eventId"], 41);
         assert_eq!(events[1]["scope"], "boot");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn latest_postmortem_exposes_power_source_and_timeline_ac_state() {
+        let (db, dir) = temp_db();
+        let now = now_ms();
+        let last_hb = now - 1_000;
+        let window_start = last_hb - 4_000;
+        {
+            let mut conn = db.lock().expect("lock");
+            let session_id =
+                repo::create_session(&conn, window_start - 5_000, "0.1.0", 8, 16.0, Some(1))
+                    .unwrap();
+            for (ts, ac_online) in [
+                (last_hb - 4_000, Some(false)),
+                (last_hb - 3_000, Some(false)),
+                (last_hb - 1_000, Some(true)),
+                (last_hb, Some(true)),
+            ] {
+                let mut sample = sample_at(ts, 20.0, 60.0, Some(1.0), Some(0.1));
+                sample.ac_online = ac_online;
+                repo::insert_sample_tx(&mut conn, session_id, &sample, &[]).unwrap();
+            }
+            let incident = Incident {
+                session_id,
+                detected_at: now,
+                last_heartbeat_at: last_hb,
+                window_start_at: window_start,
+                kind: "sudden_shutdown".into(),
+                headline: "Congelamiento o apagado súbito detectado".into(),
+                summary: j!({
+                    "sampleCount": 4,
+                    "peaks": {"cpuPct": 20.0, "ramPct": 60.0, "diskLatencyMs": 1.0, "diskQueueLength": 0.1, "temperatureC": null},
+                    "topProcessesAtHeartbeat": [{"pid": 1, "name": "worker.exe", "cpuPct": 20.0, "ramMb": 100.0}],
+                    "powerSource": {
+                        "atHeartbeat": "ac",
+                        "lastChange": {
+                            "from": "battery",
+                            "to": "ac",
+                            "at": last_hb - 1_000,
+                            "beforeLastHeartbeatMs": 1_000
+                        }
+                    }
+                }),
+                created_at: now,
+                ..Incident::default()
+            };
+            let incident_id = repo::insert_incident(&conn, &incident).unwrap();
+            repo::freeze_incident_window(&conn, incident_id, session_id, window_start, last_hb)
+                .unwrap();
+        }
+
+        let result = call(&db, TOOL_POSTMORTEM, None).expect("postmortem tool");
+        assert_eq!(result["powerSource"]["atHeartbeat"], "ac");
+        assert_eq!(result["powerSource"]["lastChange"]["from"], "battery");
+        assert_eq!(result["powerSource"]["lastChange"]["to"], "ac");
+        assert_eq!(
+            result["powerSource"]["lastChange"]["beforeLastHeartbeatMs"],
+            1_000
+        );
+        let timeline = result["timeline"].as_array().expect("timeline");
+        assert_eq!(timeline.first().unwrap()["acOnline"], false);
+        assert_eq!(timeline.last().unwrap()["acOnline"], true);
+        assert_eq!(timeline.last().unwrap()["sec"], 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

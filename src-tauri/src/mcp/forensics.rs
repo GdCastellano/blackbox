@@ -639,7 +639,9 @@ fn masquerades_system_binary(file_name: &str, lower_path: &str) -> bool {
 }
 
 fn indicators_for(
+    name: &str,
     exe: Option<&Path>,
+    cmd: &str,
     signature_status: Option<&str>,
     indicators: &mut Vec<String>,
     notes: &mut Vec<String>,
@@ -653,6 +655,10 @@ fn indicators_for(
         }
         None => {}
     }
+    let exe_string = exe.map(|path| path.to_string_lossy().into_owned());
+    let (mining_indicators, _) =
+        crate::telemetry::mining::match_process(name, exe_string.as_deref(), cmd);
+    indicators.extend(mining_indicators.into_iter().map(str::to_string));
     let Some(exe) = exe else {
         notes.push("no se pudo leer la ruta del ejecutable".into());
         return;
@@ -706,7 +712,14 @@ fn build_live_match(
 
     let mut indicators = Vec::new();
     let mut notes = Vec::new();
-    indicators_for(exe.as_deref(), signature_status.as_deref(), &mut indicators, &mut notes);
+    indicators_for(
+        &live.name,
+        exe.as_deref(),
+        &cmd,
+        signature_status.as_deref(),
+        &mut indicators,
+        &mut notes,
+    );
 
     let file = exe.as_deref().and_then(|path| {
         match sha256_file_hex(path) {
@@ -1077,6 +1090,43 @@ mod tests {
         }
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mining_indicators_are_reported_by_process_forensics() {
+        let mut indicators = Vec::new();
+        let mut notes = Vec::new();
+        indicators_for(
+            "xmrig.exe",
+            Some(Path::new(r"C:\Users\demo\AppData\Local\Temp\xmrig.exe")),
+            r"C:\Users\demo\AppData\Local\Temp\xmrig.exe --donate-level 1 -o stratum+tcp://pool.example:3333",
+            Some("NotSigned"),
+            &mut indicators,
+            &mut notes,
+        );
+        for expected in [
+            "unsigned_file",
+            "user_writable_path",
+            "miner_binary",
+            "stratum_url",
+            "miner_flags",
+        ] {
+            assert!(
+                indicators.iter().any(|item| item == expected),
+                "missing {expected} in {indicators:?}"
+            );
+        }
+        let mut benign_indicators = Vec::new();
+        let mut benign_notes = Vec::new();
+        indicators_for(
+            "cargo.exe",
+            Some(Path::new(r"C:\Users\demo\.cargo\bin\cargo.exe")),
+            "cargo build --release",
+            Some("Valid"),
+            &mut benign_indicators,
+            &mut benign_notes,
+        );
+        assert!(benign_indicators.is_empty(), "{benign_indicators:?}");
     }
 
     #[test]

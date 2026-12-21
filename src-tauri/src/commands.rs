@@ -38,13 +38,7 @@ pub fn get_live_snapshot(
         .ok_or_else(|| AppError::NotFound("sesión actual".into()))?;
     let history = repository::fetch_last_samples(&conn, state.session_id, window)?;
     let latest = match history.last() {
-        Some(sample) => {
-            let top_processes = repository::fetch_top_processes(&conn, sample.id)?;
-            Some(TickPayload {
-                sample: sample.clone(),
-                top_processes,
-            })
-        }
+        Some(sample) => Some(latest_payload(&conn, sample)?),
         None => None,
     };
     Ok(LiveSnapshot {
@@ -52,6 +46,36 @@ pub fn get_live_snapshot(
         latest,
         history,
     })
+}
+
+/// Persists a speed test measured in the webview. Latency, jitter and loss
+/// are optional and mirrored from the live network sample when available.
+#[tauri::command]
+pub fn record_speed_test(
+    state: State<'_, AppState>,
+    down_mbps: f64,
+    up_mbps: f64,
+    latency_ms: Option<f64>,
+    jitter_ms: Option<f64>,
+    loss_pct: Option<f64>,
+) -> AppResult<SpeedTestResult> {
+    let conn = state.db.lock()?;
+    persist_speed_test(
+        &conn,
+        now_ms(),
+        down_mbps,
+        up_mbps,
+        latency_ms,
+        jitter_ms,
+        loss_pct,
+    )
+}
+
+/// Most recent persisted speed test, if the user has run one.
+#[tauri::command]
+pub fn get_last_speed_test(state: State<'_, AppState>) -> AppResult<Option<SpeedTestResult>> {
+    let conn = state.db.lock()?;
+    repository::latest_speed_test(&conn)
 }
 
 #[tauri::command]
@@ -118,6 +142,130 @@ pub fn set_tray_language(
 }
 
 /// Current status of the local read-only MCP server (used by the Settings view).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorHelperStatus {
+    pub available: bool,
+    pub installed: bool,
+    pub running: bool,
+    pub driver_ready: bool,
+    pub version: Option<String>,
+    pub pawnio_version: Option<String>,
+}
+
+fn helper_resource_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(dir) = app.path().resource_dir() {
+        candidates.push(dir.join("sensor-helper"));
+        candidates.push(dir.join("resources").join("sensor-helper"));
+        candidates.push(dir.join("resources").join("resources").join("sensor-helper"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("sensor-helper"));
+            candidates.push(dir.join("resources").join("sensor-helper"));
+        }
+    }
+    candidates.push(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("sensor-helper"),
+    );
+    candidates.into_iter().find(|dir| {
+        dir.join(crate::telemetry::helper::HELPER_EXE).is_file()
+            && dir.join("PawnIO_setup.exe").is_file()
+            && dir.join("LibreHardwareMonitorLib.dll").is_file()
+    })
+}
+
+fn helper_installed_exe() -> Option<std::path::PathBuf> {
+    let program_files = std::env::var_os("ProgramFiles")?;
+    let path = std::path::PathBuf::from(program_files)
+        .join(crate::telemetry::helper::HELPER_DIR)
+        .join(crate::telemetry::helper::HELPER_EXE);
+    path.is_file().then_some(path)
+}
+
+fn sensor_helper_status(app: &AppHandle) -> SensorHelperStatus {
+    let health = crate::telemetry::helper::health(crate::telemetry::helper::HELPER_PORT);
+    SensorHelperStatus {
+        available: helper_resource_dir(app).is_some(),
+        installed: helper_installed_exe().is_some(),
+        running: health.as_ref().is_some_and(|value| value.ok),
+        driver_ready: health.as_ref().is_some_and(|value| value.ok && value.pawnio),
+        version: health.as_ref().map(|value| value.version.clone()),
+        pawnio_version: health.and_then(|value| value.pawnio_version),
+    }
+}
+
+/// Status of the embedded sensor helper (resources present, installed in
+/// Program Files, running on loopback, PawnIO driver ready).
+#[tauri::command]
+pub fn get_sensor_helper_status(app: AppHandle) -> SensorHelperStatus {
+    sensor_helper_status(&app)
+}
+
+/// Runs the bundled helper with `--install` elevated (UAC, one prompt):
+/// copies it to Program Files, installs PawnIO if missing, registers the logon
+/// task and starts the loopback server.
+#[tauri::command]
+pub async fn install_sensor_helper(app: AppHandle) -> AppResult<SensorHelperStatus> {
+    let dir = helper_resource_dir(&app).ok_or_else(|| {
+        AppError::NotFound(
+            "no se encontró el helper de sensores en los recursos de BlackBox".into(),
+        )
+    })?;
+    let canonical_dir = std::fs::canonicalize(&dir)
+        .map_err(|err| AppError::Internal(format!("no se pudo resolver el helper: {err}")))?;
+    if !cfg!(debug_assertions) {
+        // Release installs are perMachine (Program Files, admin-only). Never
+        // elevate a helper binary from a user-writable resource folder.
+        let program_files = std::env::var_os("ProgramW6432")
+            .or_else(|| std::env::var_os("ProgramFiles"))
+            .and_then(|path| std::fs::canonicalize(path).ok());
+        let trusted = program_files
+            .as_ref()
+            .is_some_and(|root| canonical_dir.starts_with(root));
+        if !trusted {
+            return Err(AppError::InvalidInput(
+                "el helper de sensores solo puede instalarse desde Program Files".into(),
+            ));
+        }
+    }
+    let exe = canonical_dir.join(crate::telemetry::helper::HELPER_EXE);
+    let exe_text = exe.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath '{exe_text}' -ArgumentList '--install' -Verb RunAs -PassThru -Wait; exit $p.ExitCode"
+    );
+    let status = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .status()
+        .map_err(|err| AppError::Internal(format!("no se pudo lanzar la instalación: {err}")))?;
+    if !status.success() {
+        return Err(AppError::Internal(format!(
+            "la instalación del helper de sensores falló o se canceló (código {})",
+            status.code().unwrap_or(-1)
+        )));
+    }
+    // The installer already waits for /health; give the task a short grace
+    // period before reporting the final state.
+    for _ in 0..20 {
+        let current = sensor_helper_status(&app);
+        if current.running && current.driver_ready {
+            return Ok(current);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Ok(sensor_helper_status(&app))
+}
+
 #[tauri::command]
 pub fn get_mcp_status(state: State<'_, AppState>) -> McpStatus {
     state.mcp.status()
@@ -220,6 +368,21 @@ pub fn get_sensor_snapshot(state: State<'_, AppState>) -> AppResult<SensorSnapsh
             values: Vec::new(),
         })
     }
+}
+
+fn effective_sensor_window(window_secs: Option<i64>) -> i64 {
+    window_secs.unwrap_or(repository::SENSOR_HISTORY_DEFAULT_WINDOW_SECS)
+}
+
+/// Bucketed history and summary stats for every persisted sensor plus the
+/// 1 Hz CPU temperature series (Sensors view).
+#[tauri::command]
+pub fn get_sensor_history(
+    state: State<'_, AppState>,
+    window_secs: Option<i64>,
+) -> AppResult<SensorHistory> {
+    let conn = state.db.lock()?;
+    repository::sensor_history(&conn, now_ms(), effective_sensor_window(window_secs))
 }
 
 #[tauri::command]
@@ -410,4 +573,207 @@ pub fn set_widget_click_through(app: AppHandle, enabled: bool) -> bool {
 #[tauri::command]
 pub fn open_main_window(app: AppHandle) {
     crate::show_main_window(&app);
+}
+
+/// Builds the latest-tick payload for `get_live_snapshot` from persisted rows,
+/// including the network metrics stored for that tick.
+fn latest_payload(conn: &rusqlite::Connection, sample: &Sample) -> AppResult<TickPayload> {
+    let top_processes = repository::fetch_top_processes(conn, sample.id)?;
+    let network = repository::fetch_network_sample(conn, sample.session_id, sample.ts)?;
+    Ok(TickPayload {
+        sample: sample.clone(),
+        top_processes,
+        disk_used_pct: crate::telemetry::read_root_disk_used_pct(),
+        network,
+    })
+}
+
+/// Rejects non-finite or negative throughput and invalid optional metrics so
+/// the SQLite NOT NULL / range invariants on `speed_tests` never fail late.
+fn validate_speed_test(
+    down_mbps: f64,
+    up_mbps: f64,
+    latency_ms: Option<f64>,
+    jitter_ms: Option<f64>,
+    loss_pct: Option<f64>,
+) -> AppResult<()> {
+    if !down_mbps.is_finite() || down_mbps < 0.0 {
+        return Err(AppError::InvalidInput(
+            "la velocidad de descarga debe ser un número finito y no negativo".into(),
+        ));
+    }
+    if !up_mbps.is_finite() || up_mbps < 0.0 {
+        return Err(AppError::InvalidInput(
+            "la velocidad de subida debe ser un número finito y no negativo".into(),
+        ));
+    }
+    if latency_ms.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        return Err(AppError::InvalidInput(
+            "la latencia debe ser un número finito y no negativo".into(),
+        ));
+    }
+    if jitter_ms.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        return Err(AppError::InvalidInput(
+            "el jitter debe ser un número finito y no negativo".into(),
+        ));
+    }
+    if loss_pct.is_some_and(|value| !value.is_finite() || !(0.0..=100.0).contains(&value)) {
+        return Err(AppError::InvalidInput(
+            "la pérdida debe estar entre 0 y 100 %".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn persist_speed_test(
+    conn: &rusqlite::Connection,
+    ts: i64,
+    down_mbps: f64,
+    up_mbps: f64,
+    latency_ms: Option<f64>,
+    jitter_ms: Option<f64>,
+    loss_pct: Option<f64>,
+) -> AppResult<SpeedTestResult> {
+    validate_speed_test(down_mbps, up_mbps, latency_ms, jitter_ms, loss_pct)?;
+    repository::insert_speed_test(
+        conn,
+        ts,
+        down_mbps,
+        up_mbps,
+        latency_ms,
+        jitter_ms,
+        loss_pct,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::migrations::test_connection;
+
+    #[test]
+    fn latest_payload_exposes_persisted_network_stats_and_keeps_existing_fields() {
+        let mut conn = test_connection();
+        let session_id =
+            repository::create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let process = ProcessUsage {
+            pid: 42,
+            name: "worker.exe".into(),
+            cpu_pct: 12.0,
+            ram_mb: 64.0,
+            ..ProcessUsage::default()
+        };
+        let sample = Sample {
+            session_id,
+            ts: 2_000,
+            cpu_pct: 25.0,
+            ram_used_gb: 8.0,
+            ram_pct: 50.0,
+            ..Sample::default()
+        };
+        let sample_id = repository::insert_sample_tx(&mut conn, session_id, &sample, &[process])
+            .unwrap();
+        let stats = NetworkStats {
+            rx_mbps: Some(20.5),
+            tx_mbps: Some(4.25),
+            latency_ms: Some(31.0),
+            jitter_ms: Some(2.0),
+            loss_pct: Some(0.0),
+        };
+        repository::insert_network_sample(&conn, session_id, 2_000, &stats).unwrap();
+
+        let stored = repository::fetch_latest_sample(&conn).unwrap().unwrap();
+        let payload = latest_payload(&conn, &stored).unwrap();
+        assert_eq!(payload.sample.id, sample_id);
+        assert_eq!(payload.sample.session_id, session_id);
+        assert_eq!(payload.sample.cpu_pct, 25.0);
+        assert_eq!(payload.top_processes.len(), 1);
+        assert_eq!(payload.top_processes[0].name, "worker.exe");
+        assert_eq!(payload.network, Some(stats));
+
+        // A persisted tick without a network row must still be readable.
+        let newer = Sample {
+            session_id,
+            ts: 3_000,
+            ..Sample::default()
+        };
+        repository::insert_sample_tx(&mut conn, session_id, &newer, &[]).unwrap();
+        let stored = repository::fetch_latest_sample(&conn).unwrap().unwrap();
+        let payload = latest_payload(&conn, &stored).unwrap();
+        assert_eq!(payload.sample.ts, 3_000);
+        assert_eq!(payload.network, None);
+    }
+
+    #[test]
+    fn speed_test_validation_rejects_invalid_measurements() {
+        assert!(validate_speed_test(50.0, 10.0, Some(20.0), Some(1.0), Some(0.0)).is_ok());
+        assert!(validate_speed_test(0.0, 0.0, None, None, None).is_ok());
+        assert!(
+            validate_speed_test(1.0, 1.0, None, None, Some(100.0)).is_ok(),
+            "100% loss is a valid measurement"
+        );
+        for (down, up) in [
+            (-1.0, 1.0),
+            (1.0, -1.0),
+            (f64::NAN, 1.0),
+            (1.0, f64::INFINITY),
+        ] {
+            let err = validate_speed_test(down, up, None, None, None).unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)));
+        }
+        for (latency, jitter, loss) in [
+            (Some(f64::NAN), None, None),
+            (None, Some(-0.5), None),
+            (None, None, Some(100.1)),
+            (None, None, Some(-0.1)),
+            (None, None, Some(f64::NAN)),
+        ] {
+            let err = validate_speed_test(1.0, 1.0, latency, jitter, loss).unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)));
+        }
+    }
+
+    #[test]
+    fn persist_speed_test_records_row_and_rejects_invalid_without_writing() {
+        let conn = test_connection();
+        assert_eq!(repository::latest_speed_test(&conn).unwrap(), None);
+
+        let saved =
+            persist_speed_test(&conn, 9_000, 88.5, 14.25, Some(22.0), Some(1.5), Some(0.0))
+                .unwrap();
+        assert!(saved.id > 0);
+        assert_eq!(saved.ts, 9_000);
+        assert_eq!(saved.down_mbps, 88.5);
+        assert_eq!(saved.up_mbps, 14.25);
+        assert_eq!(saved.latency_ms, Some(22.0));
+        assert_eq!(saved.jitter_ms, Some(1.5));
+        assert_eq!(saved.loss_pct, Some(0.0));
+        assert_eq!(repository::latest_speed_test(&conn).unwrap(), Some(saved));
+
+        let no_metrics = persist_speed_test(&conn, 10_000, 30.0, 5.0, None, None, None).unwrap();
+        assert_eq!(no_metrics.latency_ms, None);
+        assert_eq!(no_metrics.jitter_ms, None);
+        assert_eq!(no_metrics.loss_pct, None);
+
+        assert!(persist_speed_test(&conn, 11_000, -1.0, 5.0, None, None, None).is_err());
+        assert_eq!(
+            repository::latest_speed_test(&conn).unwrap(),
+            Some(no_metrics),
+            "rejected input leaves stored rows unchanged"
+        );
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM speed_tests", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn sensor_history_window_defaults_and_preserves_explicit_values() {
+        assert_eq!(
+            effective_sensor_window(None),
+            repository::SENSOR_HISTORY_DEFAULT_WINDOW_SECS
+        );
+        assert_eq!(effective_sensor_window(Some(3_600)), 3_600);
+        assert_eq!(effective_sensor_window(Some(86_400)), 86_400);
+    }
 }

@@ -32,6 +32,7 @@ impl SettingsStore {
     }
 
     pub fn update(&self, candidate: Settings) -> AppResult<Settings> {
+        let candidate = candidate.sanitized();
         candidate.validate().map_err(AppError::InvalidInput)?;
         let mut conn = self.db.lock()?;
         repository::save_settings(&mut conn, &candidate)?;

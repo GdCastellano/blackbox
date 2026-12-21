@@ -140,6 +140,9 @@ function AnomalyDetails({
   if (context.fanRpm != null) {
     chips.push({ label: t("Ventilador"), value: `${Math.round(context.fanRpm)} rpm` });
   }
+  if (context.acOnline != null) {
+    chips.push({ label: t("Energía"), value: context.acOnline ? t("AC") : t("Batería") });
+  }
 
   const processes = context.topProcesses ?? (context.topProcess ? [context.topProcess] : []);
 
@@ -419,6 +422,7 @@ export function AnomaliesView({
     { value: "thermal", label: t("Térmica") },
     { value: "fan_load", label: t("Ventilador") },
     { value: "cpu_throttle", label: t("CPU limitada") },
+    { value: "crypto_mining", label: t("Minería") },
   ];
   const severityFilters = [
     { value: "all", label: t("Todas") },

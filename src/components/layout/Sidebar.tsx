@@ -5,6 +5,7 @@ import {
   BatteryCharging,
   Bookmark,
   Cpu,
+  Gauge,
   History,
   LoaderCircle,
   PictureInPicture2,
@@ -17,10 +18,18 @@ import { api } from "../../lib/ipc";
 import { useI18n } from "../../lib/i18n";
 import { checkForUpdate, type UpdateInfo } from "../../lib/updateCheck";
 
-export type ViewId = "live" | "hardware" | "postmortem" | "anomalies" | "health" | "settings";
+export type ViewId =
+  | "live"
+  | "sensors"
+  | "hardware"
+  | "postmortem"
+  | "anomalies"
+  | "health"
+  | "settings";
 
 const NAV: { id: ViewId; icon: LucideIcon }[] = [
   { id: "live", icon: Activity },
+  { id: "sensors", icon: Gauge },
   { id: "hardware", icon: Cpu },
   { id: "postmortem", icon: History },
   { id: "anomalies", icon: Radar },
@@ -32,6 +41,8 @@ function navLabel(id: ViewId, t: (text: string) => string): string {
   switch (id) {
     case "live":
       return t("Live Monitor");
+    case "sensors":
+      return t("Sensores");
     case "hardware":
       return t("Hardware");
     case "postmortem":
@@ -166,7 +177,7 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => void api.toggleWidget()}
-          title="Abrir / cerrar widget HUD discreto (ideal para streaming)"
+          title={t("Abrir / cerrar widget HUD discreto (ideal para streaming)")}
           className="flex h-8 w-full items-center gap-2 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-muted transition-colors hover:border-line hover:bg-white/[0.05] hover:text-ink"
         >
           <PictureInPicture2 className="h-3.5 w-3.5 text-faint" />

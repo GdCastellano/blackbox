@@ -69,6 +69,14 @@ export const settingsEn: Record<string, string> = {
   "Carga mín.": "Min. load",
   "Clock máx.": "Max clock",
   Duración: "Duration",
+  "Detección de minería": "Mining detection",
+  "Busca procesos con señales de minero (binario conocido o línea de comandos con Stratum/pool) y consumo sostenido de CPU; alerta a Hermes para investigar.":
+    "Looks for processes with miner signals (known binary or Stratum/pool command line) and sustained CPU use; alerts Hermes to investigate.",
+  "CPU mínima": "Minimum CPU",
+  "Consumo mínimo del proceso para considerarlo activo.":
+    "Minimum process CPU usage to consider it active.",
+  "Segundos consecutivos por encima del mínimo antes de registrar el episodio.":
+    "Consecutive seconds above the minimum before recording the episode.",
 
   // Integrations tab: MCP server
   "Servidor MCP local": "Local MCP server",
@@ -175,4 +183,52 @@ export const settingsEn: Record<string, string> = {
   "Sesión actual": "Current session",
   "iniciada {time}": "started {time}",
   "Base de datos SQLite (WAL)": "SQLite database (WAL)",
+
+  // Embedded sensor helper
+  "Sensores integrados": "Embedded sensors",
+  "Helper propio de BlackBox (LibreHardwareMonitor 0.9.6 + PawnIO) para leer temperatura, potencia, batería y SSD sin instalar otro programa. Requiere un UAC una sola vez.":
+    "BlackBox's own helper (LibreHardwareMonitor 0.9.6 + PawnIO) reads temperature, power, battery and SSD without installing another app. Requires one UAC prompt.",
+  "Activo · helper v{version} · PawnIO {pawnio}": "Active · helper v{version} · PawnIO {pawnio}",
+  "Helper activo pero PawnIO no está listo; se usa el fallback WMI/ACPI.":
+    "Helper is running but PawnIO is not ready; WMI/ACPI fallback is used.",
+  "Instalado pero no responde; probá reinstalar.": "Installed but not responding; try reinstalling.",
+  "No instalado. Usá el instalador o el botón de abajo (requiere UAC).":
+    "Not installed. Use the installer or the button below (requires UAC).",
+  "Consultando estado…": "Checking status…",
+  Actualizar: "Refresh",
+  "Instalar sensores (UAC)": "Install sensors (UAC)",
+  "Reinstalar sensores (UAC)": "Reinstall sensors (UAC)",
+  "Los archivos del helper no están en esta compilación.":
+    "Helper files are not present in this build.",
+  "Sensores integrados instalados": "Embedded sensors installed",
+  "Helper instalado; revisá el estado": "Helper installed; check its status",
+  "No se pudo instalar el helper de sensores: {error}":
+    "Could not install the sensor helper: {error}",
+  // Interface personalization
+  Interfaz: "Interface",
+  "Elige qué tarjetas y bloques se muestran. Los cambios se aplican al guardar.":
+    "Choose which cards and blocks are shown. Changes apply when you save.",
+  "Tarjetas extra": "Extra cards",
+  "Suma sensores como tarjetas propias en la grilla principal.":
+    "Adds sensors as dedicated cards in the main grid.",
+  "Restablecer Live Monitor": "Reset Live Monitor",
+  "Widget HUD": "Widget HUD",
+  "Elige qué métricas muestra el HUD y en qué orden. Las activas se ordenan primero.":
+    "Choose which metrics the HUD shows and in what order. Enabled items come first.",
+  "Subir {label}": "Move {label} up",
+  Subir: "Move up",
+  "Bajar {label}": "Move {label} down",
+  Bajar: "Move down",
+  "El HUD ajusta su ancho automáticamente según las métricas activas.":
+    "The HUD adjusts its width automatically to its enabled metrics.",
+  "Restablecer HUD": "Reset HUD",
+  GPU: "GPU",
+  "Descarga de red": "Network download",
+  "Subida de red": "Network upload",
+  "Latencia de red": "Network latency",
+  "Duración sostenida": "Sustained duration",
+  "Los picos más cortos que este tiempo se ignoran.":
+    "Spikes shorter than this time are ignored.",
+  "Un pico más corto que este tiempo no dispara alerta.":
+    "A spike shorter than this time does not trigger an alert.",
 };

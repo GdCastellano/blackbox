@@ -1,15 +1,15 @@
 export const palette = {
-  bg: "#09090b",
-  panel: "#111113",
-  line: "#27272a",
-  ink: "#fafafa",
-  muted: "#a1a1aa",
-  faint: "#71717a",
+  bg: "#07080a",
+  panel: "#101115",
+  line: "#23262f",
+  ink: "#f8fafc",
+  muted: "#94a3b8",
+  faint: "#8792a5",
   healthy: "#10b981",
   warning: "#f59e0b",
   critical: "#ef4444",
   seriesNeutral: "#d4d4d8",
-  seriesMuted: "#8a8a93",
+  seriesMuted: "#8792a5",
 } as const;
 
 export type Tone = "healthy" | "warning" | "critical" | "neutral";

@@ -202,6 +202,7 @@ pub fn build_incident_payload(incident: &Incident, now: i64) -> Value {
             "window_seconds": summary.get("windowSeconds").cloned().unwrap_or(Value::Null),
             "downtime_ms": summary.get("downtimeMs").cloned().unwrap_or(Value::Null),
             "peaks": summary.get("peaks").cloned().unwrap_or(Value::Null),
+            "power_source": summary.get("powerSource").cloned().unwrap_or(Value::Null),
             "top_process_at_heartbeat": top,
         }
     })
@@ -765,6 +766,10 @@ mod tests {
                 "windowSeconds": 12.0,
                 "downtimeMs": 1000,
                 "peaks": {"cpuPct": 55.0, "ramPct": 70.0},
+                "powerSource": {
+                    "atHeartbeat": "ac",
+                    "lastChange": {"from": "battery", "to": "ac", "at": 8000, "beforeLastHeartbeatMs": 0}
+                },
                 "topProcessesAtHeartbeat": [{"pid": 7, "name": "opencode.exe"}]
             }),
             created_at: 9_000,
@@ -916,6 +921,9 @@ mod tests {
         assert_eq!(event["event_type"], "blackbox.incident");
         assert_eq!(event["incident"]["frozen_samples"], 12);
         assert_eq!(event["incident"]["top_process_at_heartbeat"]["name"], "opencode.exe");
+        assert_eq!(event["incident"]["power_source"]["atHeartbeat"], "ac");
+        assert_eq!(event["incident"]["power_source"]["lastChange"]["from"], "battery");
+        assert_eq!(event["incident"]["power_source"]["lastChange"]["to"], "ac");
 
         let test = build_test_payload(1_000);
         assert_eq!(test["event_type"], "blackbox.test");
@@ -1056,6 +1064,34 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM alert_outbox", [], |r| r.get(0))
             .unwrap();
         assert_eq!(outbox, 0);
+    }
+
+    #[test]
+    fn crypto_mining_warning_is_enqueued_for_hermes() {
+        let conn = test_connection();
+        let settings = test_settings();
+        let mut change = anomaly_change(
+            AnomalyAction::Created,
+            303,
+            "crypto_mining",
+            "warning",
+            Some("xmrig.exe"),
+        );
+        change.anomaly.value = 55.0;
+        change.anomaly.threshold = 1.0;
+        change.anomaly.unit = "%".to_string();
+        change.anomaly.score = 55.0;
+        change.anomaly.message =
+            "Posible minero: xmrig.exe — miner_binary, stratum_url · CPU 55.0%".to_string();
+        assert_eq!(
+            enqueue_anomaly_alerts(&conn, &settings, &[change], 10_000).unwrap(),
+            1,
+            "crypto_mining must be delivered to Hermes, unlike record-only kinds"
+        );
+        let kind: String = conn
+            .query_row("SELECT kind FROM alert_outbox LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kind, "anomaly");
     }
 
     #[test]

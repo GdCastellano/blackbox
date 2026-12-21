@@ -37,6 +37,7 @@ const LHM_HTTP_MAX_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SensorProvider {
     None,
+    Helper,
     Wmi,
     Http,
     Acpi,
@@ -46,6 +47,7 @@ impl SensorProvider {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Helper => "helper",
             Self::Wmi => "wmi",
             Self::Http => "http",
             Self::Acpi => "acpi",
@@ -55,17 +57,19 @@ impl SensorProvider {
     fn code(self) -> u8 {
         match self {
             Self::None => 0,
-            Self::Wmi => 1,
-            Self::Http => 2,
-            Self::Acpi => 3,
+            Self::Helper => 1,
+            Self::Wmi => 2,
+            Self::Http => 3,
+            Self::Acpi => 4,
         }
     }
 
     fn from_code(code: u8) -> Self {
         match code {
-            1 => Self::Wmi,
-            2 => Self::Http,
-            3 => Self::Acpi,
+            1 => Self::Helper,
+            2 => Self::Wmi,
+            3 => Self::Http,
+            4 => Self::Acpi,
             _ => Self::None,
         }
     }
@@ -157,12 +161,12 @@ fn worker_loop(
                     provider = ActiveProvider::connect();
                     next_probe = Instant::now() + RETRY_AFTER;
                 }
-                Some(active) if !active.is_lhm() => {
-                    // BlackBox may start before LibreHardwareMonitor: keep
-                    // retrying the richer provider instead of staying on the
-                    // ACPI fallback forever.
-                    if let Some(lhm) = ActiveProvider::connect_lhm() {
-                        provider = Some(lhm);
+                Some(active) if !active.is_rich() => {
+                    // BlackBox may start before the embedded helper or LHM:
+                    // keep retrying the richer providers instead of staying on
+                    // the ACPI fallback forever.
+                    if let Some(rich) = ActiveProvider::connect_rich() {
+                        provider = Some(rich);
                     }
                     next_probe = Instant::now() + RETRY_AFTER;
                 }
@@ -211,6 +215,8 @@ fn worker_loop(
 }
 
 enum ActiveProvider {
+    /// BlackBox embedded helper (LibreHardwareMonitorLib 0.9.6 + PawnIO).
+    Helper,
     LhmWmi(WMIConnection),
     LhmHttp,
     Acpi(WMIConnection),
@@ -219,14 +225,39 @@ enum ActiveProvider {
 impl ActiveProvider {
     fn kind(&self) -> SensorProvider {
         match self {
+            Self::Helper => SensorProvider::Helper,
             Self::LhmWmi(_) => SensorProvider::Wmi,
             Self::LhmHttp => SensorProvider::Http,
             Self::Acpi(_) => SensorProvider::Acpi,
         }
     }
 
-    fn is_lhm(&self) -> bool {
+    fn is_rich(&self) -> bool {
         !matches!(self, Self::Acpi(_))
+    }
+
+    fn connect_helper() -> Option<Self> {
+        let helper_port = crate::telemetry::helper::HELPER_PORT;
+        if let Some(health) = crate::telemetry::helper::health(helper_port) {
+            if health.ok && health.pawnio {
+                log::info!(
+                    "sensores: proveedor integrado (helper) detectado (v{}, PawnIO {})",
+                    health.version,
+                    health.pawnio_version.as_deref().unwrap_or("?")
+                );
+                return Some(Self::Helper);
+            }
+            if health.ok {
+                log::debug!(
+                    "sensores: helper integrado sin PawnIO; se usa el fallback LHM WMI/HTTP/ACPI"
+                );
+            }
+        }
+        None
+    }
+
+    fn connect_rich() -> Option<Self> {
+        Self::connect_helper().or_else(Self::connect_lhm)
     }
 
     fn connect_lhm() -> Option<Self> {
@@ -290,18 +321,23 @@ impl ActiveProvider {
     }
 
     fn connect() -> Option<Self> {
-        if let Some(lhm) = Self::connect_lhm() {
-            return Some(lhm);
+        if let Some(rich) = Self::connect_rich() {
+            return Some(rich);
         }
         let acpi = Self::connect_acpi();
         if acpi.is_some() {
-            log::info!("sensores: sin LHM; se intentará ACPI (MSAcpi_ThermalZoneTemperature)");
+            log::info!(
+                "sensores: sin helper ni LHM; se intentará ACPI (MSAcpi_ThermalZoneTemperature)"
+            );
         }
         acpi
     }
 
     fn read(&self) -> Option<SensorReading> {
         match self {
+            Self::Helper => {
+                crate::telemetry::helper::read_sensor_reading(crate::telemetry::helper::HELPER_PORT)
+            }
             Self::LhmWmi(conn) => read_lhm(conn),
             Self::LhmHttp => fetch_lhm_sensors()
                 .ok()
@@ -332,7 +368,7 @@ fn read_acpi(conn: &WMIConnection) -> Option<SensorReading> {
         if let Some(raw) = number_field(row, "CurrentTemperature") {
             // CurrentTemperature is in tenths of Kelvin.
             let celsius = raw / 10.0 - 273.15;
-            if (0.0..=150.0).contains(&celsius) {
+            if valid_temperature(celsius).is_some() {
                 temps.push(celsius);
             }
         }
@@ -640,6 +676,31 @@ fn max_temp(values: &[f64]) -> Option<f64> {
         .map(|v| (v * 10.0).round() / 10.0)
 }
 
+/// Rejects readings that hardware monitor providers use as sentinels for a
+/// missing or failed read (for example 0 °C on laptops without a working EC
+/// driver) and values outside physically plausible ranges.
+fn valid_sensor_value(sensor_type: &str, value: f64) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    match sensor_type {
+        "Temperature" => valid_temperature(value).is_some(),
+        "Fan" => value > 0.0 && value < 20_000.0,
+        "Clock" => value > 0.0 && value <= 10_000.0,
+        "Voltage" => value > 0.0 && value <= 30.0,
+        "Load" | "Level" => (0.0..=100.0).contains(&value),
+        "Power" => value.abs() <= 1_000.0,
+        "Energy" => (0.0..=1_000_000.0).contains(&value),
+        _ => true,
+    }
+}
+
+/// Temperatures of 0 °C or below (and implausible values above 150 °C) are
+/// treated as missing readings rather than real data.
+pub(crate) fn valid_temperature(value: f64) -> Option<f64> {
+    (value.is_finite() && value > 0.0 && value <= 150.0).then_some(value)
+}
+
 /// Curated extra sensors persisted for multi-day audits (key, label, unit).
 /// Matched by LibreHardwareMonitor identifier prefix, sensor type and name so
 /// they work across Intel/AMD CPUs, Intel/NVIDIA GPUs, batteries and disks.
@@ -717,6 +778,9 @@ pub fn parse_lhm_sensors(sensors: &[LhmSensor]) -> SensorReading {
         if !value.is_finite() {
             continue;
         }
+        if !valid_sensor_value(&sensor.sensor_type, value) {
+            continue;
+        }
         if let Some((key, label, unit)) =
             classify_extra(&sensor.identifier, &sensor.name, &sensor.sensor_type)
         {
@@ -734,9 +798,6 @@ pub fn parse_lhm_sensors(sensors: &[LhmSensor]) -> SensorReading {
         let name = sensor.name.to_ascii_lowercase();
         match sensor.sensor_type.as_str() {
             "Temperature" => {
-                if !(0.0..=150.0).contains(&value) {
-                    continue;
-                }
                 if is_storage_identifier(&sensor.identifier)
                     || contains_any(&name, &["ssd", "nvme", "drive", "disk", "hdd"])
                 {
@@ -748,11 +809,7 @@ pub fn parse_lhm_sensors(sensors: &[LhmSensor]) -> SensorReading {
                     cpu_temps.push(value);
                 }
             }
-            "Fan" => {
-                if value > 0.0 && value < 20_000.0 {
-                    fans.push(value);
-                }
-            }
+            "Fan" => fans.push(value),
             _ => {}
         }
     }
@@ -851,6 +908,53 @@ mod tests {
         let mut map = row(name, sensor_type, value);
         map.insert("Identifier".into(), Variant::String(identifier.into()));
         map
+    }
+
+    #[test]
+    fn rejects_zero_temperatures_and_zero_clock_extras() {
+        let rows = vec![
+            row_with_id(
+                "CPU Package",
+                "Temperature",
+                "/intelcpu/0/temperature/6",
+                Variant::R4(0.0),
+            ),
+            row_with_id(
+                "CPU Package",
+                "Temperature",
+                "/intelcpu/0/temperature/6",
+                Variant::R4(-1.0),
+            ),
+            row_with_id(
+                "CPU Package",
+                "Temperature",
+                "/intelcpu/0/temperature/6",
+                Variant::R4(150.1),
+            ),
+            row_with_id("CPU Package", "Power", "/intelcpu/0/power/0", Variant::R4(12.0)),
+            row_with_id("CPU Core #1", "Clock", "/intelcpu/0/clock/1", Variant::R4(0.0)),
+            row("CPU Fan", "Fan", Variant::R4(0.0)),
+        ];
+        let reading = parse_lhm_rows(&rows);
+        assert_eq!(
+            reading.cpu_temp_c, None,
+            "0 °C and out-of-range temperatures must be rejected"
+        );
+        assert_eq!(reading.fan_rpm, None);
+        let keys: Vec<&str> = reading.extras.iter().map(|e| e.key.as_str()).collect();
+        assert!(!keys.contains(&"cpu_package_temp_c"));
+        assert!(!keys.contains(&"cpu_core_clock_mhz"));
+        assert!(keys.contains(&"cpu_package_power_w"));
+    }
+
+    #[test]
+    fn valid_temperature_rejects_zero_and_out_of_range_boundaries() {
+        assert_eq!(valid_temperature(0.0), None);
+        assert_eq!(valid_temperature(-0.1), None);
+        assert_eq!(valid_temperature(0.1), Some(0.1));
+        assert_eq!(valid_temperature(150.0), Some(150.0));
+        assert_eq!(valid_temperature(150.1), None);
+        assert_eq!(valid_temperature(f64::NAN), None);
     }
 
     #[test]
@@ -1180,12 +1284,14 @@ mod tests {
     fn provider_names_and_codes_round_trip() {
         for provider in [
             SensorProvider::None,
+            SensorProvider::Helper,
             SensorProvider::Wmi,
             SensorProvider::Http,
             SensorProvider::Acpi,
         ] {
             assert_eq!(SensorProvider::from_code(provider.code()), provider);
         }
+        assert_eq!(SensorProvider::Helper.as_str(), "helper");
         assert_eq!(SensorProvider::Wmi.as_str(), "wmi");
         assert_eq!(SensorProvider::Http.as_str(), "http");
         assert_eq!(SensorProvider::Acpi.as_str(), "acpi");

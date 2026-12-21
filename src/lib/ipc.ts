@@ -19,8 +19,11 @@ import type {
   ProcessInspectionResult,
   ProcessUsage,
   RuntimeInfo,
+  SensorHelperStatus,
+  SensorHistory,
   SensorSnapshot,
   Settings,
+  SpeedTestResult,
   TelemetryRange,
   TickPayload,
 } from "./types";
@@ -41,6 +44,26 @@ export const api = {
     isTauriRuntime()
       ? invoke<LiveSnapshot>("get_live_snapshot", { windowSecs })
       : webFallbackApi.liveSnapshot(windowSecs),
+  recordSpeedTest: (result: {
+    downMbps: number;
+    upMbps: number;
+    latencyMs?: number | null;
+    jitterMs?: number | null;
+    lossPct?: number | null;
+  }) =>
+    isTauriRuntime()
+      ? invoke<SpeedTestResult>("record_speed_test", {
+          downMbps: result.downMbps,
+          upMbps: result.upMbps,
+          latencyMs: result.latencyMs ?? null,
+          jitterMs: result.jitterMs ?? null,
+          lossPct: result.lossPct ?? null,
+        })
+      : webFallbackApi.recordSpeedTest(result),
+  getLastSpeedTest: () =>
+    isTauriRuntime()
+      ? invoke<SpeedTestResult | null>("get_last_speed_test")
+      : webFallbackApi.getLastSpeedTest(),
   listAnomalies: (filter?: AnomalyFilter) =>
     isTauriRuntime()
       ? invoke<Anomaly[]>("list_anomalies", { filter: filter ?? null })
@@ -99,6 +122,10 @@ export const api = {
     isTauriRuntime()
       ? invoke<SensorSnapshot>("get_sensor_snapshot")
       : webFallbackApi.sensorSnapshot(),
+  sensorHistory: (windowSecs = 900) =>
+    isTauriRuntime()
+      ? invoke<SensorHistory>("get_sensor_history", { windowSecs })
+      : webFallbackApi.sensorHistory(windowSecs),
   batteryThermalReport: (hours?: number) =>
     isTauriRuntime()
       ? invoke<BatteryThermalReport>("get_battery_thermal_report", { hours: hours ?? null })
@@ -134,6 +161,14 @@ export const api = {
     isTauriRuntime()
       ? invoke<HardwareProfile>("get_hardware_profile")
       : webFallbackApi.hardwareProfile(),
+  getSensorHelperStatus: () =>
+    isTauriRuntime()
+      ? invoke<SensorHelperStatus>("get_sensor_helper_status")
+      : webFallbackApi.getSensorHelperStatus(),
+  installSensorHelper: () =>
+    isTauriRuntime()
+      ? invoke<SensorHelperStatus>("install_sensor_helper")
+      : webFallbackApi.installSensorHelper(),
   setTrayLanguage: (lang: "es" | "en") =>
     isTauriRuntime()
       ? invoke<void>("set_tray_language", { lang })
@@ -148,7 +183,7 @@ export const api = {
     isTauriRuntime() ? invoke<void>("open_main_window") : webFallbackApi.openMainWindow(),
 };
 
-/** Live 1 Hz tick (only emitted while the main window is visible). */
+/** Live 1 Hz tick (only emitted while the main or widget window exists). */
 export function onTick(handler: (payload: TickPayload) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return webOnTick(handler);
   return listen<TickPayload>(EVENT_TICK, (event) => handler(event.payload));

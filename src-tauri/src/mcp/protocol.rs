@@ -76,7 +76,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": TOOL_TODAY,
-            "description": "Resumen de las micro-anomalías registradas hoy (hora local): total, conteo por tipo (latencia SSD, CPU sostenida, presión de RAM, térmica, ventilador/carga sostenida y CPU limitada/throttling), el pico más grave con su hora y procesos involucrados, más la lista de anomalías recientes. Solo lectura.",
+            "description": "Resumen de las micro-anomalías registradas hoy (hora local): total, conteo por tipo (latencia SSD, CPU sostenida, presión de RAM, térmica, ventilador/carga sostenida, CPU limitada/throttling y posible minería `crypto_mining`), el pico más grave con su hora y procesos involucrados, más la lista de anomalías recientes. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -94,7 +94,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_POSTMORTEM,
-            "description": "Último incidente post-mortem (congelamiento, apagado súbito o cierre anormal de la app): línea de tiempo resumida de los últimos 60 s antes del último latido, proceso top en ese momento, picos de la ventana y errores críticos correlacionados del Visor de Eventos de Windows. Solo lectura.",
+            "description": "Último incidente post-mortem (congelamiento, apagado súbito o cierre anormal de la app): línea de tiempo resumida de los últimos 60 s antes del último latido (incluye `acOnline` por segundo), proceso top en ese momento, picos de la ventana, fuente de energía al último latido y último cambio AC/batería (`powerSource`, con `beforeLastHeartbeatMs`) y errores críticos correlacionados del Visor de Eventos de Windows. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -104,7 +104,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_HEALTH,
-            "description": "Último segundo capturado de telemetría: CPU %, frecuencia, RAM %, latencia de disco en ms, cola, MB/s de lectura/escritura, sensores disponibles (temperaturas y RPM del ventilador vía LibreHardwareMonitor WMI o su servidor web local; pueden faltar en algunas laptops), sensorsProvider activo (wmi, http, acpi o none), Top 3 procesos y umbrales activos (incluye el umbral de fan_load: CPU promedio y ventana). Incluye ageSeconds y stale para saber si el dato está fresco. Solo lectura.",
+            "description": "Último segundo capturado de telemetría: CPU %, frecuencia, RAM %, latencia de disco en ms, cola, MB/s de lectura/escritura, fuente de energía (`acOnline`: true = cargador/AC, false = batería, null = desconocido), sensores disponibles (temperaturas y RPM del ventilador vía helper integrado, LibreHardwareMonitor WMI o su servidor web local; pueden faltar en algunas laptops), sensorsProvider activo (helper, wmi, http, acpi o none), Top 3 procesos y umbrales activos (incluye el umbral de fan_load: CPU promedio y ventana). Incluye ageSeconds y stale para saber si el dato está fresco. Solo lectura.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -149,7 +149,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_INSPECT_PROCESS,
-            "description": "Evidencia forense de solo lectura de un proceso vivo (por pid o nombre): ruta del ejecutable, línea de comando, inicio, padre y cadena de padres, SHA-256 del archivo, firma Authenticode y firmante, versión, conexiones TCP/UDP, prevalencia en el historial de BlackBox y banderas heurísticas (sin firma, ruta escribible por el usuario, nombre de sistema fuera de Windows). Si no está corriendo, devuelve actividad histórica. No es un veredicto de malware.",
+            "description": "Evidencia forense de solo lectura de un proceso vivo (por pid o nombre): ruta del ejecutable, línea de comando, inicio, padre y cadena de padres, SHA-256 del archivo, firma Authenticode y firmante, versión, conexiones TCP/UDP, prevalencia en el historial de BlackBox y banderas heurísticas (sin firma, ruta escribible por el usuario, nombre de sistema fuera de Windows; en minería: `miner_binary`, `stratum_url`, `pool_host`, `miner_flags`). Si no está corriendo, devuelve actividad histórica. No es un veredicto de malware.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

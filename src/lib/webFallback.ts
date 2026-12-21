@@ -17,8 +17,11 @@ import type {
   ProcessUsage,
   RuntimeInfo,
   Sample,
+  SensorHelperStatus,
+  SensorHistory,
   SensorSnapshot,
   Settings,
+  SpeedTestResult,
   TelemetryRange,
   TickPayload,
 } from "./types";
@@ -51,6 +54,7 @@ function makeSample(ts: number, idx: number): Sample {
     cpuTempC: Number((58 + wave * 6).toFixed(1)),
     ssdTempC: 41.0,
     fanRpm: Math.round(2450 + wave * 320),
+    acOnline: true,
   };
 }
 
@@ -161,6 +165,8 @@ export const webFallbackApi = {
       latest: {
         sample: latestSample,
         topProcesses: makeProcesses(history.length),
+        diskUsedPct: 86.5,
+        network: { rxMbps: 0.12, txMbps: 0.04, latencyMs: 42, jitterMs: 3.2, lossPct: 0 },
       },
       history,
     };
@@ -265,6 +271,42 @@ export const webFallbackApi = {
   toggleWidget: async (): Promise<boolean> => false,
   setWidgetClickThrough: async (): Promise<boolean> => false,
   openMainWindow: async (): Promise<void> => {},
+  recordSpeedTest: async (result: {
+    downMbps: number;
+    upMbps: number;
+    latencyMs?: number | null;
+    jitterMs?: number | null;
+    lossPct?: number | null;
+  }): Promise<SpeedTestResult> =>
+    ({
+      id: Date.now(),
+      ts: Date.now(),
+      downMbps: result.downMbps,
+      upMbps: result.upMbps,
+      latencyMs: result.latencyMs ?? null,
+      jitterMs: result.jitterMs ?? null,
+      lossPct: result.lossPct ?? null,
+    }) as SpeedTestResult,
+  getLastSpeedTest: async (): Promise<SpeedTestResult | null> => null,
+  sensorHistory: async (windowSecs = 900): Promise<SensorHistory> =>
+    ({
+      windowSecs,
+      fromTs: Date.now() - windowSecs * 1000,
+      toTs: Date.now(),
+      sensors: [],
+    }) as SensorHistory,
+  getSensorHelperStatus: async (): Promise<SensorHelperStatus> =>
+    ({
+      available: false,
+      installed: false,
+      running: false,
+      driverReady: false,
+      version: null,
+      pawnioVersion: null,
+    }) as SensorHelperStatus,
+  installSensorHelper: async (): Promise<SensorHelperStatus> => {
+    throw new Error("Disponible en la app de escritorio");
+  },
 };
 
 export function webOnTick(handler: (payload: TickPayload) => void): Promise<UnlistenFn> {
@@ -273,7 +315,12 @@ export function webOnTick(handler: (payload: TickPayload) => void): Promise<Unli
     idx += 1;
     const sample = makeSample(Date.now(), idx);
     cachedHistory = [...cachedHistory, sample].slice(-120);
-    handler({ sample, topProcesses: makeProcesses(idx) });
+    handler({
+      sample,
+      topProcesses: makeProcesses(idx),
+      diskUsedPct: 86.5,
+      network: { rxMbps: 0.12, txMbps: 0.04, latencyMs: 42, jitterMs: 3.2, lossPct: 0 },
+    });
   }, 1000);
   return Promise.resolve(() => window.clearInterval(timer));
 }

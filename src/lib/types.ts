@@ -20,6 +20,7 @@ export interface Sample {
   cpuTempC: number | null;
   ssdTempC: number | null;
   fanRpm: number | null;
+  acOnline: boolean | null;
 }
 
 export interface ProcessUsage {
@@ -33,9 +34,29 @@ export interface ProcessUsage {
   rankIo: number | null;
 }
 
+export interface NetworkStats {
+  rxMbps: number | null;
+  txMbps: number | null;
+  latencyMs: number | null;
+  jitterMs: number | null;
+  lossPct: number | null;
+}
+
+export interface SpeedTestResult {
+  id: number;
+  ts: number;
+  downMbps: number;
+  upMbps: number;
+  latencyMs: number | null;
+  jitterMs: number | null;
+  lossPct: number | null;
+}
+
 export interface TickPayload {
   sample: Sample;
   topProcesses: ProcessUsage[];
+  diskUsedPct: number | null;
+  network: NetworkStats | null;
 }
 
 export type SessionStatus = "ACTIVE" | "CLEAN_SHUTDOWN" | "POSTMORTEM" | string;
@@ -78,6 +99,7 @@ export interface AnomalyContext {
   cpuTempC?: number | null;
   ssdTempC?: number | null;
   fanRpm?: number | null;
+  acOnline?: boolean | null;
   topProcess?: ContextProcess | null;
   topProcesses?: ContextProcess[];
 }
@@ -88,7 +110,8 @@ export type AnomalyKind =
   | "ram_pressure"
   | "thermal"
   | "fan_load"
-  | "cpu_throttle";
+  | "cpu_throttle"
+  | "crypto_mining";
 export type AnomalySeverity = "warning" | "critical";
 
 export interface Anomaly {
@@ -133,12 +156,25 @@ export interface IncidentPeaks {
   temperatureC?: number | null;
 }
 
+export interface IncidentPowerChange {
+  from: "ac" | "battery";
+  to: "ac" | "battery";
+  at: number;
+  beforeLastHeartbeatMs: number;
+}
+
+export interface IncidentPowerSource {
+  atHeartbeat: "ac" | "battery" | null;
+  lastChange: IncidentPowerChange | null;
+}
+
 export interface IncidentSummary {
   sampleCount?: number;
   windowSeconds?: number;
   downtimeMs?: number;
   lastSample?: Sample | null;
   topProcessesAtHeartbeat?: ContextProcess[];
+  powerSource?: IncidentPowerSource | null;
   peaks?: IncidentPeaks;
 }
 
@@ -208,6 +244,15 @@ export interface McpStatus {
   lastError: string | null;
 }
 
+export interface SensorHelperStatus {
+  available: boolean;
+  installed: boolean;
+  running: boolean;
+  driverReady: boolean;
+  version: string | null;
+  pawnioVersion: string | null;
+}
+
 export interface Settings {
   collectorIntervalMs: number;
   ssdLatencyMs: number;
@@ -227,6 +272,8 @@ export interface Settings {
   cpuThrottleLoadPct: number;
   cpuThrottleMaxMhz: number;
   cpuThrottleSeconds: number;
+  cryptoMiningCpuPct: number;
+  cryptoMiningSeconds: number;
   retentionTelemetryHours: number;
   retentionAnomaliesDays: number;
   retentionIncidentsDays: number;
@@ -241,6 +288,9 @@ export interface Settings {
   hermesAlertsMinSeverity: "warning" | "critical";
   hermesAlertsCooldownSeconds: number;
   hermesAlertsMaxPerHour: number;
+  hudItems: string[];
+  liveMonitorItems: string[];
+  liveMonitorExtras: string[];
 }
 
 export interface StatBlock {
@@ -421,6 +471,31 @@ export interface ExtraSensor {
   sensorType: string;
   unit: string;
   value: number;
+}
+
+export interface SensorPoint {
+  ts: number;
+  value: number;
+}
+
+export interface SensorSeries {
+  key: string;
+  name: string;
+  sensorType: string;
+  unit: string;
+  current: number;
+  min: number;
+  avg: number;
+  max: number;
+  change: number;
+  points: SensorPoint[];
+}
+
+export interface SensorHistory {
+  windowSecs: number;
+  fromTs: number;
+  toTs: number;
+  sensors: SensorSeries[];
 }
 
 export interface AlertStatus {

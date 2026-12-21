@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { FileCode2, FileJson, FileText, History, LoaderCircle, Search } from "lucide-react";
+import { FileCode2, FileJson, FileText, History, LoaderCircle, Search, Zap } from "lucide-react";
 
 import { PostMortemCharts } from "../components/charts/PostMortemCharts";
 import { ViewHeader } from "../components/layout/ViewHeader";
@@ -24,6 +24,8 @@ import { useI18n } from "../lib/i18n";
 import { api, errorMessage } from "../lib/ipc";
 import { toneDotClass, type Tone } from "../lib/theme";
 import type { Incident, IncidentProcess, ProcessInspectionTarget, Sample } from "../lib/types";
+
+const POWER_CHANGE_MARK_MS = 5_000;
 
 function incidentTone(kind: string): Tone {
   if (kind === "sudden_shutdown") return "critical";
@@ -86,6 +88,9 @@ function IncidentListItem({
   const tone = incidentTone(incident.kind);
   const summary = incident.summary ?? {};
   const downtime = summary.downtimeMs ?? incident.detectedAt - incident.lastHeartbeatAt;
+  const recentPowerChange =
+    summary.powerSource?.lastChange != null &&
+    summary.powerSource.lastChange.beforeLastHeartbeatMs <= POWER_CHANGE_MARK_MS;
   return (
     <button
       type="button"
@@ -102,6 +107,11 @@ function IncidentListItem({
         <span className="truncate text-[12px] font-medium text-ink">
           {incidentKindLabel(incident.kind, lang)}
         </span>
+        {recentPowerChange ? (
+          <span title={t("Cambio de energía reciente")} className="shrink-0 text-warning">
+            <Zap className="h-3 w-3" strokeWidth={1.8} />
+          </span>
+        ) : null}
         <span className="num ml-auto text-[10.5px] text-faint">#{incident.id}</span>
       </div>
       <div className="num mt-1.5 text-[11px] text-muted">
@@ -167,6 +177,10 @@ function SelectedSecond({
         sample.cpuTempC != null || sample.ssdTempC != null
           ? `CPU ${fmtNum(sample.cpuTempC, 1)} °C · SSD ${fmtNum(sample.ssdTempC, 1)} °C`
           : "--",
+    },
+    {
+      label: t("Energía"),
+      value: sample.acOnline == null ? "—" : sample.acOnline ? t("AC") : t("Batería"),
     },
   ];
 
@@ -386,6 +400,16 @@ export function PostMortemView({
     const topAtHeartbeat = incident?.summary?.topProcessesAtHeartbeat ?? [];
     const sampleCount = detail?.samples.length ?? 0;
     const fillPct = lastIndex > 0 ? (safeIndex / lastIndex) * 100 : 100;
+    const powerSource = incident?.summary?.powerSource ?? null;
+    const lastPowerChange = powerSource?.lastChange ?? null;
+    const powerLabel = (source: "ac" | "battery" | null | undefined) =>
+      source === "ac" ? t("AC") : source === "battery" ? t("Batería") : "—";
+    const powerChangeWhen = (ms: number) =>
+      ms <= 1_000
+        ? t("en el último segundo")
+        : t("{seconds} s antes del latido", { seconds: Math.max(0, Math.round(ms / 1000)) });
+    const recentPowerChange =
+      lastPowerChange != null && lastPowerChange.beforeLastHeartbeatMs <= POWER_CHANGE_MARK_MS;
 
     body = (
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
@@ -421,15 +445,31 @@ export function PostMortemView({
                     {incidentKindLabel(incident.kind, lang)}
                   </Badge>
                 </div>
-                <div className="num mt-1 text-[11px] text-faint">
-                  {t("Incidente #{id} · sesión #{session} · detectado {date}", {
-                    id: incident.id,
-                    session: incident.sessionId,
-                    date: dateTime(incident.detectedAt),
-                  })}
-                </div>
+                  <div className="num mt-1 text-[11px] text-faint">
+                    {t("Incidente #{id} · sesión #{session} · detectado {date}", {
+                      id: incident.id,
+                      session: incident.sessionId,
+                      date: dateTime(incident.detectedAt),
+                    })}
+                  </div>
 
-                <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {recentPowerChange && lastPowerChange ? (
+                    <div
+                      role="status"
+                      className="mt-3 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning"
+                    >
+                      <Zap className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                      <span>
+                        {t("Cambio de energía {from} → {to} ({when})", {
+                          from: powerLabel(lastPowerChange.from),
+                          to: powerLabel(lastPowerChange.to),
+                          when: powerChangeWhen(lastPowerChange.beforeLastHeartbeatMs),
+                        })}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   <MiniStat
                     label={t("Último latido")}
                     value={clock(incident.lastHeartbeatAt)}
@@ -468,6 +508,16 @@ export function PostMortemView({
                     label={t("Temp pico")}
                     value={peaks.temperatureC != null ? `${fmtNum(peaks.temperatureC, 1)} °C` : "--"}
                   />
+                  <PeakItem
+                    label={t("Energía al latido")}
+                    value={powerLabel(powerSource?.atHeartbeat)}
+                  />
+                  {lastPowerChange ? (
+                    <PeakItem
+                      label={t("Último cambio de energía")}
+                      value={`${powerLabel(lastPowerChange.from)} → ${powerLabel(lastPowerChange.to)} (${powerChangeWhen(lastPowerChange.beforeLastHeartbeatMs)})`}
+                    />
+                  ) : null}
                   <PeakItem
                     label={t("Top al latido")}
                     value={

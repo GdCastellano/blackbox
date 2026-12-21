@@ -9,12 +9,12 @@ use serde_json::Value as JsonValue;
 use crate::error::AppResult;
 use crate::models::*;
 
-const SAMPLE_COLUMNS: &str = "id, session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm";
+const SAMPLE_COLUMNS: &str = "id, session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online";
 
-const SAMPLE_FIELDS: &str = "session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm";
+const SAMPLE_FIELDS: &str = "session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online";
 
 const SAMPLE_PLACEHOLDERS: &str =
-    "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18";
+    "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19";
 
 const ANOMALY_COLUMNS: &str = "id, session_id, kind, severity, started_at, peak_at, ended_at, value, threshold, unit, score, message, top_process_name, top_process_pid, sample_id, context_json";
 
@@ -26,6 +26,10 @@ const ANOMALY_INSERT_PLACEHOLDERS: &str =
 const INCIDENT_COLUMNS: &str = "id, session_id, detected_at, last_heartbeat_at, window_start_at, kind, headline, summary_json, created_at";
 
 const SESSION_COLUMNS: &str = "id, started_at, ended_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb, os_boot_time";
+
+const NETWORK_COLUMNS: &str = "rx_mbps, tx_mbps, latency_ms, jitter_ms, loss_pct";
+
+const SPEED_TEST_COLUMNS: &str = "id, ts, down_mbps, up_mbps, latency_ms, jitter_ms, loss_pct";
 
 // ---------------------------------------------------------------------------
 // Row mappers
@@ -52,6 +56,7 @@ fn sample_from_row(row: &Row<'_>) -> rusqlite::Result<Sample> {
         cpu_temp_c: row.get(16)?,
         ssd_temp_c: row.get(17)?,
         fan_rpm: row.get(18)?,
+        ac_online: row.get(19)?,
     })
 }
 
@@ -118,6 +123,28 @@ fn incident_from_row(row: &Row<'_>) -> rusqlite::Result<Incident> {
         headline: row.get(6)?,
         summary: parse_json_column(row.get::<_, String>(7)?),
         created_at: row.get(8)?,
+    })
+}
+
+fn network_stats_from_row(row: &Row<'_>) -> rusqlite::Result<NetworkStats> {
+    Ok(NetworkStats {
+        rx_mbps: row.get(0)?,
+        tx_mbps: row.get(1)?,
+        latency_ms: row.get(2)?,
+        jitter_ms: row.get(3)?,
+        loss_pct: row.get(4)?,
+    })
+}
+
+fn speed_test_from_row(row: &Row<'_>) -> rusqlite::Result<SpeedTestResult> {
+    Ok(SpeedTestResult {
+        id: row.get(0)?,
+        ts: row.get(1)?,
+        down_mbps: row.get(2)?,
+        up_mbps: row.get(3)?,
+        latency_ms: row.get(4)?,
+        jitter_ms: row.get(5)?,
+        loss_pct: row.get(6)?,
     })
 }
 
@@ -284,6 +311,7 @@ pub fn insert_sample_tx(
             sample.cpu_temp_c,
             sample.ssd_temp_c,
             sample.fan_rpm,
+            sample.ac_online,
         ],
     )?;
     let sample_id = tx.last_insert_rowid();
@@ -556,10 +584,10 @@ pub fn freeze_incident_window(
     let samples = conn.execute(
         "INSERT INTO incident_samples (incident_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct,
             disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s,
-            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm)
+            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online)
          SELECT ?1, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct,
             disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s,
-            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm
+            disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online
          FROM samples
          WHERE session_id = ?2 AND ts >= ?3 AND ts <= ?4
          ORDER BY ts ASC",
@@ -605,7 +633,7 @@ pub fn latest_incident(conn: &Connection) -> AppResult<Option<Incident>> {
 /// because they belong to the incident copy, not to the live stream.
 pub fn get_incident_samples(conn: &Connection, incident_id: i64) -> AppResult<Vec<Sample>> {
     let sql = format!(
-        "SELECT id, 0 AS session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm
+        "SELECT id, 0 AS session_id, ts, cpu_pct, cpu_freq_mhz, ram_used_gb, ram_pct, commit_used_gb, commit_pct, disk_latency_ms, disk_read_latency_ms, disk_write_latency_ms, disk_queue_length, disk_read_mb_s, disk_write_mb_s, disk_busy_pct, cpu_temp_c, ssd_temp_c, fan_rpm, ac_online
          FROM incident_samples WHERE incident_id = ?1 ORDER BY ts ASC, id ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -764,6 +792,209 @@ pub fn latest_sensor_provider(conn: &Connection) -> AppResult<Option<(String, i6
     .map_err(Into::into)
 }
 
+/// Default and bounds for the Sensors view history window.
+pub const SENSOR_HISTORY_DEFAULT_WINDOW_SECS: i64 = 900;
+pub const SENSOR_HISTORY_MIN_WINDOW_SECS: i64 = 60;
+pub const SENSOR_HISTORY_MAX_WINDOW_SECS: i64 = 48 * 3_600;
+const SENSOR_HISTORY_MAX_POINTS: i64 = 150;
+const SENSOR_HISTORY_MIN_BUCKET_MS: i64 = 2_000;
+
+fn round_sensor_value(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// Bucketed history plus summary stats for every persisted sensor in
+/// `[now_ms - window_secs, now_ms]`. Also synthesizes `cpu_temp_c` from the
+/// 1 Hz telemetry `samples.cpu_temp_c` column so the temperature hero matches
+/// the live sample and has a smooth trend.
+pub fn sensor_history(
+    conn: &Connection,
+    now_ms: i64,
+    window_secs: i64,
+) -> AppResult<SensorHistory> {
+    let window_secs =
+        window_secs.clamp(SENSOR_HISTORY_MIN_WINDOW_SECS, SENSOR_HISTORY_MAX_WINDOW_SECS);
+    let from_ts = now_ms - window_secs * 1000;
+    let window_ms = window_secs * 1000;
+    let bucket_ms = ((window_ms + SENSOR_HISTORY_MAX_POINTS - 2)
+        / (SENSOR_HISTORY_MAX_POINTS - 1))
+        .max(SENSOR_HISTORY_MIN_BUCKET_MS);
+    let mut series: std::collections::BTreeMap<String, SensorSeries> =
+        std::collections::BTreeMap::new();
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT sensor_key, MAX(name), MAX(sensor_type), MAX(unit),
+                    MIN(value), AVG(value), MAX(value)
+             FROM sensor_samples
+             WHERE ts >= ?1 AND ts <= ?2
+             GROUP BY sensor_key
+             ORDER BY sensor_key",
+        )?;
+        let rows = stmt.query_map(params![from_ts, now_ms], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, f64>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, f64>(6)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, name, sensor_type, unit, min, avg, max) = row?;
+            series.insert(
+                key.clone(),
+                SensorSeries {
+                    key,
+                    name,
+                    sensor_type,
+                    unit,
+                    current: round_sensor_value(max),
+                    min: round_sensor_value(min),
+                    avg: round_sensor_value(avg),
+                    max: round_sensor_value(max),
+                    change: 0.0,
+                    points: Vec::new(),
+                },
+            );
+        }
+    }
+
+    let mut latest_by_key: std::collections::HashMap<String, f64> =
+        std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT s.sensor_key, s.value
+             FROM sensor_samples s
+             JOIN (
+                 SELECT sensor_key, MAX(ts) AS max_ts
+                 FROM sensor_samples
+                 WHERE ts >= ?1 AND ts <= ?2
+                 GROUP BY sensor_key
+             ) m ON m.sensor_key = s.sensor_key AND m.max_ts = s.ts",
+        )?;
+        let rows = stmt.query_map(params![from_ts, now_ms], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        for row in rows {
+            let (key, value) = row?;
+            latest_by_key.insert(key, value);
+        }
+    }
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT sensor_key, CAST(AVG(ts) AS INTEGER) AS point_ts, AVG(value)
+             FROM sensor_samples
+             WHERE ts >= ?1 AND ts <= ?2
+             GROUP BY sensor_key, (ts / ?3) * ?3
+             ORDER BY sensor_key, point_ts",
+        )?;
+        let rows = stmt.query_map(params![from_ts, now_ms, bucket_ms], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, f64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, ts, value) = row?;
+            if let Some(item) = series.get_mut(&key) {
+                item.points.push(SensorPoint {
+                    ts,
+                    value: round_sensor_value(value),
+                });
+            }
+        }
+    }
+
+    for (key, item) in series.iter_mut() {
+        if let Some(value) = latest_by_key.get(key) {
+            item.current = round_sensor_value(*value);
+        }
+        if let Some(first) = item.points.first() {
+            item.change = round_sensor_value(item.current - first.value);
+        }
+    }
+    series.retain(|_, item| !item.points.is_empty());
+
+    // Synthetic 1 Hz CPU temperature series from the telemetry samples.
+    let temp_stats = conn
+        .query_row(
+            "SELECT MIN(cpu_temp_c), AVG(cpu_temp_c), MAX(cpu_temp_c)
+             FROM samples
+             WHERE ts >= ?1 AND ts <= ?2 AND cpu_temp_c IS NOT NULL AND cpu_temp_c > 0",
+            params![from_ts, now_ms],
+            |row| {
+                Ok((
+                    row.get::<_, Option<f64>>(0)?,
+                    row.get::<_, Option<f64>>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .and_then(|(min, avg, max)| match (min, avg, max) {
+            (Some(min), Some(avg), Some(max)) => Some((min, avg, max)),
+            _ => None,
+        });
+    if let Some((min, avg, max)) = temp_stats {
+        let current: Option<f64> = conn
+            .query_row(
+                "SELECT cpu_temp_c FROM samples
+                 WHERE ts >= ?1 AND ts <= ?2 AND cpu_temp_c IS NOT NULL AND cpu_temp_c > 0
+                 ORDER BY ts DESC LIMIT 1",
+                params![from_ts, now_ms],
+                |row| row.get::<_, Option<f64>>(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(current) = current {
+            let mut stmt = conn.prepare(
+                "SELECT CAST(AVG(ts) AS INTEGER) AS point_ts, AVG(cpu_temp_c)
+                 FROM samples
+                 WHERE ts >= ?1 AND ts <= ?2 AND cpu_temp_c IS NOT NULL AND cpu_temp_c > 0
+                 GROUP BY (ts / ?3) * ?3
+                 ORDER BY point_ts",
+            )?;
+            let points = stmt
+                .query_map(params![from_ts, now_ms, bucket_ms], |row| {
+                    Ok(SensorPoint {
+                        ts: row.get(0)?,
+                        value: round_sensor_value(row.get(1)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if let Some(first) = points.first() {
+                series.insert(
+                    "cpu_temp_c".to_string(),
+                    SensorSeries {
+                        key: "cpu_temp_c".to_string(),
+                        name: "CPU Temp".to_string(),
+                        sensor_type: "Temperature".to_string(),
+                        unit: "°C".to_string(),
+                        current: round_sensor_value(current),
+                        min: round_sensor_value(min),
+                        avg: round_sensor_value(avg),
+                        max: round_sensor_value(max),
+                        change: round_sensor_value(current - first.value),
+                        points,
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(SensorHistory {
+        window_secs,
+        from_ts,
+        to_ts: now_ms,
+        sensors: series.into_values().collect(),
+    })
+}
+
 /// Recomputes the hourly rollups for the last two completed hours (plus the
 /// current partial hour is excluded until it ends). Idempotent; called from
 /// the collector maintenance pass.
@@ -782,6 +1013,91 @@ pub fn sync_sensor_hourly(conn: &Connection, now_ms: i64) -> AppResult<usize> {
         params![since, current_hour],
     )?;
     Ok(changed)
+}
+
+// ---------------------------------------------------------------------------
+// Network monitor (v12)
+// ---------------------------------------------------------------------------
+
+/// Persists the network metrics of one 1 Hz tick. Individual columns stay
+/// NULL when the corresponding probe/throughput counter was unavailable.
+pub fn insert_network_sample(
+    conn: &Connection,
+    session_id: i64,
+    ts: i64,
+    stats: &NetworkStats,
+) -> AppResult<i64> {
+    conn.execute(
+        "INSERT INTO network_samples (session_id, ts, rx_mbps, tx_mbps, latency_ms, jitter_ms, loss_pct)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            session_id,
+            ts,
+            stats.rx_mbps,
+            stats.tx_mbps,
+            stats.latency_ms,
+            stats.jitter_ms,
+            stats.loss_pct,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Network metrics persisted for one tick of a session, if any.
+pub fn fetch_network_sample(
+    conn: &Connection,
+    session_id: i64,
+    ts: i64,
+) -> AppResult<Option<NetworkStats>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {NETWORK_COLUMNS} FROM network_samples
+                 WHERE session_id = ?1 AND ts = ?2 ORDER BY id DESC LIMIT 1"
+            ),
+            params![session_id, ts],
+            network_stats_from_row,
+        )
+        .optional()?)
+}
+
+/// Persists one on-demand speed test result and returns the stored row.
+pub fn insert_speed_test(
+    conn: &Connection,
+    ts: i64,
+    down_mbps: f64,
+    up_mbps: f64,
+    latency_ms: Option<f64>,
+    jitter_ms: Option<f64>,
+    loss_pct: Option<f64>,
+) -> AppResult<SpeedTestResult> {
+    conn.execute(
+        "INSERT INTO speed_tests (ts, down_mbps, up_mbps, latency_ms, jitter_ms, loss_pct)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![ts, down_mbps, up_mbps, latency_ms, jitter_ms, loss_pct],
+    )?;
+    Ok(SpeedTestResult {
+        id: conn.last_insert_rowid(),
+        ts,
+        down_mbps,
+        up_mbps,
+        latency_ms,
+        jitter_ms,
+        loss_pct,
+    })
+}
+
+/// Most recent persisted speed test (latest timestamp wins; ties use newest id).
+pub fn latest_speed_test(conn: &Connection) -> AppResult<Option<SpeedTestResult>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {SPEED_TEST_COLUMNS} FROM speed_tests ORDER BY ts DESC, id DESC LIMIT 1"
+            ),
+            [],
+            speed_test_from_row,
+        )
+        .optional()?)
 }
 
 // ---------------------------------------------------------------------------
@@ -1067,6 +1383,37 @@ mod tests {
     }
 
     #[test]
+    fn sample_power_source_roundtrips_and_freezes_into_incidents() {
+        let mut conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        for (ts, ac_online) in [(10_000, Some(false)), (11_000, Some(true)), (12_000, None)] {
+            let mut s = sample(ts, 10.0);
+            s.ac_online = ac_online;
+            insert_sample_tx(&mut conn, session_id, &s, &[]).unwrap();
+        }
+        let samples = fetch_samples_range(&conn, session_id, 10_000, 12_000).unwrap();
+        let values: Vec<Option<bool>> = samples.iter().map(|s| s.ac_online).collect();
+        assert_eq!(values, vec![Some(false), Some(true), None]);
+
+        let incident = Incident {
+            session_id,
+            detected_at: 30_000,
+            last_heartbeat_at: 12_000,
+            window_start_at: 10_000,
+            kind: "sudden_shutdown".into(),
+            headline: "test".into(),
+            summary: serde_json::json!({}),
+            created_at: 30_000,
+            ..Incident::default()
+        };
+        let incident_id = insert_incident(&conn, &incident).unwrap();
+        freeze_incident_window(&conn, incident_id, session_id, 10_000, 12_000).unwrap();
+        let frozen = get_incident_samples(&conn, incident_id).unwrap();
+        let frozen_values: Vec<Option<bool>> = frozen.iter().map(|s| s.ac_online).collect();
+        assert_eq!(frozen_values, vec![Some(false), Some(true), None]);
+    }
+
+    #[test]
     fn duplicate_pid_in_one_sample_is_rejected() {
         let mut conn = test_connection();
         let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
@@ -1089,6 +1436,51 @@ mod tests {
         changed.mcp_enabled = false;
         save_settings(&mut conn, &changed).unwrap();
         assert_eq!(load_settings(&conn).unwrap(), changed);
+    }
+
+    #[test]
+    fn settings_ui_preferences_sanitize_and_persist() {
+        let mut conn = test_connection();
+        let candidate = Settings {
+            hud_items: vec![
+                "cpu".into(),
+                "bogus".into(),
+                "cpu".into(),
+                "temp".into(),
+                "battery".into(),
+            ],
+            live_monitor_items: vec!["internet".into(), "bogus".into(), "cpu".into()],
+            live_monitor_extras: vec![
+                "gpu_load_pct".into(),
+                "nope".into(),
+                "gpu_load_pct".into(),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(candidate.hud_items, vec!["cpu", "temp", "battery"]);
+        assert_eq!(candidate.live_monitor_items, vec!["internet", "cpu"]);
+        assert_eq!(candidate.live_monitor_extras, vec!["gpu_load_pct"]);
+        save_settings(&mut conn, &candidate).unwrap();
+        assert_eq!(load_settings(&conn).unwrap(), candidate);
+
+        // Malformed stored JSON keeps defaults; valid JSON is sanitized on load.
+        let conn2 = test_connection();
+        conn2
+            .execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('ui.hud_items', 'not-json', 1)",
+                [],
+            )
+            .unwrap();
+        conn2
+            .execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('ui.live_monitor_extras', '[\"gpu_load_pct\",\"bad\"]', 1)",
+                [],
+            )
+            .unwrap();
+        let loaded = load_settings(&conn2).unwrap();
+        assert_eq!(loaded.hud_items, Settings::default().hud_items);
+        assert_eq!(loaded.live_monitor_extras, vec!["gpu_load_pct"]);
     }
 
     #[test]
@@ -1293,5 +1685,216 @@ mod tests {
             None
         );
         assert_eq!(close_stale_open_anomalies(&conn, current).unwrap(), 0, "idempotent");
+    }
+
+    #[test]
+    fn network_samples_roundtrip_nullable_metrics_per_tick() {
+        let conn = test_connection();
+        let session_a = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let session_b = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let full = NetworkStats {
+            rx_mbps: Some(12.5),
+            tx_mbps: Some(3.25),
+            latency_ms: Some(42.1),
+            jitter_ms: Some(1.75),
+            loss_pct: Some(5.0),
+        };
+        let offline = NetworkStats::default();
+
+        let first_id = insert_network_sample(&conn, session_a, 2_000, &full).unwrap();
+        let second_id = insert_network_sample(&conn, session_a, 3_000, &offline).unwrap();
+        insert_network_sample(&conn, session_b, 2_000, &offline).unwrap();
+        assert!(first_id > 0 && second_id > first_id);
+
+        assert_eq!(
+            fetch_network_sample(&conn, session_a, 2_000).unwrap(),
+            Some(full)
+        );
+        assert_eq!(
+            fetch_network_sample(&conn, session_a, 3_000).unwrap(),
+            Some(NetworkStats::default()),
+            "NULL metrics roundtrip as None"
+        );
+        assert_eq!(
+            fetch_network_sample(&conn, session_a, 9_999).unwrap(),
+            None,
+            "unknown tick has no row"
+        );
+        assert_eq!(
+            fetch_network_sample(&conn, 9_999, 2_000).unwrap(),
+            None,
+            "other session is isolated"
+        );
+
+        // Deleting the session cascades to its network rows; other sessions stay.
+        conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_a])
+            .unwrap();
+        assert_eq!(
+            fetch_network_sample(&conn, session_a, 2_000).unwrap(),
+            None
+        );
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM network_samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn speed_tests_insert_returns_row_and_latest_orders_by_timestamp() {
+        let conn = test_connection();
+        assert_eq!(latest_speed_test(&conn).unwrap(), None);
+
+        let first = insert_speed_test(
+            &conn,
+            10_000,
+            95.25,
+            12.5,
+            Some(18.0),
+            Some(2.5),
+            Some(0.0),
+        )
+        .unwrap();
+        assert!(first.id > 0);
+        assert_eq!(first.ts, 10_000);
+        assert_eq!(first.down_mbps, 95.25);
+        assert_eq!(first.up_mbps, 12.5);
+        assert_eq!(first.latency_ms, Some(18.0));
+        assert_eq!(first.jitter_ms, Some(2.5));
+        assert_eq!(first.loss_pct, Some(0.0));
+
+        let second = insert_speed_test(&conn, 20_000, 40.0, 8.0, None, None, None).unwrap();
+        assert!(second.id > first.id);
+        assert_eq!(latest_speed_test(&conn).unwrap(), Some(second.clone()));
+
+        // An older timestamp inserted late must not become the "last" test.
+        insert_speed_test(&conn, 15_000, 1.0, 1.0, None, None, None).unwrap();
+        assert_eq!(latest_speed_test(&conn).unwrap(), Some(second));
+
+        let newest = insert_speed_test(&conn, 20_000, 41.0, 9.0, None, None, None).unwrap();
+        assert_eq!(
+            latest_speed_test(&conn).unwrap(),
+            Some(newest),
+            "same timestamp breaks ties by newest id"
+        );
+    }
+
+    #[test]
+    fn sensor_history_buckets_window_and_summarizes_stats() {
+        let conn = test_connection();
+        let now = 1_000_000;
+        let temp = |value: f64| ExtraSensor {
+            key: "cpu_package_temp_c".into(),
+            name: "CPU Package Temp".into(),
+            sensor_type: "Temperature".into(),
+            unit: "°C".into(),
+            value,
+        };
+        // Out-of-window row must be ignored.
+        insert_sensor_samples(&conn, 600_000, &[temp(99.0)]).unwrap();
+        insert_sensor_samples(&conn, 710_000, &[temp(50.0)]).unwrap();
+        insert_sensor_samples(&conn, 715_000, &[temp(60.0)]).unwrap();
+        insert_sensor_samples(&conn, 900_000, &[temp(80.0)]).unwrap();
+
+        let history = sensor_history(&conn, now, 300).unwrap();
+        assert_eq!(history.window_secs, 300);
+        assert_eq!(history.from_ts, 700_000);
+        assert_eq!(history.to_ts, now);
+        let t = history
+            .sensors
+            .iter()
+            .find(|s| s.key == "cpu_package_temp_c")
+            .expect("temp series");
+        assert_eq!(t.name, "CPU Package Temp");
+        assert_eq!(t.sensor_type, "Temperature");
+        assert_eq!(t.unit, "°C");
+        assert_eq!(t.current, 80.0);
+        assert_eq!(t.min, 50.0);
+        assert_eq!(t.max, 80.0);
+        assert!((t.avg - 63.333).abs() < 0.01, "avg {}", t.avg);
+        assert_eq!(t.change, 30.0);
+        let values: Vec<f64> = t.points.iter().map(|p| p.value).collect();
+        assert_eq!(values, vec![50.0, 60.0, 80.0]);
+        assert!(t.points.windows(2).all(|w| w[0].ts <= w[1].ts));
+    }
+
+    #[test]
+    fn sensor_history_clamps_window_and_bounds_points() {
+        let conn = test_connection();
+        let now = 10_000_000;
+        let mut ts = now - 3_600_000;
+        while ts <= now {
+            insert_sensor_samples(
+                &conn,
+                ts,
+                &[ExtraSensor {
+                    key: "cpu_package_power_w".into(),
+                    name: "CPU Package Power".into(),
+                    sensor_type: "Power".into(),
+                    unit: "W".into(),
+                    value: (ts % 1000) as f64,
+                }],
+            )
+            .unwrap();
+            ts += 15_000;
+        }
+        let history = sensor_history(&conn, now, 3_600).unwrap();
+        let series = history
+            .sensors
+            .iter()
+            .find(|s| s.key == "cpu_package_power_w")
+            .expect("power series");
+        assert!(
+            series.points.len() > 1 && series.points.len() <= SENSOR_HISTORY_MAX_POINTS as usize,
+            "points {}",
+            series.points.len()
+        );
+        let low = sensor_history(&conn, now, 1).unwrap();
+        assert_eq!(low.window_secs, SENSOR_HISTORY_MIN_WINDOW_SECS);
+        let high = sensor_history(&conn, now, 9_999_999).unwrap();
+        assert_eq!(high.window_secs, SENSOR_HISTORY_MAX_WINDOW_SECS);
+    }
+
+    #[test]
+    fn sensor_history_synthesizes_cpu_temperature_from_samples() {
+        let mut conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.2.1", 8, 16.0, Some(500)).unwrap();
+        let now = 100_000;
+        let mut first = sample(now - 60_000, 10.0);
+        first.cpu_temp_c = Some(55.0);
+        let mut zero = sample(now - 50_000, 20.0);
+        zero.cpu_temp_c = Some(0.0);
+        let mut second = sample(now - 30_000, 20.0);
+        second.cpu_temp_c = Some(65.0);
+        let mut last = sample(now - 1_000, 30.0);
+        last.cpu_temp_c = Some(70.0);
+        for entry in [&first, &zero, &second, &last] {
+            insert_sample_tx(&mut conn, session_id, entry, &[]).unwrap();
+        }
+
+        let history = sensor_history(&conn, now, 300).unwrap();
+        let t = history
+            .sensors
+            .iter()
+            .find(|s| s.key == "cpu_temp_c")
+            .expect("cpu temp series");
+        assert_eq!(t.name, "CPU Temp");
+        assert_eq!(t.sensor_type, "Temperature");
+        assert_eq!(t.unit, "°C");
+        assert_eq!(t.current, 70.0);
+        assert_eq!(t.min, 55.0);
+        assert_eq!(t.max, 70.0);
+        assert_eq!(t.change, 15.0);
+        assert!(t.points.len() >= 2);
+        assert!(t.points.iter().all(|p| p.value > 0.0));
+    }
+
+    #[test]
+    fn sensor_history_empty_db_returns_empty_series() {
+        let conn = test_connection();
+        let history = sensor_history(&conn, 50_000, 900).unwrap();
+        assert_eq!(history.window_secs, 900);
+        assert_eq!(history.from_ts, 50_000 - 900_000);
+        assert_eq!(history.to_ts, 50_000);
+        assert!(history.sensors.is_empty());
     }
 }

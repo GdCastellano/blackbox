@@ -75,7 +75,7 @@ pub fn toggle_widget_window(app: &tauri::AppHandle) -> bool {
                 tauri::WebviewUrl::App("index.html?mode=widget".into()),
             )
             .title("BlackBox HUD")
-            .inner_size(340.0, 42.0)
+            .inner_size(396.0, 42.0)
             .resizable(false)
             .decorations(false)
             .transparent(true)
@@ -436,6 +436,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_runtime_info,
             commands::get_live_snapshot,
+            commands::record_speed_test,
+            commands::get_last_speed_test,
             commands::list_anomalies,
             commands::list_incidents,
             commands::get_incident_detail,
@@ -453,6 +455,7 @@ pub fn run() {
             commands::delete_learned_rule,
             commands::list_suppressions,
             commands::get_sensor_snapshot,
+            commands::get_sensor_history,
             commands::get_battery_thermal_report,
             commands::inspect_process,
             commands::get_telemetry_range,
@@ -462,6 +465,8 @@ pub fn run() {
             commands::request_hermes_analysis,
             commands::get_hardware_profile,
             commands::set_tray_language,
+            commands::get_sensor_helper_status,
+            commands::install_sensor_helper,
             commands::toggle_widget,
             commands::set_widget_click_through,
             commands::open_main_window,

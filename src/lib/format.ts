@@ -94,6 +94,8 @@ export function kindLabel(kind: string, lang: Lang = "es"): string {
       return translate(lang, "Ventilador");
     case "cpu_throttle":
       return translate(lang, "CPU limitada");
+    case "crypto_mining":
+      return translate(lang, "Minería");
     default:
       return kind;
   }
@@ -220,6 +222,14 @@ export function anomalyMessage(kind: string, message: string, lang: Lang = "es")
         (match[4] ? translate(lang, " · {temp} °C", { temp: match[4] }) : "") +
         (match[5] ? translate(lang, ": Proceso top: {process}", { process: match[5] }) : "")
       );
+    case "crypto_mining":
+      match = message.match(/^Posible minero: (.+) — (.+) · CPU ([\d.]+)%$/);
+      if (!match) break;
+      return translate(lang, "Posible minero: {process} — {signals} · CPU {cpu}%", {
+        process: match[1],
+        signals: match[2],
+        cpu: match[3],
+      });
     default:
       break;
   }

@@ -38,9 +38,8 @@ sha2 = "0.11.0"
 # Durable local persistence (SQLite compiled from source, no system dependency).
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 
-# CPU / RAM / per-process counters. Only the `system` feature: no GPU, disk,
-# network, component or user modules are compiled in.
-sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+# CPU / RAM / per-process counters plus network interface byte counters.
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "network"] }
 
 # Native Win32 APIs: PDH performance counters, GlobalMemoryStatusEx and the
 # Windows Event Log (wevtapi). Features are kept to the minimum required.
@@ -51,8 +50,10 @@ windows = { version = "0.101.0", features = [
     "Win32_System_EventLog",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
+    "Win32_System_Power",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

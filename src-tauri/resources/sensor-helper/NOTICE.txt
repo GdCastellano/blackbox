@@ -1,0 +1,17 @@
+BlackBox embedded sensor helper — third-party notices
+=====================================================
+
+This folder ships unmodified binaries from LibreHardwareMonitor v0.9.6
+(https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6),
+licensed under the Mozilla Public License 2.0 (see LICENSE-LibreHardwareMonitor.txt
+and THIRD-PARTY-NOTICES.txt). Source is available at the repository link above.
+
+- LibreHardwareMonitorLib.dll, dependency DLLs and sensor modules: MPL-2.0
+  (some dependencies under their own licenses, see THIRD-PARTY-NOTICES.txt).
+- PawnIO_setup.exe and PawnIO kernel driver/modules: PawnIO modules are
+  LGPL-2.1 (see PawnIO-COPYING.txt); PawnIO project:
+  https://github.com/namazso/PawnIO and https://github.com/namazso/PawnIO.Modules
+- blackbox-sensor-helper.exe: BlackBox helper source is in
+  src-tauri/sensor-helper/Program.cs (MIT, same as BlackBox).
+
+The helper only reads hardware sensors over loopback 127.0.0.1:47822.

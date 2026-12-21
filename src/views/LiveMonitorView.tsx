@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   ArrowDownUp,
-  ChevronDown,
+  BatteryCharging,
   Cpu,
+  Database,
+  Gauge,
   HardDrive,
   LoaderCircle,
   MemoryStick,
   Search,
+  SlidersHorizontal,
   Thermometer,
+  Timer,
+  Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -16,9 +22,23 @@ import { DvrBar, type DvrSelection } from "../components/dvr/DvrBar";
 import { ViewHeader } from "../components/layout/ViewHeader";
 import { FileText, HelpCircle, Printer, X } from "lucide-react";
 import { generateForensicReportHtml } from "../lib/forensicReport";
+import { InternetPanel } from "../components/live/InternetPanel";
+import { LiveSensorsSection } from "../components/sensors/LiveSensorsSection";
+import { TemperatureBand } from "../components/sensors/TemperatureBand";
 import { clock, fmtInt, fmtNum } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { api } from "../lib/ipc";
+import {
+  effectiveLiveMonitorBlocks,
+  effectiveLiveMonitorExtras,
+} from "../lib/personalization";
+import {
+  formatSensorValue,
+  sensorCategory,
+  sensorDisplayName,
+  sensorTone,
+  type SensorCategory,
+} from "../lib/sensors";
 import { toneColor, toneDotClass, type Tone } from "../lib/theme";
 import type {
   ExtraSensor,
@@ -26,17 +46,9 @@ import type {
   ProcessInspectionTarget,
   ProcessUsage,
   Sample,
+  SensorHistory,
   Settings,
-  TickPayload,
 } from "../lib/types";
-
-const PRIMARY_EXTRA_KEYS = new Set([
-  "cpu_package_temp_c",
-  "cpu_package_power_w",
-  "cpu_core_clock_mhz",
-  "gpu_load_pct",
-  "battery_charge_pct",
-]);
 
 function levelTone(value: number | null | undefined, warn: number, critical: number): Tone {
   if (value == null) return "neutral";
@@ -57,11 +69,11 @@ function ssdTone(sample: Sample | null | undefined, settings: Settings): Tone {
   return "healthy";
 }
 
-function formatExtraValue(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 1000) return Math.round(value).toString();
-  if (abs >= 10) return value.toFixed(1);
-  return value.toFixed(2);
+function storageTone(pct: number | null | undefined): Tone {
+  if (pct == null) return "neutral";
+  if (pct >= 92) return "critical";
+  if (pct >= 85) return "warning";
+  return "healthy";
 }
 
 function MetricCard({
@@ -72,6 +84,7 @@ function MetricCard({
   sub,
   subTitle,
   spark,
+  barPct,
   tone,
   min,
   max,
@@ -82,7 +95,8 @@ function MetricCard({
   unit: string;
   sub: string;
   subTitle?: string;
-  spark: (number | null)[];
+  spark?: (number | null)[];
+  barPct?: number | null;
   tone: Tone;
   min?: number;
   max?: number;
@@ -106,104 +120,42 @@ function MetricCard({
         {sub}
       </div>
       <div className="mt-2 -mx-1">
-        <Sparkline values={spark} color={toneColor[tone]} height={34} min={min} max={max} />
-      </div>
-    </div>
-  );
-}
-
-function SensorsBar({
-  latest,
-  extras,
-  fallbackMessage,
-}: {
-  latest: TickPayload | null;
-  extras: ExtraSensor[];
-  fallbackMessage: string;
-}) {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const sample = latest?.sample;
-
-  const primary: { key: string; label: string; value: string }[] = [];
-  if (sample?.cpuTempC != null) {
-    primary.push({ key: "cpu_temp", label: t("CPU"), value: `${sample.cpuTempC.toFixed(1)} °C` });
-  }
-  if (sample?.ssdTempC != null) {
-    primary.push({ key: "ssd_temp", label: t("SSD"), value: `${sample.ssdTempC.toFixed(1)} °C` });
-  }
-  if (sample?.fanRpm != null) {
-    primary.push({
-      key: "fan_rpm",
-      label: t("Ventilador"),
-      value: `${Math.round(sample.fanRpm)} rpm`,
-    });
-  }
-
-  const secondary: { key: string; label: string; value: string }[] = [];
-  for (const sensor of extras) {
-    if (sensor.key === "cpu_package_temp_c" && sample?.cpuTempC != null) continue;
-    const item = {
-      key: sensor.key,
-      label: sensor.name,
-      value: `${formatExtraValue(sensor.value)} ${sensor.unit}`,
-    };
-    if (PRIMARY_EXTRA_KEYS.has(sensor.key) && primary.length < 6) {
-      primary.push(item);
-    } else {
-      secondary.push(item);
-    }
-  }
-
-  return (
-    <div className="mt-3">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px]">
-        <span className="label mr-1">{t("Sensores")}</span>
-        {primary.length > 0 ? (
-          <>
-            {primary.map((item) => (
-              <span
-                key={item.key}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-muted"
-              >
-                {item.label} <span className="num text-ink">{item.value}</span>
-              </span>
-            ))}
-            {secondary.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setExpanded((current) => !current)}
-                aria-expanded={expanded}
-                className="inline-flex items-center gap-1 rounded-md border border-line-soft px-2 py-[3px] text-[11px] text-faint transition-colors hover:border-line hover:text-muted"
-              >
-                <span>{expanded ? t("Ocultar") : t("+{n} más", { n: secondary.length })}</span>
-                <ChevronDown
-                  className={`h-3 w-3 transition-transform ${expanded ? "rotate-180" : ""}`}
-                />
-              </button>
-            ) : null}
-          </>
+        {barPct != null ? (
+          <div className="flex h-[34px] flex-col justify-center">
+            <div
+              className="h-2 w-full overflow-hidden rounded-full bg-white/[0.06]"
+              role="progressbar"
+              aria-label={label}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(barPct)}
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-500"
+                style={{
+                  width: `${Math.min(100, Math.max(0, barPct))}%`,
+                  backgroundColor: toneColor[tone],
+                }}
+              />
+            </div>
+          </div>
         ) : (
-          <span className="inline-flex items-center gap-1.5 text-faint">
-            <Thermometer className="h-3 w-3" strokeWidth={1.8} />
-            {fallbackMessage}
-          </span>
+          <Sparkline values={spark ?? []} color={toneColor[tone]} height={34} min={min} max={max} />
         )}
       </div>
-
-      {expanded && secondary.length > 0 ? (
-        <div className="panel mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 px-3.5 py-2.5 text-[11px] sm:grid-cols-3 lg:grid-cols-4">
-          {secondary.map((item) => (
-            <div key={item.key} className="flex items-baseline justify-between gap-2 min-w-0">
-              <span className="truncate text-faint">{item.label}</span>
-              <span className="num shrink-0 text-zinc-200">{item.value}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
     </div>
   );
 }
+
+const EXTRA_CARD_ICONS: Record<SensorCategory, LucideIcon> = {
+  temperature: Thermometer,
+  power: Zap,
+  electrical: Timer,
+  load: Gauge,
+  battery: BatteryCharging,
+  storage: HardDrive,
+  other: Activity,
+};
 
 function ProcessTable({
   processes,
@@ -276,6 +228,8 @@ export function LiveMonitorView({
   settings,
   fallbackMessage,
   onInspectProcess,
+  onOpenSensors,
+  onOpenSettings,
   jumpTs,
   onClearJump,
 }: {
@@ -283,11 +237,14 @@ export function LiveMonitorView({
   settings: Settings;
   fallbackMessage: string;
   onInspectProcess: (target: ProcessInspectionTarget) => void;
+  onOpenSensors: () => void;
+  onOpenSettings: () => void;
   jumpTs?: number | null;
   onClearJump?: () => void;
 }) {
   const { t } = useI18n();
   const [extras, setExtras] = useState<ExtraSensor[]>([]);
+  const [sensorHistory, setSensorHistory] = useState<SensorHistory | null>(null);
   const [dvr, setDvr] = useState<DvrSelection | null>(null);
   const [reportHtml, setReportHtml] = useState<string | null>(null);
   const [tourStep, setTourStep] = useState<number | null>(null);
@@ -319,6 +276,14 @@ export function LiveMonitorView({
         })
         .catch(() => {
           /* extra sensors are optional */
+        });
+      api
+        .sensorHistory(300)
+        .then((history) => {
+          if (!cancelled) setSensorHistory(history);
+        })
+        .catch(() => {
+          /* history sparklines are optional */
         });
     };
     refresh();
@@ -355,6 +320,14 @@ export function LiveMonitorView({
   const cpuTone = levelTone(sample.cpuPct, settings.cpuSustainedPct, settings.cpuCriticalPct);
   const ramTone = levelTone(sample.ramPct, settings.ramPressurePct, settings.ramCriticalPct);
   const diskTone = ssdTone(sample, settings);
+  const storagePct = latest?.diskUsedPct ?? null;
+  const storageState = storageTone(storagePct);
+  const storageSub =
+    storagePct != null
+      ? t("{free}% libre en la SSD", {
+          free: Math.max(0, 100 - storagePct).toFixed(1),
+        })
+      : t("No disponible");
 
   const cpuSub = t("{freq} · {threads} hilos", {
     freq: sample.cpuFreqMhz != null ? `${(sample.cpuFreqMhz / 1000).toFixed(2)} GHz` : "-- GHz",
@@ -398,12 +371,62 @@ export function LiveMonitorView({
     },
   );
 
+  const visibleBlocks = new Set(effectiveLiveMonitorBlocks(settings));
+  const extraKeys = effectiveLiveMonitorExtras(settings);
+  const extraSeriesByKey = new Map(
+    (sensorHistory?.sensors ?? []).map((entry) => [entry.key, entry]),
+  );
+  const extrasByKey = new Map(extras.map((sensor) => [sensor.key, sensor]));
+  const extraCards = extraKeys.flatMap((key) => {
+    const sensor = extrasByKey.get(key);
+    const series = extraSeriesByKey.get(key);
+    if (!sensor && !series) return [];
+    const unit = sensor?.unit ?? series?.unit ?? "";
+    const current = sensor?.value ?? series?.current ?? null;
+    const label = sensorDisplayName(key, sensor?.name ?? series?.name ?? key, t);
+    const formatted = formatSensorValue(current, unit);
+    const category = sensorCategory(key, sensor?.sensorType ?? series?.sensorType ?? "");
+    const min = series ? formatSensorValue(series.min, unit).text : "—";
+    const max = series ? formatSensorValue(series.max, unit).text : "—";
+    return [
+      {
+        key,
+        label,
+        icon: EXTRA_CARD_ICONS[category],
+        value: formatted.text,
+        unit: formatted.unit,
+        sub: series
+          ? t("Mín {min} · Máx {max} · últimos 5 min", { min, max })
+          : t("Sin historial reciente"),
+        spark: series?.points.map((point) => point.value) ?? [],
+        tone: sensorTone(key, current, settings),
+      },
+    ];
+  });
+  const hasCoreCards =
+    visibleBlocks.has("cpu") ||
+    visibleBlocks.has("ram") ||
+    visibleBlocks.has("disk") ||
+    visibleBlocks.has("io") ||
+    visibleBlocks.has("storage");
+  const showTemperature = visibleBlocks.has("temperature");
+  const showInternet = visibleBlocks.has("internet");
+  const showSensors = visibleBlocks.has("sensors");
+  const showProcesses = visibleBlocks.has("processes");
+  const hasAnyBlock =
+    hasCoreCards ||
+    extraCards.length > 0 ||
+    showTemperature ||
+    showInternet ||
+    showSensors ||
+    showProcesses;
+
   return (
     <div>
       <ViewHeader
         title={t("Live Monitor")}
         actions={
-          <div className="flex items-center gap-3 text-[11.5px] text-muted">
+          <div className="flex flex-wrap items-center justify-end gap-2 text-[11.5px] text-muted">
             {(() => {
               const tones = [cpuTone, ramTone, diskTone];
               const overall: Tone = tones.includes("critical")
@@ -445,6 +468,15 @@ export function LiveMonitorView({
             >
               <FileText className="h-3 w-3 text-muted" />
               <span>{t("Informe Forense")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title={t("Personalizar Live Monitor")}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11px] text-muted transition-colors hover:bg-white/[0.05] hover:text-ink"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+              {t("Personalizar")}
             </button>
           </div>
         }
@@ -529,65 +561,134 @@ export function LiveMonitorView({
 
       <DvrBar jumpTs={jumpTs} onClearJump={onClearJump} onSelectionChange={handleDvrChange} />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <MetricCard
-          label={t("CPU")}
-          icon={Cpu}
-          value={sample.cpuPct.toFixed(1)}
-          unit="%"
-          sub={cpuSub}
-          subTitle={cpuTitle}
-          spark={history.map((item) => item.cpuPct)}
-          tone={cpuTone}
-          min={0}
-          max={100}
-        />
-        <MetricCard
-          label={t("Memoria RAM")}
-          icon={MemoryStick}
-          value={sample.ramPct.toFixed(1)}
-          unit="%"
-          sub={ramSub}
-          subTitle={ramTitle}
-          spark={history.map((item) => item.ramPct)}
-          tone={ramTone}
-          min={0}
-          max={100}
-        />
-        <MetricCard
-          label={t("Latencia de disco")}
-          icon={HardDrive}
-          value={fmtNum(sample.diskLatencyMs, 1)}
-          unit="ms"
-          sub={diskSub}
-          subTitle={diskTitle}
-          spark={history.map((item) => item.diskLatencyMs)}
-          tone={diskTone}
-        />
-        <MetricCard
-          label={t("Actividad I/O")}
-          icon={ArrowDownUp}
-          value={throughput.toFixed(1)}
-          unit="MB/s"
-          sub={ioSub}
-          subTitle={ioTitle}
-          spark={history.map((item) => (item.diskReadMbS ?? 0) + (item.diskWriteMbS ?? 0))}
-          tone="healthy"
-        />
-      </div>
+      {hasCoreCards || extraCards.length > 0 ? (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+          {visibleBlocks.has("cpu") ? (
+            <MetricCard
+              label={t("CPU")}
+              icon={Cpu}
+              value={sample.cpuPct.toFixed(1)}
+              unit="%"
+              sub={cpuSub}
+              subTitle={cpuTitle}
+              spark={history.map((item) => item.cpuPct)}
+              tone={cpuTone}
+              min={0}
+              max={100}
+            />
+          ) : null}
+          {visibleBlocks.has("ram") ? (
+            <MetricCard
+              label={t("Memoria RAM")}
+              icon={MemoryStick}
+              value={sample.ramPct.toFixed(1)}
+              unit="%"
+              sub={ramSub}
+              subTitle={ramTitle}
+              spark={history.map((item) => item.ramPct)}
+              tone={ramTone}
+              min={0}
+              max={100}
+            />
+          ) : null}
+          {visibleBlocks.has("disk") ? (
+            <MetricCard
+              label={t("Latencia de disco")}
+              icon={HardDrive}
+              value={fmtNum(sample.diskLatencyMs, 1)}
+              unit="ms"
+              sub={diskSub}
+              subTitle={diskTitle}
+              spark={history.map((item) => item.diskLatencyMs)}
+              tone={diskTone}
+            />
+          ) : null}
+          {visibleBlocks.has("io") ? (
+            <MetricCard
+              label={t("Actividad I/O")}
+              icon={ArrowDownUp}
+              value={throughput.toFixed(1)}
+              unit="MB/s"
+              sub={ioSub}
+              subTitle={ioTitle}
+              spark={history.map((item) => (item.diskReadMbS ?? 0) + (item.diskWriteMbS ?? 0))}
+              tone="healthy"
+            />
+          ) : null}
+          {visibleBlocks.has("storage") ? (
+            <MetricCard
+              label={t("Almacenamiento")}
+              icon={Database}
+              value={storagePct != null ? storagePct.toFixed(1) : "—"}
+              unit="%"
+              sub={storageSub}
+              subTitle={t("Porcentaje de almacenamiento usado en la SSD del sistema")}
+              barPct={storagePct}
+              tone={storageState}
+            />
+          ) : null}
+          {extraCards.map((card) => (
+            <MetricCard
+              key={`extra-${card.key}`}
+              label={card.label}
+              icon={card.icon}
+              value={card.value}
+              unit={card.unit}
+              sub={card.sub}
+              spark={card.spark}
+              tone={card.tone}
+            />
+          ))}
+        </div>
+      ) : null}
 
-      <SensorsBar latest={latest} extras={extras} fallbackMessage={fallbackMessage} />
+      {showTemperature ? (
+        <TemperatureBand
+          sample={sample}
+          history={history}
+          settings={settings}
+          fallbackMessage={fallbackMessage}
+        />
+      ) : null}
 
-      <section className="panel mt-4 overflow-hidden">
-        <header className="flex h-10 items-center justify-between border-b border-line px-4">
-          <div className="flex items-baseline gap-2">
-            <span className="label">{t("Top procesos")}</span>
-            <span className="text-[10.5px] text-faint">{t("clic para inspeccionar")}</span>
-          </div>
-          <span className="num text-[11px] text-faint">{clock(sample.ts)}</span>
-        </header>
-        <ProcessTable processes={processes} onInspect={onInspectProcess} />
-      </section>
+      {showInternet ? <InternetPanel network={latest?.network ?? null} /> : null}
+
+      {showSensors ? (
+        <LiveSensorsSection
+          extras={extras}
+          history={sensorHistory}
+          settings={settings}
+          fallbackMessage={fallbackMessage}
+          onOpenSensors={onOpenSensors}
+        />
+      ) : null}
+
+      {showProcesses ? (
+        <section className="panel mt-4 overflow-hidden">
+          <header className="flex h-10 items-center justify-between border-b border-line px-4">
+            <div className="flex items-baseline gap-2">
+              <span className="label">{t("Top procesos")}</span>
+              <span className="text-[10.5px] text-faint">{t("clic para inspeccionar")}</span>
+            </div>
+            <span className="num text-[11px] text-faint">{clock(sample.ts)}</span>
+          </header>
+          <ProcessTable processes={processes} onInspect={onInspectProcess} />
+        </section>
+      ) : null}
+
+      {!hasAnyBlock ? (
+        <div className="panel mt-4 flex flex-col items-center gap-2 px-4 py-10 text-center text-[12px] text-muted">
+          <SlidersHorizontal className="h-4 w-4 text-faint" aria-hidden="true" />
+          <p>{t("No hay bloques visibles en el Live Monitor.")}</p>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white/[0.03] px-3 text-[11.5px] font-medium text-zinc-200 transition-colors hover:bg-white/[0.06]"
+          >
+            {t("Personalizar en Ajustes")}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
