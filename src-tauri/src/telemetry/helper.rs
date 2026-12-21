@@ -2,7 +2,7 @@
 //!
 //! The helper is a small BlackBox-owned process built on LibreHardwareMonitorLib
 //! 0.9.6 that talks to PawnIO. It exposes `/health` and `/sensors` on
-//! `127.0.0.1:47822`. This module only reads those endpoints with short
+//! `127.0.0.1:47823`. This module only reads those endpoints with short
 //! timeouts and converts the JSON rows into the existing `SensorReading`
 //! classifier, so the rest of BlackBox does not care where sensors come from.
 
@@ -17,7 +17,7 @@ use wmi::Variant;
 use crate::models::SensorReading;
 
 /// Fixed loopback port of the embedded sensor helper.
-pub const HELPER_PORT: u16 = 47822;
+pub const HELPER_PORT: u16 = 47823;
 pub const HELPER_EXE: &str = "blackbox-sensor-helper.exe";
 pub const HELPER_TASK: &str = "BlackBoxSensorHelper";
 pub const HELPER_DIR: &str = "BlackBoxSensorHelper";

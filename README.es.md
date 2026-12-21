@@ -169,7 +169,7 @@ BlackBox puede enviar alertas firmadas a un webhook local de Hermes Agent, que i
 flowchart LR
   subgraph PC["PC con Windows · BlackBox"]
     S["Muestreador 1 Hz<br/>PDH · sysinfo · WMI"] --> DB[("SQLite WAL<br/>synchronous = FULL")]
-    EMB["Helper de sensores integrado (BlackBox)<br/>LibreHardwareMonitorLib 0.9.6 + PawnIO<br/>loopback 127.0.0.1:47822"] --> SENS["Sensores extra<br/>cada 15 s + resúmenes horarios"]
+    EMB["Helper de sensores integrado (BlackBox)<br/>LibreHardwareMonitorLib 0.9.6 + PawnIO<br/>loopback 127.0.0.1:47823"] --> SENS["Sensores extra<br/>cada 15 s + resúmenes horarios"]
     SENS --> DB
     S --> E["Evaluador de anomalías<br/>7 tipos de episodios plegados"]
     E --> DB

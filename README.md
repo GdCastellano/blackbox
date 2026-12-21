@@ -169,7 +169,7 @@ BlackBox can send signed alerts to a local Hermes Agent webhook, which investiga
 flowchart LR
   subgraph PC["Windows PC · BlackBox"]
     S["1 Hz sampler<br/>PDH · sysinfo · WMI"] --> DB[("SQLite WAL<br/>synchronous = FULL")]
-    EMB["Embedded sensor helper (BlackBox)<br/>LibreHardwareMonitorLib 0.9.6 + PawnIO<br/>loopback 127.0.0.1:47822"] --> SENS["Extra sensors<br/>every 15 s + hourly rollups"]
+    EMB["Embedded sensor helper (BlackBox)<br/>LibreHardwareMonitorLib 0.9.6 + PawnIO<br/>loopback 127.0.0.1:47823"] --> SENS["Extra sensors<br/>every 15 s + hourly rollups"]
     SENS --> DB
     S --> E["Anomaly evaluator<br/>7 folded episode kinds"]
     E --> DB

@@ -23,7 +23,7 @@ namespace BlackBoxSensorHelper
     internal static class Program
     {
         internal const string HelperVersion = "0.1.0";
-        internal const int DefaultPort = 47822;
+        internal const int DefaultPort = 47823;
         internal const string TaskName = "BlackBoxSensorHelper";
         internal const string ProductDir = "BlackBoxSensorHelper";
         internal const string ExeName = "blackbox-sensor-helper.exe";
