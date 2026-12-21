@@ -1318,7 +1318,7 @@
           return '<button type="button" class="topo-node status-' + esc(sm.tone) + (local ? ' is-local' : '') + '" data-mid="' + esc(m.machineId) + '" data-focus-key="topo-' + esc(m.machineId) + '" onclick="openMachine(this.dataset.mid)">' +
             '<span class="sr-only">Ver detalle de </span>' +
             '<span class="dot ' + esc(sm.tone) + '" aria-hidden="true"></span>' +
-            '<span class="node-copy"><span class="node-host">' + esc(m.hostname) + '</span><span class="node-meta">' + esc(tm.label) + ' · ' + esc(osLabel(m.os)) + (local ? ' · Este equipo' : '') + '</span></span>' +
+            '<span class="node-copy"><span class="node-host">' + esc(m.hostname) + '</span><span class="node-meta">' + esc(tm.label) + ' · ' + esc(osLabel(m.os)) + (local ? '<span class="sr-only">, este equipo</span>' : '') + '</span></span>' +
             '<span class="node-metrics" aria-hidden="true"><span>CPU ' + fmtPct(m.cpuPct) + '%</span><span>RAM ' + fmtPct(m.ramPct) + '%</span></span>' +
             '</button>';
         }).join('');
