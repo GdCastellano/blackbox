@@ -137,9 +137,9 @@
       display: inline-flex; align-items: center; gap: 7px; padding: 0 4px; border: 0; background: transparent;
       font-size: 12px; color: var(--muted); white-space: nowrap;
     }
-    .live-chip.error { color: var(--warning); }
+    .live-chip.error, .live-chip.stale { color: var(--warning); }
     .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: livePulse 2.4s ease-in-out infinite; }
-    .live-chip.error .live-dot { background: var(--warning); animation: none; }
+    .live-chip.error .live-dot, .live-chip.stale .live-dot { background: var(--warning); animation: none; }
     .live-chip.loading .live-dot { background: var(--faint); animation: none; }
 
     .btn, .icon-btn {
@@ -617,24 +617,27 @@
         backdrop-filter: blur(18px) saturate(150%);
         border-bottom: 1px solid rgba(255, 255, 255, 0.07);
         display: grid;
-        grid-template-columns: 38px minmax(0, 1fr) 38px 38px;
-        grid-template-areas:
-          "refresh title tour add"
-          ". live tour add";
-        column-gap: 10px; row-gap: 1px; align-items: center;
+        grid-template-columns: 86px auto 86px;
+        justify-content: space-between;
+        column-gap: 12px; row-gap: 1px; align-items: center;
       }
-      .brand { grid-area: title; justify-self: center; align-self: end; gap: 0; min-width: 0; }
+      .brand { grid-column: 2; grid-row: 1; justify-self: center; align-self: end; gap: 0; min-width: 0; }
       .brand-mark { display: none; }
       .brand-copy { gap: 0; }
       .brand-name { display: none; }
       .brand-prod { display: inline; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
       .topbar-actions { display: contents; }
-      .live-chip { grid-area: live; justify-self: center; align-self: start; font-size: 10.5px; line-height: 1.2; gap: 5px; padding: 0; }
+      .live-chip {
+        grid-column: 2; grid-row: 2; justify-self: center; align-self: start;
+        min-width: 76px; justify-content: center; font-size: 10.5px; line-height: 1.2; gap: 5px; padding: 0;
+      }
+      .live-chip.stale { color: var(--warning); }
+      .live-chip.stale .live-dot { background: var(--warning); animation: none; }
       .live-dot { width: 5px; height: 5px; }
       #btnRefresh, #btnTour, #btnAddServer { width: 38px; height: 38px; padding: 0; border-radius: 999px; flex: none; }
-      #btnRefresh { grid-area: refresh; justify-self: start; }
-      #btnTour { grid-area: tour; }
-      #btnAddServer { grid-area: add; }
+      #btnRefresh { grid-column: 1; grid-row: 1 / span 2; justify-self: start; align-self: center; }
+      #btnTour { grid-column: 3; grid-row: 1 / span 2; justify-self: start; align-self: center; }
+      #btnAddServer { grid-column: 3; grid-row: 1 / span 2; justify-self: end; align-self: center; }
       #btnRefresh, #btnTour {
         background: rgba(255, 255, 255, 0.08);
         border: 1px solid rgba(255, 255, 255, 0.12);
@@ -1080,23 +1083,26 @@
       renderLiveChip();
     }
 
+    const LIVE_STALE_AFTER_MS = 8000;
     function renderLiveChip() {
       const chip = $('liveChip');
       const text = $('liveText');
       if (!chip || !text) return;
-      chip.classList.remove('error', 'loading');
+      chip.classList.remove('error', 'loading', 'stale');
+      let label;
       if (state.error) {
         chip.classList.add('error');
-        text.textContent = 'Sin conexión';
-        return;
-      }
-      if (state.loading || !state.lastFetchAt) {
+        label = 'Sin conexión';
+      } else if (state.loading || !state.lastFetchAt) {
         chip.classList.add('loading');
-        text.textContent = 'Conectando…';
-        return;
+        label = 'Conectando…';
+      } else if (Date.now() - state.lastFetchAt > LIVE_STALE_AFTER_MS) {
+        chip.classList.add('stale');
+        label = 'En vivo · reconectando';
+      } else {
+        label = 'En vivo ahora';
       }
-      const age = Math.max(0, Math.round((Date.now() - state.lastFetchAt) / 1000));
-      text.textContent = age <= 1 ? 'En vivo ahora' : 'En vivo · hace ' + age + ' s';
+      if (text.textContent !== label) text.textContent = label;
     }
 
     function renderErrorBanner() {
