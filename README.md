@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/en/live-monitor.png" alt="BlackBox Live Monitor: 1 Hz CPU, RAM, disk latency and I/O with LHM sensor chips and top processes" width="100%" />
+  <img src="docs/screenshots/en/live-monitor.png" alt="BlackBox Live Monitor: 1 Hz CPU, RAM, disk latency and I/O with CPU temperature, live network, sensors and top processes" width="100%" />
 </p>
 
 <p align="center">
@@ -76,6 +76,11 @@ Task Manager tells you what is happening *now*. BlackBox tells you what happened
   <img src="docs/screenshots/en/hardware.png" alt="Hardware map: live blueprint with CPU, RAM, NVMe, battery and fan/load status" width="100%" />
 </p>
 <p align="center"><sub><b>Hardware map</b>: live laptop blueprint with per-component status and top CPU processes.</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/en/sensors.png" alt="Sensors observatory: CPU temperature hero with thresholds and trend, plus per-sensor history cards" width="100%" />
+</p>
+<p align="center"><sub><b>Sensors observatory</b>: CPU temperature hero with thresholds and trend, plus history cards for every curated sensor (power, clocks, voltage, battery).</sub></p>
 
 <p align="center">
   <img src="docs/screenshots/en/postmortem.png" alt="Post-Mortem view with incident timeline and charts" width="49%" />

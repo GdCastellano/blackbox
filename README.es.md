@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/es/live-monitor.png" alt="Live Monitor de BlackBox: CPU, RAM, latencia de disco y E/S a 1 Hz con chips de sensores LHM y procesos principales" width="100%" />
+  <img src="docs/screenshots/es/live-monitor.png" alt="Live Monitor de BlackBox: CPU, RAM, latencia de disco y E/S a 1 Hz con temperatura de CPU, red en vivo, sensores y procesos principales" width="100%" />
 </p>
 
 <p align="center">
@@ -73,6 +73,11 @@ El Administrador de tareas te dice qué está pasando *ahora*. BlackBox te dice 
   <img src="docs/screenshots/es/hardware.png" alt="Mapa de hardware: plano en vivo con CPU, RAM, NVMe, batería y estado de ventilador/carga" width="100%" />
 </p>
 <p align="center"><sub><b>Mapa de hardware</b>: plano en vivo de la laptop con estado por componente y procesos que más CPU consumen.</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/es/sensors.png" alt="Observatorio de sensores: temperatura de CPU con umbrales y tendencia, más tarjetas con historial por sensor" width="100%" />
+</p>
+<p align="center"><sub><b>Observatorio de sensores</b>: temperatura de CPU con umbrales y tendencia, más tarjetas con historial para cada sensor curado (potencia, relojes, voltaje, batería).</sub></p>
 
 <p align="center">
   <img src="docs/screenshots/es/postmortem.png" alt="Vista Post-Mortem con línea de tiempo del incidente y gráficas" width="49%" />
