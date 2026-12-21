@@ -607,11 +607,43 @@
       .stat-strip { max-width: none; }
     }
     @media (max-width: 760px) {
-      .shell { width: calc(100% - 28px); padding: calc(14px + env(safe-area-inset-top, 0px)) 0 calc(26px + env(safe-area-inset-bottom, 0px)); }
-      .topbar { align-items: flex-start; padding-bottom: 16px; gap: 12px; flex-wrap: wrap; }
-      .topbar-actions { gap: 6px; width: 100%; }
-      .brand-prod { display: none; }
-      .overview { padding: 10px 0 22px; }
+      .shell { width: calc(100% - 28px); padding: 0 0 calc(26px + env(safe-area-inset-bottom, 0px)); }
+      .topbar {
+        position: sticky; top: 0; z-index: 30;
+        width: 100vw; margin: 0 calc(50% - 50vw);
+        padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+        background: rgba(7, 8, 10, 0.72);
+        -webkit-backdrop-filter: blur(18px) saturate(150%);
+        backdrop-filter: blur(18px) saturate(150%);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+        display: grid;
+        grid-template-columns: 38px minmax(0, 1fr) 38px 38px;
+        grid-template-areas:
+          "refresh title tour add"
+          ". live tour add";
+        column-gap: 10px; row-gap: 1px; align-items: center;
+      }
+      .brand { grid-area: title; justify-self: center; align-self: end; gap: 0; min-width: 0; }
+      .brand-mark { display: none; }
+      .brand-copy { gap: 0; }
+      .brand-name { display: none; }
+      .brand-prod { display: inline; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
+      .topbar-actions { display: contents; }
+      .live-chip { grid-area: live; justify-self: center; align-self: start; font-size: 10.5px; line-height: 1.2; gap: 5px; padding: 0; }
+      .live-dot { width: 5px; height: 5px; }
+      #btnRefresh, #btnTour, #btnAddServer { width: 38px; height: 38px; padding: 0; border-radius: 999px; flex: none; }
+      #btnRefresh { grid-area: refresh; justify-self: start; }
+      #btnTour { grid-area: tour; }
+      #btnAddServer { grid-area: add; }
+      #btnRefresh, #btnTour {
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: var(--ink);
+      }
+      #btnAddServer { background: var(--accent); border-color: transparent; color: #04130c; }
+      #btnRefresh .ico, #btnTour .ico, #btnAddServer .ico { width: 17px; height: 17px; }
+      #btnTour span, #btnAddServer span { display: none; }
+      .overview { padding: 14px 0 22px; }
       .overview h1 { font-size: 30px; }
       .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 16px; }
       .stat { padding-left: 13px; }
@@ -652,9 +684,9 @@
       .footer { font-size: 10px; }
     }
     @media (display-mode: standalone) and (max-width: 760px) {
-      .shell {
-        padding-top: 42px;
-        padding-top: calc(14px + max(env(safe-area-inset-top, 0px), 28px));
+      .topbar {
+        padding-top: 38px;
+        padding-top: calc(10px + max(env(safe-area-inset-top, 0px), 28px));
       }
       .drawer-inner, .modal-inner {
         padding-top: 42px;
@@ -662,12 +694,6 @@
       }
     }
     @media (max-width: 430px) {
-      .topbar-actions { display: grid; grid-template-columns: 34px auto minmax(0, 1fr); align-items: center; }
-      .topbar-actions .live-chip { grid-column: 1 / -1; width: auto; justify-self: start; justify-content: flex-start; }
-      .topbar-actions .icon-btn { grid-column: 1; }
-      .topbar-actions .btn-quiet { grid-column: 2; }
-      .topbar-actions .btn-primary { grid-column: 3; width: 100%; }
-      .topbar-actions .btn { flex: none; }
       .metric-grid { gap: 10px; }
       .metric-value { font-size: 17px; }
       .card-head { flex-wrap: wrap; }
@@ -735,10 +761,10 @@
         <button class="icon-btn" id="btnRefresh" type="button" aria-label="Actualizar ahora" title="Actualizar ahora" onclick="refresh(true)">
           <svg class="ico" aria-hidden="true"><use href="#i-refresh"></use></svg>
         </button>
-        <button class="btn btn-quiet" id="btnTour" type="button" onclick="startTour()">
+        <button class="btn btn-quiet" id="btnTour" type="button" aria-label="Tour" onclick="startTour()">
           <svg class="ico" aria-hidden="true"><use href="#i-compass"></use></svg><span>Tour</span>
         </button>
-        <button class="btn btn-primary" id="btnAddServer" type="button" onclick="openWizard()">
+        <button class="btn btn-primary" id="btnAddServer" type="button" aria-label="Agregar servidor" onclick="openWizard()">
           <svg class="ico" aria-hidden="true"><use href="#i-plus"></use></svg><span>Agregar servidor</span>
         </button>
       </div>
