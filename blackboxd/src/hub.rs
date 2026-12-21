@@ -15,6 +15,7 @@ pub struct HubJob {
     pub anomaly: Option<Value>,
     pub cpu_temp_c: Option<f64>,
     pub top_process: Option<String>,
+    pub disk_used_pct: Option<f64>,
 }
 
 static HUB_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
@@ -55,6 +56,7 @@ pub fn build_hub_payload_full(
         "load1": job.sample.load1,
         "diskReadMbS": job.sample.disk_read_mb_s,
         "diskWriteMbS": job.sample.disk_write_mb_s,
+        "diskUsedPct": job.disk_used_pct,
         "cpuTempC": job.cpu_temp_c,
         "topProcess": job.top_process,
     });

@@ -30,7 +30,7 @@ use serde_json::json;
 use crate::collector::{read_oom_kill_count, scan_mining_processes, scan_ssh_bruteforce};
 use crate::collector::{
     collect_sample, collect_sysfs_sensors, collect_top_processes, detect_machine_type,
-    read_boot_time, read_hostname, PrevCounters,
+    read_boot_time, read_hostname, read_root_disk_used_pct, PrevCounters,
 };
 #[cfg(target_os = "linux")]
 use crate::domain::{MiningAlertState, MINING_SCAN_EVERY_TICKS};
@@ -470,6 +470,7 @@ fn run_daemon() {
                                     anomaly: Some(alert.to_json()),
                                     cpu_temp_c: sensors.cpu_temp_c,
                                     top_process: top_processes.first().map(|p| p.name.clone()),
+                                    disk_used_pct: read_root_disk_used_pct(),
                                 },
                             );
                         }
@@ -569,6 +570,7 @@ fn run_daemon() {
                             anomaly: Some(mining_anomaly),
                             cpu_temp_c: sensors.cpu_temp_c,
                             top_process: Some(miner_name),
+                            disk_used_pct: read_root_disk_used_pct(),
                         },
                     );
                 }
@@ -580,6 +582,7 @@ fn run_daemon() {
                             anomaly: None,
                             cpu_temp_c: sensors.cpu_temp_c,
                             top_process: top_processes.first().map(|p| p.name.clone()),
+                            disk_used_pct: read_root_disk_used_pct(),
                         },
                     );
                 }
@@ -1617,6 +1620,7 @@ mod tests {
             anomaly: None,
             cpu_temp_c: Some(57.5),
             top_process: Some("xmrig".into()),
+            disk_used_pct: Some(42.0),
         };
         let payload = build_hub_payload("vps-1", &job);
         assert_eq!(payload["machineId"], "vps-1");

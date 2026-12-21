@@ -14,7 +14,7 @@ import type { LucideIcon } from "lucide-react";
 import { Sparkline } from "../components/charts/Sparkline";
 import { DvrBar, type DvrSelection } from "../components/dvr/DvrBar";
 import { ViewHeader } from "../components/layout/ViewHeader";
-import { FileText, Printer, X } from "lucide-react";
+import { FileText, HelpCircle, Printer, X } from "lucide-react";
 import { generateForensicReportHtml } from "../lib/forensicReport";
 import { clock, fmtInt, fmtNum } from "../lib/format";
 import { useI18n } from "../lib/i18n";
@@ -290,6 +290,22 @@ export function LiveMonitorView({
   const [extras, setExtras] = useState<ExtraSensor[]>([]);
   const [dvr, setDvr] = useState<DvrSelection | null>(null);
   const [reportHtml, setReportHtml] = useState<string | null>(null);
+  const [tourStep, setTourStep] = useState<number | null>(null);
+
+  const TOUR_STEPS = [
+    {
+      title: t("1. Telemetría en vivo a 1 Hz"),
+      body: t("BlackBox graba CPU, RAM, latencia SSD y sensores cada segundo en SQLite WAL para sobrevivir congelamientos."),
+    },
+    {
+      title: t("2. DVR y Top Procesos"),
+      body: t("Usa la barra superior para retroceder 15m, 1h, 6h o 24h y haz clic en cualquier proceso para inspeccionar su firma y ruta."),
+    },
+    {
+      title: t("3. Informe Forense (PDF + SHA-256)"),
+      body: t("Pulsa Informe Forense para generar un reporte imprimible con gráficos, procesos culpables y sello de integridad."),
+    },
+  ];
   const handleDvrChange = useCallback((selection: DvrSelection | null) => {
     setDvr(selection);
   }, []);
@@ -413,6 +429,15 @@ export function LiveMonitorView({
             <span className="num text-faint">· {clock(sample.ts)}</span>
             <button
               type="button"
+              onClick={() => setTourStep(0)}
+              title={t("Ver tour rápido de esta pantalla")}
+              className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-muted transition-colors hover:bg-white/[0.04] hover:text-ink"
+            >
+              <HelpCircle className="h-3 w-3" />
+              <span>{t("Tour")}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 void generateForensicReportHtml({ sample, processes }).then(setReportHtml);
               }}
@@ -424,6 +449,46 @@ export function LiveMonitorView({
           </div>
         }
       />
+
+      {tourStep != null && TOUR_STEPS[tourStep] ? (
+        <div className="fixed right-5 bottom-5 z-50 w-[340px] rounded-xl border border-healthy/50 bg-panel p-4 shadow-2xl">
+          <div className="flex items-start justify-between gap-2">
+            <div className="text-[13px] font-semibold text-healthy">{TOUR_STEPS[tourStep].title}</div>
+            <button
+              type="button"
+              onClick={() => setTourStep(null)}
+              aria-label={t("Cerrar")}
+              className="text-muted hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <p className="mt-1.5 text-[12px] leading-relaxed text-muted">{TOUR_STEPS[tourStep].body}</p>
+          <div className="mt-3 flex items-center justify-between">
+            <span className="num text-[11px] text-faint">
+              {tourStep + 1} / {TOUR_STEPS.length}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTourStep(null)}
+                className="rounded-md px-2 py-1 text-[11px] text-muted hover:text-ink"
+              >
+                {t("Saltar")}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setTourStep((prev) => (prev != null && prev + 1 < TOUR_STEPS.length ? prev + 1 : null))
+                }
+                className="rounded-md bg-healthy px-2.5 py-1 text-[11px] font-semibold text-black hover:opacity-90"
+              >
+                {tourStep + 1 === TOUR_STEPS.length ? t("Finalizar") : t("Siguiente")}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {reportHtml ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm">

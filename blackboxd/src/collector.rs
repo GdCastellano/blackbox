@@ -608,9 +608,49 @@ pub fn detect_machine_type() -> String {
     }
 }
 
+pub fn parse_df_root_pct(output: &str) -> Option<f64> {
+    for line in output.lines().skip(1) {
+        for token in line.split_whitespace() {
+            if let Some(pct_str) = token.strip_suffix('%') {
+                if let Ok(v) = pct_str.parse::<f64>() {
+                    if (0.0..=100.0).contains(&v) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_root_disk_used_pct() -> Option<f64> {
+    let out = std::process::Command::new("df")
+        .args(["-P", "/"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_df_root_pct(&text)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_root_disk_used_pct() -> Option<f64> {
+    None
+}
+
 #[cfg(test)]
 mod vps_detector_tests {
     use super::*;
+
+    #[test]
+    fn parses_df_root_percentage() {
+        let df_out = "Filesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/sda1        40000000 34800000   5200000      87% /\n";
+        assert_eq!(parse_df_root_pct(df_out), Some(87.0));
+        assert_eq!(parse_df_root_pct("header only\n"), None);
+    }
 
     #[test]
     fn classifies_vps_laptop_and_desktop() {
