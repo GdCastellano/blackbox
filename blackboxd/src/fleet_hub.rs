@@ -181,13 +181,28 @@ impl MachineStats {
     fn evaluate_scaling(&self, machine_type: &str, disk_used_pct: Option<f64>) -> ScalingAdvice {
         if let Some(disk) = disk_used_pct {
             if disk >= 85.0 {
+                let is_vps = machine_type == "vps";
+                let (title, reason) = if is_vps {
+                    (
+                        "Ampliar almacenamiento / limpiar disco",
+                        format!(
+                            "Disco raíz al {:.0}%. Limpiá logs/Docker o ampliá el volumen antes de llegar al 100%.",
+                            disk
+                        ),
+                    )
+                } else {
+                    (
+                        "Liberar espacio en disco",
+                        format!(
+                            "Disco raíz al {:.0}%. Liberá archivos o sumá almacenamiento antes de llegar al 100%.",
+                            disk
+                        ),
+                    )
+                };
                 return ScalingAdvice {
                     action: "storage".into(),
-                    title: "Ampliar almacenamiento / limpiar disco".into(),
-                    reason: format!(
-                        "Disco raíz al {:.0}%. Limpia logs/Docker o amplía el volumen en Hetzner antes de llegar al 100%.",
-                        disk
-                    ),
+                    title: title.into(),
+                    reason,
                 };
             }
         }
@@ -202,13 +217,21 @@ impl MachineStats {
         let avg_ram = self.ram_sum / self.sample_count as f64;
 
         if self.oom_events > 0 || avg_ram >= 82.0 || self.max_ram >= 92.0 {
+            let reason = if machine_type == "vps" {
+                format!(
+                    "RAM promedio {:.0}% (pico {:.0}%, {} OOM). Sumá memoria al nodo antes de perder procesos.",
+                    avg_ram, self.max_ram, self.oom_events
+                )
+            } else {
+                format!(
+                    "RAM promedio {:.0}% (pico {:.0}%). Cerrá procesos pesados o sumá memoria antes de quedarte sin margen.",
+                    avg_ram, self.max_ram
+                )
+            };
             return ScalingAdvice {
                 action: "vertical".into(),
                 title: "Escalar verticalmente (más RAM)".into(),
-                reason: format!(
-                    "RAM promedio {:.0}% (pico {:.0}%, {} OOM). Sube memoria en el nodo antes de perder procesos.",
-                    avg_ram, self.max_ram, self.oom_events
-                ),
+                reason,
             };
         }
         if avg_cpu >= 80.0 && avg_ram < 70.0 && machine_type == "vps" {
@@ -222,13 +245,27 @@ impl MachineStats {
             };
         }
         if self.high_cpu_ticks >= 3 && avg_ram < 70.0 {
+            let (title, reason) = if machine_type == "vps" {
+                (
+                    "Picos recurrentes de CPU (evaluar horizontal)",
+                    format!(
+                        "Se detectaron {} picos de CPU >= 75% (pico {:.0}%). Considerá réplica o autoscaling en horas pico.",
+                        self.high_cpu_ticks, self.max_cpu
+                    ),
+                )
+            } else {
+                (
+                    "Picos recurrentes de CPU",
+                    format!(
+                        "Se detectaron {} picos de CPU >= 75% (pico {:.0}%). Revisá qué procesos consumen CPU en horas pico.",
+                        self.high_cpu_ticks, self.max_cpu
+                    ),
+                )
+            };
             return ScalingAdvice {
                 action: "horizontal".into(),
-                title: "Picos recurrentes de CPU (evaluar horizontal)".into(),
-                reason: format!(
-                    "Se detectaron {} picos de CPU >= 75% (pico {:.0}%). Considera réplica o autoscaling en horas pico.",
-                    self.high_cpu_ticks, self.max_cpu
-                ),
+                title: title.into(),
+                reason,
             };
         }
         if self.sample_count >= 10 && self.max_cpu < 15.0 && self.max_ram < 25.0 && machine_type == "vps" {
@@ -236,7 +273,7 @@ impl MachineStats {
                 action: "downsize".into(),
                 title: "Sobredimensionado (ahorro de costos)".into(),
                 reason: format!(
-                    "Pico CPU {:.0}% y pico RAM {:.0}%. Podrías bajar un plan en Hetzner y ahorrar presupuesto.",
+                    "Pico CPU {:.0}% y pico RAM {:.0}%. Podrías reducir la capacidad contratada y ahorrar presupuesto.",
                     self.max_cpu, self.max_ram
                 ),
             };
@@ -1045,6 +1082,35 @@ mod tests {
 
         let stale = store.snapshot(14 * 3600 * 1000 + 50_000);
         assert_eq!(stale["machines"][0]["status"], "offline");
+    }
+
+    #[test]
+    fn scaling_advice_adapts_disk_copy_to_machine_type_without_naming_providers() {
+        let mut store = FleetStore::default();
+        let payload = |id: &str, machine_type: &str| IngestPayload {
+            machine_id: id.into(),
+            hostname: id.into(),
+            machine_type: Some(machine_type.into()),
+            os: Some("windows".into()),
+            cpu_pct: Some(10.0),
+            ram_pct: Some(20.0),
+            disk_used_pct: Some(90.0),
+            ..Default::default()
+        };
+        store.ingest(payload("laptop-1", "laptop"), 1_000);
+        store.ingest(payload("vps-1", "vps"), 1_000);
+        let snap = store.snapshot(2_000);
+        let machines = snap["machines"].as_array().unwrap();
+        let find = |id: &str| machines.iter().find(|m| m["machineId"] == id).unwrap();
+        let laptop = find("laptop-1");
+        assert_eq!(laptop["scaling"]["title"], "Liberar espacio en disco");
+        let laptop_reason = laptop["scaling"]["reason"].as_str().unwrap();
+        assert!(!laptop_reason.contains("Docker"));
+        assert!(!laptop_reason.contains("Hetzner"));
+        let vps = find("vps-1");
+        let vps_reason = vps["scaling"]["reason"].as_str().unwrap();
+        assert!(vps_reason.contains("Docker"));
+        assert!(!vps_reason.contains("Hetzner"));
     }
 
     #[test]

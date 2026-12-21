@@ -1,4 +1,4 @@
-const CACHE_NAME = "blackbox-fleet-shell-v1";
+const CACHE_NAME = "blackbox-fleet-shell-v2";
 const SHELL_ASSETS = [
   "/",
   "/favicon.svg",
