@@ -136,7 +136,7 @@ const sampleAnomalies: Anomaly[] = [
 export const webFallbackApi = {
   runtimeInfo: async (): Promise<RuntimeInfo> =>
     ({
-      version: "0.2.1",
+      version: "0.5.0",
       sessionId: 1,
       sessionStartedAt,
       dbPath: "browser-preview://memory",
@@ -157,7 +157,7 @@ export const webFallbackApi = {
         endedAt: null,
         lastHeartbeatAt: latestSample.ts,
         status: "ACTIVE",
-        appVersion: "0.2.1",
+        appVersion: "0.5.0",
         cpuCores: 8,
         ramTotalGb: 16,
         osBootTime: sessionStartedAt - 3600_000,
