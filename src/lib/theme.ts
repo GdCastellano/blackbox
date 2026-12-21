@@ -4,7 +4,7 @@ export const palette = {
   line: "#27272a",
   ink: "#fafafa",
   muted: "#a1a1aa",
-  faint: "#71717a",
+  faint: "#8a8a93",
   healthy: "#10b981",
   warning: "#f59e0b",
   critical: "#ef4444",

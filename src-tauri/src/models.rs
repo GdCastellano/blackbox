@@ -122,6 +122,40 @@ pub struct ExtraSensor {
     pub value: f64,
 }
 
+/// One aggregated history point of a sensor series.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorPoint {
+    pub ts: i64,
+    pub value: f64,
+}
+
+/// Bucketed history plus summary stats for one sensor key.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorSeries {
+    pub key: String,
+    pub name: String,
+    pub sensor_type: String,
+    pub unit: String,
+    pub current: f64,
+    pub min: f64,
+    pub avg: f64,
+    pub max: f64,
+    pub change: f64,
+    pub points: Vec<SensorPoint>,
+}
+
+/// Payload of `get_sensor_history` (Sensors view).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorHistory {
+    pub window_secs: i64,
+    pub from_ts: i64,
+    pub to_ts: i64,
+    pub sensors: Vec<SensorSeries>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SensorReading {

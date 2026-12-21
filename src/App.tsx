@@ -11,6 +11,7 @@ import { HardwareView } from "./views/HardwareView";
 import { HealthView } from "./views/HealthView";
 import { LiveMonitorView } from "./views/LiveMonitorView";
 import { PostMortemView } from "./views/PostMortemView";
+import { SensorsView } from "./views/SensorsView";
 import { SettingsView } from "./views/SettingsView";
 import { startOfTodayMs } from "./lib/format";
 import { api, errorMessage, onAnomaly, onTick } from "./lib/ipc";
@@ -220,8 +221,16 @@ export default function App() {
               settings={settings}
               fallbackMessage={runtime.sensorUnavailableMessage}
               onInspectProcess={setInspectTarget}
+              onOpenSensors={() => setView("sensors")}
               jumpTs={jumpTs}
               onClearJump={() => setJumpTs(null)}
+            />
+          ) : null}
+          {view === "sensors" ? (
+            <SensorsView
+              live={live}
+              settings={settings}
+              onOpenSettings={() => setView("settings")}
             />
           ) : null}
           {view === "hardware" ? (

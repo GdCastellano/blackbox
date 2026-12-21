@@ -766,6 +766,209 @@ pub fn latest_sensor_samples(conn: &Connection) -> AppResult<(Option<i64>, Vec<E
     Ok((Some(ts), rows))
 }
 
+/// Default and bounds for the Sensors view history window.
+pub const SENSOR_HISTORY_DEFAULT_WINDOW_SECS: i64 = 900;
+pub const SENSOR_HISTORY_MIN_WINDOW_SECS: i64 = 60;
+pub const SENSOR_HISTORY_MAX_WINDOW_SECS: i64 = 48 * 3_600;
+const SENSOR_HISTORY_MAX_POINTS: i64 = 150;
+const SENSOR_HISTORY_MIN_BUCKET_MS: i64 = 2_000;
+
+fn round_sensor_value(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// Bucketed history plus summary stats for every persisted sensor in
+/// `[now_ms - window_secs, now_ms]`. Also synthesizes `cpu_temp_c` from the
+/// 1 Hz telemetry `samples.cpu_temp_c` column so the temperature hero matches
+/// the live sample and has a smooth trend.
+pub fn sensor_history(
+    conn: &Connection,
+    now_ms: i64,
+    window_secs: i64,
+) -> AppResult<SensorHistory> {
+    let window_secs =
+        window_secs.clamp(SENSOR_HISTORY_MIN_WINDOW_SECS, SENSOR_HISTORY_MAX_WINDOW_SECS);
+    let from_ts = now_ms - window_secs * 1000;
+    let window_ms = window_secs * 1000;
+    let bucket_ms = ((window_ms + SENSOR_HISTORY_MAX_POINTS - 2)
+        / (SENSOR_HISTORY_MAX_POINTS - 1))
+        .max(SENSOR_HISTORY_MIN_BUCKET_MS);
+    let mut series: std::collections::BTreeMap<String, SensorSeries> =
+        std::collections::BTreeMap::new();
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT sensor_key, MAX(name), MAX(sensor_type), MAX(unit),
+                    MIN(value), AVG(value), MAX(value)
+             FROM sensor_samples
+             WHERE ts >= ?1 AND ts <= ?2
+             GROUP BY sensor_key
+             ORDER BY sensor_key",
+        )?;
+        let rows = stmt.query_map(params![from_ts, now_ms], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, f64>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, f64>(6)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, name, sensor_type, unit, min, avg, max) = row?;
+            series.insert(
+                key.clone(),
+                SensorSeries {
+                    key,
+                    name,
+                    sensor_type,
+                    unit,
+                    current: round_sensor_value(max),
+                    min: round_sensor_value(min),
+                    avg: round_sensor_value(avg),
+                    max: round_sensor_value(max),
+                    change: 0.0,
+                    points: Vec::new(),
+                },
+            );
+        }
+    }
+
+    let mut latest_by_key: std::collections::HashMap<String, f64> =
+        std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT s.sensor_key, s.value
+             FROM sensor_samples s
+             JOIN (
+                 SELECT sensor_key, MAX(ts) AS max_ts
+                 FROM sensor_samples
+                 WHERE ts >= ?1 AND ts <= ?2
+                 GROUP BY sensor_key
+             ) m ON m.sensor_key = s.sensor_key AND m.max_ts = s.ts",
+        )?;
+        let rows = stmt.query_map(params![from_ts, now_ms], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        for row in rows {
+            let (key, value) = row?;
+            latest_by_key.insert(key, value);
+        }
+    }
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT sensor_key, CAST(AVG(ts) AS INTEGER) AS point_ts, AVG(value)
+             FROM sensor_samples
+             WHERE ts >= ?1 AND ts <= ?2
+             GROUP BY sensor_key, (ts / ?3) * ?3
+             ORDER BY sensor_key, point_ts",
+        )?;
+        let rows = stmt.query_map(params![from_ts, now_ms, bucket_ms], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, f64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, ts, value) = row?;
+            if let Some(item) = series.get_mut(&key) {
+                item.points.push(SensorPoint {
+                    ts,
+                    value: round_sensor_value(value),
+                });
+            }
+        }
+    }
+
+    for (key, item) in series.iter_mut() {
+        if let Some(value) = latest_by_key.get(key) {
+            item.current = round_sensor_value(*value);
+        }
+        if let Some(first) = item.points.first() {
+            item.change = round_sensor_value(item.current - first.value);
+        }
+    }
+    series.retain(|_, item| !item.points.is_empty());
+
+    // Synthetic 1 Hz CPU temperature series from the telemetry samples.
+    let temp_stats = conn
+        .query_row(
+            "SELECT MIN(cpu_temp_c), AVG(cpu_temp_c), MAX(cpu_temp_c)
+             FROM samples
+             WHERE ts >= ?1 AND ts <= ?2 AND cpu_temp_c IS NOT NULL AND cpu_temp_c > 0",
+            params![from_ts, now_ms],
+            |row| {
+                Ok((
+                    row.get::<_, Option<f64>>(0)?,
+                    row.get::<_, Option<f64>>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .and_then(|(min, avg, max)| match (min, avg, max) {
+            (Some(min), Some(avg), Some(max)) => Some((min, avg, max)),
+            _ => None,
+        });
+    if let Some((min, avg, max)) = temp_stats {
+        let current: Option<f64> = conn
+            .query_row(
+                "SELECT cpu_temp_c FROM samples
+                 WHERE ts >= ?1 AND ts <= ?2 AND cpu_temp_c IS NOT NULL AND cpu_temp_c > 0
+                 ORDER BY ts DESC LIMIT 1",
+                params![from_ts, now_ms],
+                |row| row.get::<_, Option<f64>>(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(current) = current {
+            let mut stmt = conn.prepare(
+                "SELECT CAST(AVG(ts) AS INTEGER) AS point_ts, AVG(cpu_temp_c)
+                 FROM samples
+                 WHERE ts >= ?1 AND ts <= ?2 AND cpu_temp_c IS NOT NULL AND cpu_temp_c > 0
+                 GROUP BY (ts / ?3) * ?3
+                 ORDER BY point_ts",
+            )?;
+            let points = stmt
+                .query_map(params![from_ts, now_ms, bucket_ms], |row| {
+                    Ok(SensorPoint {
+                        ts: row.get(0)?,
+                        value: round_sensor_value(row.get(1)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if let Some(first) = points.first() {
+                series.insert(
+                    "cpu_temp_c".to_string(),
+                    SensorSeries {
+                        key: "cpu_temp_c".to_string(),
+                        name: "CPU Temp".to_string(),
+                        sensor_type: "Temperature".to_string(),
+                        unit: "°C".to_string(),
+                        current: round_sensor_value(current),
+                        min: round_sensor_value(min),
+                        avg: round_sensor_value(avg),
+                        max: round_sensor_value(max),
+                        change: round_sensor_value(current - first.value),
+                        points,
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(SensorHistory {
+        window_secs,
+        from_ts,
+        to_ts: now_ms,
+        sensors: series.into_values().collect(),
+    })
+}
+
 /// Recomputes the hourly rollups for the last two completed hours (plus the
 /// current partial hour is excluded until it ends). Idempotent; called from
 /// the collector maintenance pass.
@@ -1502,5 +1705,125 @@ mod tests {
             Some(newest),
             "same timestamp breaks ties by newest id"
         );
+    }
+
+    #[test]
+    fn sensor_history_buckets_window_and_summarizes_stats() {
+        let conn = test_connection();
+        let now = 1_000_000;
+        let temp = |value: f64| ExtraSensor {
+            key: "cpu_package_temp_c".into(),
+            name: "CPU Package Temp".into(),
+            sensor_type: "Temperature".into(),
+            unit: "°C".into(),
+            value,
+        };
+        // Out-of-window row must be ignored.
+        insert_sensor_samples(&conn, 600_000, &[temp(99.0)]).unwrap();
+        insert_sensor_samples(&conn, 710_000, &[temp(50.0)]).unwrap();
+        insert_sensor_samples(&conn, 715_000, &[temp(60.0)]).unwrap();
+        insert_sensor_samples(&conn, 900_000, &[temp(80.0)]).unwrap();
+
+        let history = sensor_history(&conn, now, 300).unwrap();
+        assert_eq!(history.window_secs, 300);
+        assert_eq!(history.from_ts, 700_000);
+        assert_eq!(history.to_ts, now);
+        let t = history
+            .sensors
+            .iter()
+            .find(|s| s.key == "cpu_package_temp_c")
+            .expect("temp series");
+        assert_eq!(t.name, "CPU Package Temp");
+        assert_eq!(t.sensor_type, "Temperature");
+        assert_eq!(t.unit, "°C");
+        assert_eq!(t.current, 80.0);
+        assert_eq!(t.min, 50.0);
+        assert_eq!(t.max, 80.0);
+        assert!((t.avg - 63.333).abs() < 0.01, "avg {}", t.avg);
+        assert_eq!(t.change, 30.0);
+        let values: Vec<f64> = t.points.iter().map(|p| p.value).collect();
+        assert_eq!(values, vec![50.0, 60.0, 80.0]);
+        assert!(t.points.windows(2).all(|w| w[0].ts <= w[1].ts));
+    }
+
+    #[test]
+    fn sensor_history_clamps_window_and_bounds_points() {
+        let conn = test_connection();
+        let now = 10_000_000;
+        let mut ts = now - 3_600_000;
+        while ts <= now {
+            insert_sensor_samples(
+                &conn,
+                ts,
+                &[ExtraSensor {
+                    key: "cpu_package_power_w".into(),
+                    name: "CPU Package Power".into(),
+                    sensor_type: "Power".into(),
+                    unit: "W".into(),
+                    value: (ts % 1000) as f64,
+                }],
+            )
+            .unwrap();
+            ts += 15_000;
+        }
+        let history = sensor_history(&conn, now, 3_600).unwrap();
+        let series = history
+            .sensors
+            .iter()
+            .find(|s| s.key == "cpu_package_power_w")
+            .expect("power series");
+        assert!(
+            series.points.len() > 1 && series.points.len() <= SENSOR_HISTORY_MAX_POINTS as usize,
+            "points {}",
+            series.points.len()
+        );
+        let low = sensor_history(&conn, now, 1).unwrap();
+        assert_eq!(low.window_secs, SENSOR_HISTORY_MIN_WINDOW_SECS);
+        let high = sensor_history(&conn, now, 9_999_999).unwrap();
+        assert_eq!(high.window_secs, SENSOR_HISTORY_MAX_WINDOW_SECS);
+    }
+
+    #[test]
+    fn sensor_history_synthesizes_cpu_temperature_from_samples() {
+        let mut conn = test_connection();
+        let session_id = create_session(&conn, 1_000, "0.2.1", 8, 16.0, Some(500)).unwrap();
+        let now = 100_000;
+        let mut first = sample(now - 60_000, 10.0);
+        first.cpu_temp_c = Some(55.0);
+        let mut zero = sample(now - 50_000, 20.0);
+        zero.cpu_temp_c = Some(0.0);
+        let mut second = sample(now - 30_000, 20.0);
+        second.cpu_temp_c = Some(65.0);
+        let mut last = sample(now - 1_000, 30.0);
+        last.cpu_temp_c = Some(70.0);
+        for entry in [&first, &zero, &second, &last] {
+            insert_sample_tx(&mut conn, session_id, entry, &[]).unwrap();
+        }
+
+        let history = sensor_history(&conn, now, 300).unwrap();
+        let t = history
+            .sensors
+            .iter()
+            .find(|s| s.key == "cpu_temp_c")
+            .expect("cpu temp series");
+        assert_eq!(t.name, "CPU Temp");
+        assert_eq!(t.sensor_type, "Temperature");
+        assert_eq!(t.unit, "°C");
+        assert_eq!(t.current, 70.0);
+        assert_eq!(t.min, 55.0);
+        assert_eq!(t.max, 70.0);
+        assert_eq!(t.change, 15.0);
+        assert!(t.points.len() >= 2);
+        assert!(t.points.iter().all(|p| p.value > 0.0));
+    }
+
+    #[test]
+    fn sensor_history_empty_db_returns_empty_series() {
+        let conn = test_connection();
+        let history = sensor_history(&conn, 50_000, 900).unwrap();
+        assert_eq!(history.window_secs, 900);
+        assert_eq!(history.from_ts, 50_000 - 900_000);
+        assert_eq!(history.to_ts, 50_000);
+        assert!(history.sensors.is_empty());
     }
 }

@@ -3,6 +3,7 @@ import {
   BatteryCharging,
   Bookmark,
   Cpu,
+  Gauge,
   History,
   LoaderCircle,
   PictureInPicture2,
@@ -14,10 +15,18 @@ import {
 import { api } from "../../lib/ipc";
 import { useI18n } from "../../lib/i18n";
 
-export type ViewId = "live" | "hardware" | "postmortem" | "anomalies" | "health" | "settings";
+export type ViewId =
+  | "live"
+  | "sensors"
+  | "hardware"
+  | "postmortem"
+  | "anomalies"
+  | "health"
+  | "settings";
 
 const NAV: { id: ViewId; icon: LucideIcon }[] = [
   { id: "live", icon: Activity },
+  { id: "sensors", icon: Gauge },
   { id: "hardware", icon: Cpu },
   { id: "postmortem", icon: History },
   { id: "anomalies", icon: Radar },
@@ -29,6 +38,8 @@ function navLabel(id: ViewId, t: (text: string) => string): string {
   switch (id) {
     case "live":
       return t("Live Monitor");
+    case "sensors":
+      return t("Sensores");
     case "hardware":
       return t("Hardware");
     case "postmortem":

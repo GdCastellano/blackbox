@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowDownUp,
-  ChevronDown,
   Cpu,
   Database,
   HardDrive,
   LoaderCircle,
   MemoryStick,
   Search,
-  Thermometer,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -16,6 +14,8 @@ import { Sparkline } from "../components/charts/Sparkline";
 import { DvrBar, type DvrSelection } from "../components/dvr/DvrBar";
 import { ViewHeader } from "../components/layout/ViewHeader";
 import { InternetPanel } from "../components/live/InternetPanel";
+import { LiveSensorsSection } from "../components/sensors/LiveSensorsSection";
+import { TemperatureBand } from "../components/sensors/TemperatureBand";
 import { clock, fmtInt, fmtNum } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { api } from "../lib/ipc";
@@ -26,17 +26,9 @@ import type {
   ProcessInspectionTarget,
   ProcessUsage,
   Sample,
+  SensorHistory,
   Settings,
-  TickPayload,
 } from "../lib/types";
-
-const PRIMARY_EXTRA_KEYS = new Set([
-  "cpu_package_temp_c",
-  "cpu_package_power_w",
-  "cpu_core_clock_mhz",
-  "gpu_load_pct",
-  "battery_charge_pct",
-]);
 
 function levelTone(value: number | null | undefined, warn: number, critical: number): Tone {
   if (value == null) return "neutral";
@@ -62,13 +54,6 @@ function storageTone(pct: number | null | undefined): Tone {
   if (pct >= 92) return "critical";
   if (pct >= 85) return "warning";
   return "healthy";
-}
-
-function formatExtraValue(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 1000) return Math.round(value).toString();
-  if (abs >= 10) return value.toFixed(1);
-  return value.toFixed(2);
 }
 
 function MetricCard({
@@ -138,105 +123,6 @@ function MetricCard({
           <Sparkline values={spark ?? []} color={toneColor[tone]} height={34} min={min} max={max} />
         )}
       </div>
-    </div>
-  );
-}
-
-function SensorsBar({
-  latest,
-  extras,
-  fallbackMessage,
-}: {
-  latest: TickPayload | null;
-  extras: ExtraSensor[];
-  fallbackMessage: string;
-}) {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const sample = latest?.sample;
-  const powerLabel = sample?.acOnline == null ? null : sample.acOnline ? t("AC") : t("Batería");
-
-  const primary: { key: string; label: string; value: string }[] = [];
-  if (sample?.cpuTempC != null) {
-    primary.push({ key: "cpu_temp", label: t("CPU"), value: `${sample.cpuTempC.toFixed(1)} °C` });
-  }
-  if (sample?.ssdTempC != null) {
-    primary.push({ key: "ssd_temp", label: t("SSD"), value: `${sample.ssdTempC.toFixed(1)} °C` });
-  }
-  if (sample?.fanRpm != null) {
-    primary.push({
-      key: "fan_rpm",
-      label: t("Ventilador"),
-      value: `${Math.round(sample.fanRpm)} rpm`,
-    });
-  }
-
-  const secondary: { key: string; label: string; value: string }[] = [];
-  for (const sensor of extras) {
-    if (sensor.key === "cpu_package_temp_c" && sample?.cpuTempC != null) continue;
-    const item = {
-      key: sensor.key,
-      label: sensor.name,
-      value: `${formatExtraValue(sensor.value)} ${sensor.unit}`,
-    };
-    if (PRIMARY_EXTRA_KEYS.has(sensor.key) && primary.length < 6) {
-      primary.push(item);
-    } else {
-      secondary.push(item);
-    }
-  }
-
-  return (
-    <div className="mt-3">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px]">
-        <span className="label mr-1">{t("Sensores")}</span>
-        {powerLabel ? (
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-muted">
-            {t("Energía")} <span className="num text-ink">{powerLabel}</span>
-          </span>
-        ) : null}
-        {primary.length > 0 ? (
-          <>
-            {primary.map((item) => (
-              <span
-                key={item.key}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2 py-[3px] text-muted"
-              >
-                {item.label} <span className="num text-ink">{item.value}</span>
-              </span>
-            ))}
-            {secondary.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setExpanded((current) => !current)}
-                aria-expanded={expanded}
-                className="inline-flex items-center gap-1 rounded-md border border-line-soft px-2 py-[3px] text-[11px] text-faint transition-colors hover:border-line hover:text-muted"
-              >
-                <span>{expanded ? t("Ocultar") : t("+{n} más", { n: secondary.length })}</span>
-                <ChevronDown
-                  className={`h-3 w-3 transition-transform ${expanded ? "rotate-180" : ""}`}
-                />
-              </button>
-            ) : null}
-          </>
-        ) : (
-          <span className="inline-flex items-center gap-1.5 text-faint">
-            <Thermometer className="h-3 w-3" strokeWidth={1.8} />
-            {fallbackMessage}
-          </span>
-        )}
-      </div>
-
-      {expanded && secondary.length > 0 ? (
-        <div className="panel mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 px-3.5 py-2.5 text-[11px] sm:grid-cols-3 lg:grid-cols-4">
-          {secondary.map((item) => (
-            <div key={item.key} className="flex items-baseline justify-between gap-2 min-w-0">
-              <span className="truncate text-faint">{item.label}</span>
-              <span className="num shrink-0 text-zinc-200">{item.value}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -312,6 +198,7 @@ export function LiveMonitorView({
   settings,
   fallbackMessage,
   onInspectProcess,
+  onOpenSensors,
   jumpTs,
   onClearJump,
 }: {
@@ -319,11 +206,13 @@ export function LiveMonitorView({
   settings: Settings;
   fallbackMessage: string;
   onInspectProcess: (target: ProcessInspectionTarget) => void;
+  onOpenSensors: () => void;
   jumpTs?: number | null;
   onClearJump?: () => void;
 }) {
   const { t } = useI18n();
   const [extras, setExtras] = useState<ExtraSensor[]>([]);
+  const [sensorHistory, setSensorHistory] = useState<SensorHistory | null>(null);
   const [dvr, setDvr] = useState<DvrSelection | null>(null);
   const handleDvrChange = useCallback((selection: DvrSelection | null) => {
     setDvr(selection);
@@ -338,6 +227,14 @@ export function LiveMonitorView({
         })
         .catch(() => {
           /* extra sensors are optional */
+        });
+      api
+        .sensorHistory(300)
+        .then((history) => {
+          if (!cancelled) setSensorHistory(history);
+        })
+        .catch(() => {
+          /* history sparklines are optional */
         });
     };
     refresh();
@@ -499,9 +396,22 @@ export function LiveMonitorView({
         />
       </div>
 
+      <TemperatureBand
+        sample={sample}
+        history={history}
+        settings={settings}
+        fallbackMessage={fallbackMessage}
+      />
+
       <InternetPanel network={latest?.network ?? null} />
 
-      <SensorsBar latest={latest} extras={extras} fallbackMessage={fallbackMessage} />
+      <LiveSensorsSection
+        extras={extras}
+        history={sensorHistory}
+        settings={settings}
+        fallbackMessage={fallbackMessage}
+        onOpenSensors={onOpenSensors}
+      />
 
       <section className="panel mt-4 overflow-hidden">
         <header className="flex h-10 items-center justify-between border-b border-line px-4">

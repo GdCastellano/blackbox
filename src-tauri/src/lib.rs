@@ -75,7 +75,7 @@ pub fn toggle_widget_window(app: &tauri::AppHandle) -> bool {
                 tauri::WebviewUrl::App("index.html?mode=widget".into()),
             )
             .title("BlackBox HUD")
-            .inner_size(340.0, 42.0)
+            .inner_size(396.0, 42.0)
             .resizable(false)
             .decorations(false)
             .transparent(true)
@@ -455,6 +455,7 @@ pub fn run() {
             commands::delete_learned_rule,
             commands::list_suppressions,
             commands::get_sensor_snapshot,
+            commands::get_sensor_history,
             commands::get_battery_thermal_report,
             commands::inspect_process,
             commands::get_telemetry_range,

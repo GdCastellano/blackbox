@@ -468,6 +468,31 @@ export interface ExtraSensor {
   value: number;
 }
 
+export interface SensorPoint {
+  ts: number;
+  value: number;
+}
+
+export interface SensorSeries {
+  key: string;
+  name: string;
+  sensorType: string;
+  unit: string;
+  current: number;
+  min: number;
+  avg: number;
+  max: number;
+  change: number;
+  points: SensorPoint[];
+}
+
+export interface SensorHistory {
+  windowSecs: number;
+  fromTs: number;
+  toTs: number;
+  sensors: SensorSeries[];
+}
+
 export interface AlertStatus {
   enabled: boolean;
   pending: number;

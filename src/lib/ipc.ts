@@ -20,6 +20,7 @@ import type {
   ProcessUsage,
   RuntimeInfo,
   SensorHelperStatus,
+  SensorHistory,
   SensorSnapshot,
   Settings,
   SpeedTestResult,
@@ -72,6 +73,8 @@ export const api = {
   listSuppressions: (limit?: number) =>
     invoke<AlertSuppression[]>("list_suppressions", { limit: limit ?? null }),
   sensorSnapshot: () => invoke<SensorSnapshot>("get_sensor_snapshot"),
+  sensorHistory: (windowSecs = 900) =>
+    invoke<SensorHistory>("get_sensor_history", { windowSecs }),
   batteryThermalReport: (hours?: number) =>
     invoke<BatteryThermalReport>("get_battery_thermal_report", { hours: hours ?? null }),
   inspectProcess: (pid?: number | null, name?: string | null) =>

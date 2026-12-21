@@ -370,6 +370,21 @@ pub fn get_sensor_snapshot(state: State<'_, AppState>) -> AppResult<SensorSnapsh
     }
 }
 
+fn effective_sensor_window(window_secs: Option<i64>) -> i64 {
+    window_secs.unwrap_or(repository::SENSOR_HISTORY_DEFAULT_WINDOW_SECS)
+}
+
+/// Bucketed history and summary stats for every persisted sensor plus the
+/// 1 Hz CPU temperature series (Sensors view).
+#[tauri::command]
+pub fn get_sensor_history(
+    state: State<'_, AppState>,
+    window_secs: Option<i64>,
+) -> AppResult<SensorHistory> {
+    let conn = state.db.lock()?;
+    repository::sensor_history(&conn, now_ms(), effective_sensor_window(window_secs))
+}
+
 #[tauri::command]
 pub fn list_suppressions(
     state: State<'_, AppState>,
@@ -750,5 +765,15 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM speed_tests", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn sensor_history_window_defaults_and_preserves_explicit_values() {
+        assert_eq!(
+            effective_sensor_window(None),
+            repository::SENSOR_HISTORY_DEFAULT_WINDOW_SECS
+        );
+        assert_eq!(effective_sensor_window(Some(3_600)), 3_600);
+        assert_eq!(effective_sensor_window(Some(86_400)), 86_400);
     }
 }

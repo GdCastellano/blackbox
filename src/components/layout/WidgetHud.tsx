@@ -4,18 +4,28 @@ import { Maximize2, Pin, X } from "lucide-react";
 
 import { useI18n } from "../../lib/i18n";
 import { api, onTick } from "../../lib/ipc";
-import type { LiveSnapshot } from "../../lib/types";
+import { temperatureTone } from "../../lib/sensors";
+import type { LiveSnapshot, Settings } from "../../lib/types";
 
 export function WidgetHud() {
   const { t } = useI18n();
   const [live, setLive] = useState<LiveSnapshot | null>(null);
   const [gpuPct, setGpuPct] = useState<number | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
 
   useEffect(() => {
     let disposed = false;
     void api.liveSnapshot(5).then((snap) => {
       if (!disposed) setLive(snap);
     });
+    void api
+      .getSettings()
+      .then((value) => {
+        if (!disposed) setSettings(value);
+      })
+      .catch(() => {
+        /* thermal thresholds are optional */
+      });
     const refreshGpu = () => {
       void api
         .sensorSnapshot()
@@ -48,7 +58,14 @@ export function WidgetHud() {
   const sample = live?.latest?.sample ?? null;
   const cpu = sample ? `${sample.cpuPct.toFixed(0)}%` : "--";
   const ram = sample ? `${sample.ramPct.toFixed(0)}%` : "--";
-  const temp = sample?.cpuTempC != null ? `${sample.cpuTempC.toFixed(0)}°` : null;
+  const temp = sample?.cpuTempC != null ? `${sample.cpuTempC.toFixed(0)}°C` : null;
+  const tempTone = settings ? temperatureTone(sample?.cpuTempC, settings) : "neutral";
+  const tempClass =
+    tempTone === "critical"
+      ? "font-semibold text-critical"
+      : tempTone === "warning"
+        ? "font-semibold text-warning"
+        : "text-zinc-100";
   const ssd = sample?.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(0)}ms` : "--";
   const ssdHot = (sample?.diskLatencyMs ?? 0) >= 200;
   const cpuHot = (sample?.cpuPct ?? 0) >= 90;
@@ -65,11 +82,19 @@ export function WidgetHud() {
     >
       <div data-tauri-drag-region className="flex items-center gap-2">
         <span className="live-dot h-2 w-2 shrink-0 rounded-full bg-healthy" />
+        {temp ? (
+          <>
+            <span className="num flex items-baseline gap-1" title={t("Temperatura CPU")}>
+              <span className="text-[9.5px] text-faint">{t("TEMP")}</span>
+              <span className={tempClass}>{temp}</span>
+            </span>
+            <span className="text-line">·</span>
+          </>
+        ) : null}
         <span className="num flex items-baseline gap-1">
           <span className="text-[9.5px] text-faint">CPU</span>
           <span className={cpuHot ? "font-semibold text-critical" : "text-zinc-100"}>{cpu}</span>
         </span>
-        {temp ? <span className="num text-[11px] text-muted">{temp}</span> : null}
         {gpuPct != null ? (
           <>
             <span className="text-line">·</span>
