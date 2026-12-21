@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::collector::StorageHotspot;
 use crate::domain::{Sample, HUB_QUEUE_CAPACITY};
 use crate::RateLimitedLog;
 
@@ -16,6 +17,7 @@ pub struct HubJob {
     pub cpu_temp_c: Option<f64>,
     pub top_process: Option<String>,
     pub disk_used_pct: Option<f64>,
+    pub storage_hotspots: Vec<StorageHotspot>,
 }
 
 static HUB_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
@@ -57,6 +59,7 @@ pub fn build_hub_payload_full(
         "diskReadMbS": job.sample.disk_read_mb_s,
         "diskWriteMbS": job.sample.disk_write_mb_s,
         "diskUsedPct": job.disk_used_pct,
+        "storageHotspots": job.storage_hotspots,
         "cpuTempC": job.cpu_temp_c,
         "topProcess": job.top_process,
     });

@@ -30,7 +30,8 @@ use serde_json::json;
 use crate::collector::{read_oom_kill_count, scan_mining_processes, scan_ssh_bruteforce};
 use crate::collector::{
     collect_sample, collect_sysfs_sensors, collect_top_processes, detect_machine_type,
-    read_boot_time, read_hostname, read_root_disk_used_pct, PrevCounters,
+    read_boot_time, read_hostname, read_root_disk_used_pct, scan_storage_hotspots, PrevCounters,
+    StorageHotspot,
 };
 #[cfg(target_os = "linux")]
 use crate::domain::{MiningAlertState, MINING_SCAN_EVERY_TICKS};
@@ -379,6 +380,7 @@ fn run_daemon() {
         let mut tick = 0u64;
         let mut next_tick = Instant::now() + Duration::from_secs(1);
         let mut sensors = LinuxSensors::default();
+        let mut storage_hotspots: Vec<StorageHotspot> = Vec::new();
         let mut top_processes: Vec<TopProcess> = Vec::new();
         let mut prev_pid_ticks: std::collections::HashMap<u32, u64> =
             std::collections::HashMap::new();
@@ -471,6 +473,7 @@ fn run_daemon() {
                                     cpu_temp_c: sensors.cpu_temp_c,
                                     top_process: top_processes.first().map(|p| p.name.clone()),
                                     disk_used_pct: read_root_disk_used_pct(),
+                                    storage_hotspots: storage_hotspots.clone(),
                                 },
                             );
                         }
@@ -571,8 +574,12 @@ fn run_daemon() {
                             cpu_temp_c: sensors.cpu_temp_c,
                             top_process: Some(miner_name),
                             disk_used_pct: read_root_disk_used_pct(),
+                            storage_hotspots: storage_hotspots.clone(),
                         },
                     );
+                }
+                if tick % 900 == 0 {
+                    storage_hotspots = scan_storage_hotspots();
                 }
                 if !alerts_sent && tick % HUB_HEARTBEAT_TICKS == 0 {
                     enqueue_hub_job(
@@ -583,6 +590,7 @@ fn run_daemon() {
                             cpu_temp_c: sensors.cpu_temp_c,
                             top_process: top_processes.first().map(|p| p.name.clone()),
                             disk_used_pct: read_root_disk_used_pct(),
+                            storage_hotspots: storage_hotspots.clone(),
                         },
                     );
                 }
@@ -1621,6 +1629,7 @@ mod tests {
             cpu_temp_c: Some(57.5),
             top_process: Some("xmrig".into()),
             disk_used_pct: Some(42.0),
+            storage_hotspots: Vec::new(),
         };
         let payload = build_hub_payload("vps-1", &job);
         assert_eq!(payload["machineId"], "vps-1");

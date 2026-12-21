@@ -641,9 +641,67 @@ pub fn read_root_disk_used_pct() -> Option<f64> {
     None
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageHotspot {
+    pub path: String,
+    pub used_mb: u64,
+}
+
+pub fn parse_du_mb_line(output: &str) -> Option<u64> {
+    let first = output.lines().next()?;
+    first.split_whitespace().next()?.parse::<u64>().ok()
+}
+
+/// Strictly allowlisted, 100% read-only storage hotspot scan (never invokes a shell).
+#[cfg(target_os = "linux")]
+pub fn scan_storage_hotspots() -> Vec<StorageHotspot> {
+    const ALLOWLIST: [&str; 6] = [
+        "/var/lib/docker",
+        "/var/log",
+        "/var/cache",
+        "/tmp",
+        "/home",
+        "/opt",
+    ];
+    let mut out = Vec::new();
+    for dir in ALLOWLIST {
+        if !Path::new(dir).exists() {
+            continue;
+        }
+        let Ok(res) = std::process::Command::new("du")
+            .args(["-sm", "--one-file-system", dir])
+            .output()
+        else {
+            continue;
+        };
+        if let Some(mb) = parse_du_mb_line(&String::from_utf8_lossy(&res.stdout)) {
+            if mb > 0 {
+                out.push(StorageHotspot {
+                    path: dir.to_string(),
+                    used_mb: mb,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.used_mb.cmp(&a.used_mb));
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn scan_storage_hotspots() -> Vec<StorageHotspot> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod vps_detector_tests {
     use super::*;
+
+    #[test]
+    fn parses_du_megabytes_line() {
+        assert_eq!(parse_du_mb_line("18432\t/var/lib/docker\n"), Some(18432));
+        assert_eq!(parse_du_mb_line("invalid\n"), None);
+    }
 
     #[test]
     fn parses_df_root_percentage() {

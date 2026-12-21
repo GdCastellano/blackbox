@@ -17,6 +17,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::collector::StorageHotspot;
 use crate::domain::now_ms;
 
 const MAX_RECENT_ANOMALIES: usize = 80;
@@ -50,6 +51,8 @@ pub struct IngestPayload {
     pub disk_read_mb_s: Option<f64>,
     pub disk_write_mb_s: Option<f64>,
     pub disk_used_pct: Option<f64>,
+    #[serde(default)]
+    pub storage_hotspots: Vec<StorageHotspot>,
     pub cpu_temp_c: Option<f64>,
     pub top_process: Option<String>,
     pub anomaly: Option<Value>,
@@ -79,6 +82,7 @@ pub struct MachineState {
     pub disk_read_mb_s: f64,
     pub disk_write_mb_s: f64,
     pub disk_used_pct: Option<f64>,
+    pub storage_hotspots: Vec<StorageHotspot>,
     pub cpu_temp_c: Option<f64>,
     pub top_process: Option<String>,
     pub last_seen_ms: i64,
@@ -345,6 +349,7 @@ impl FleetStore {
                 disk_read_mb_s: payload.disk_read_mb_s.unwrap_or(0.0),
                 disk_write_mb_s: payload.disk_write_mb_s.unwrap_or(0.0),
                 disk_used_pct: disk_used,
+                storage_hotspots: payload.storage_hotspots.into_iter().take(8).collect(),
                 cpu_temp_c: temp,
                 top_process: payload.top_process,
                 last_seen_ms: now,
@@ -811,6 +816,17 @@ const DASHBOARD_HTML: &str = r##"<!doctype html>
           ${hours.map((v, h) => `<div class="hbar ${h === peakH ? 'peak' : ''}" style="height:${Math.max(4, Math.round((v / maxH) * 100))}%" title="${String(h).padStart(2,'0')}:00 UTC -> ${v}% CPU"></div>`).join('')}
         </div>
         <div class="meta" style="margin-top:4px;margin-bottom:18px;"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div>
+        ${(m.storageHotspots && m.storageHotspots.length) ? `
+          <div class="sec-title">Dónde está el espacio ocupado (solo lectura, cada 15 min)</div>
+          <div style="margin-bottom:18px;">
+            ${m.storageHotspots.map(h => {
+              const sizeStr = h.usedMb >= 1024 ? (h.usedMb / 1024).toFixed(1) + ' GB' : h.usedMb + ' MB';
+              const maxMb = Math.max(100, m.storageHotspots[0].usedMb || 100);
+              const pct = Math.min(100, Math.round((h.usedMb / maxMb) * 100));
+              return `<div style="margin-bottom:8px;"><div class="row" style="font-size:12px;margin-bottom:3px;"><span style="font-family:ui-monospace,monospace;">${esc(h.path)}</span><strong>${sizeStr}</strong></div><div style="height:5px;background:#1e222b;border-radius:99px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:#10b981;"></div></div></div>`;
+            }).join('')}
+          </div>
+        ` : ''}
         <div class="sec-title">Anomalías de esta máquina (${anoms.length})</div>
         ${anoms.length ? anoms.slice(0, 10).map(a => `<div class="aitem"><span class="badge ${esc(a.severity)}">${esc(a.severity)}</span> <strong>${esc(a.kind)}</strong>: ${esc(a.message)}</div>`).join('') : '<div class="sub">Sin anomalías registradas para este nodo.</div>'}
       `;
@@ -909,6 +925,7 @@ mod tests {
                 disk_read_mb_s: Some(0.1),
                 disk_write_mb_s: Some(0.2),
                 disk_used_pct: Some(50.0),
+                storage_hotspots: vec![StorageHotspot { path: "/var/lib/docker".into(), used_mb: 18432 }],
                 cpu_temp_c: None,
                 top_process: Some("nginx".into()),
                 anomaly: None,
@@ -944,6 +961,7 @@ mod tests {
                 disk_read_mb_s: None,
                 disk_write_mb_s: None,
                 disk_used_pct: Some(89.0),
+                storage_hotspots: Vec::new(),
                 cpu_temp_c: None,
                 top_process: Some("dockerd".into()),
                 anomaly: None,
@@ -966,6 +984,7 @@ mod tests {
                 disk_read_mb_s: None,
                 disk_write_mb_s: None,
                 disk_used_pct: Some(40.0),
+                storage_hotspots: Vec::new(),
                 cpu_temp_c: None,
                 top_process: Some("postgres".into()),
                 anomaly: None,
@@ -988,6 +1007,7 @@ mod tests {
                 disk_read_mb_s: None,
                 disk_write_mb_s: None,
                 disk_used_pct: Some(35.0),
+                storage_hotspots: Vec::new(),
                 cpu_temp_c: None,
                 top_process: Some("node".into()),
                 anomaly: None,
@@ -1011,6 +1031,7 @@ mod tests {
                     disk_read_mb_s: None,
                     disk_write_mb_s: None,
                     disk_used_pct: Some(20.0),
+                    storage_hotspots: Vec::new(),
                     cpu_temp_c: None,
                     top_process: Some("caddy".into()),
                     anomaly: None,
