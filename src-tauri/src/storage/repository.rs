@@ -1413,6 +1413,51 @@ mod tests {
     }
 
     #[test]
+    fn settings_ui_preferences_sanitize_and_persist() {
+        let mut conn = test_connection();
+        let candidate = Settings {
+            hud_items: vec![
+                "cpu".into(),
+                "bogus".into(),
+                "cpu".into(),
+                "temp".into(),
+                "battery".into(),
+            ],
+            live_monitor_items: vec!["internet".into(), "bogus".into(), "cpu".into()],
+            live_monitor_extras: vec![
+                "gpu_load_pct".into(),
+                "nope".into(),
+                "gpu_load_pct".into(),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(candidate.hud_items, vec!["cpu", "temp", "battery"]);
+        assert_eq!(candidate.live_monitor_items, vec!["internet", "cpu"]);
+        assert_eq!(candidate.live_monitor_extras, vec!["gpu_load_pct"]);
+        save_settings(&mut conn, &candidate).unwrap();
+        assert_eq!(load_settings(&conn).unwrap(), candidate);
+
+        // Malformed stored JSON keeps defaults; valid JSON is sanitized on load.
+        let conn2 = test_connection();
+        conn2
+            .execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('ui.hud_items', 'not-json', 1)",
+                [],
+            )
+            .unwrap();
+        conn2
+            .execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('ui.live_monitor_extras', '[\"gpu_load_pct\",\"bad\"]', 1)",
+                [],
+            )
+            .unwrap();
+        let loaded = load_settings(&conn2).unwrap();
+        assert_eq!(loaded.hud_items, Settings::default().hud_items);
+        assert_eq!(loaded.live_monitor_extras, vec!["gpu_load_pct"]);
+    }
+
+    #[test]
     fn anomaly_episode_insert_update_and_list() {
         let conn = test_connection();
         let session_id = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();

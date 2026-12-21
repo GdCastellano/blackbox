@@ -204,4 +204,26 @@ export const settingsEn: Record<string, string> = {
   "Helper instalado; revisá el estado": "Helper installed; check its status",
   "No se pudo instalar el helper de sensores: {error}":
     "Could not install the sensor helper: {error}",
+  // Interface personalization
+  Interfaz: "Interface",
+  "Elige qué tarjetas y bloques se muestran. Los cambios se aplican al guardar.":
+    "Choose which cards and blocks are shown. Changes apply when you save.",
+  "Tarjetas extra": "Extra cards",
+  "Suma sensores como tarjetas propias en la grilla principal.":
+    "Adds sensors as dedicated cards in the main grid.",
+  "Restablecer Live Monitor": "Reset Live Monitor",
+  "Widget HUD": "Widget HUD",
+  "Elige qué métricas muestra el HUD y en qué orden. Las activas se ordenan primero.":
+    "Choose which metrics the HUD shows and in what order. Enabled items come first.",
+  "Subir {label}": "Move {label} up",
+  Subir: "Move up",
+  "Bajar {label}": "Move {label} down",
+  Bajar: "Move down",
+  "El HUD ajusta su ancho automáticamente según las métricas activas.":
+    "The HUD adjusts its width automatically to its enabled metrics.",
+  "Restablecer HUD": "Reset HUD",
+  GPU: "GPU",
+  "Descarga de red": "Network download",
+  "Subida de red": "Network upload",
+  "Latencia de red": "Network latency",
 };

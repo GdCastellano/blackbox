@@ -75,4 +75,8 @@ export const liveEn: Record<string, string> = {
   "Último test: {time}": "Last test: {time}",
   "↓ {down} Mbps · ↑ {up} Mbps · Latencia {latency} ms":
     "↓ {down} Mbps · ↑ {up} Mbps · Latency {latency} ms",
+  Personalizar: "Customize",
+  "Personalizar Live Monitor": "Customize Live Monitor",
+  "No hay bloques visibles en el Live Monitor.": "No blocks are visible in the Live Monitor.",
+  "Personalizar en Ajustes": "Customize in Settings",
 };

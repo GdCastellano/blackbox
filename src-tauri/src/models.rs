@@ -471,6 +471,75 @@ pub struct RuntimeInfo {
 // Settings (DB keys <-> typed struct)
 // ---------------------------------------------------------------------------
 
+/// Selectable HUD metrics, in canonical order.
+pub const HUD_ITEM_IDS: [&str; 9] = [
+    "temp",
+    "cpu",
+    "gpu",
+    "ram",
+    "ssd",
+    "battery",
+    "netDown",
+    "netUp",
+    "netLatency",
+];
+
+/// Selectable Live Monitor blocks, in canonical order.
+pub const LIVE_MONITOR_ITEM_IDS: [&str; 9] = [
+    "cpu",
+    "ram",
+    "disk",
+    "io",
+    "storage",
+    "temperature",
+    "internet",
+    "sensors",
+    "processes",
+];
+
+/// Extra sensor keys that can be pinned as Live Monitor metric cards.
+pub const LIVE_MONITOR_EXTRA_KEYS: [&str; 6] = [
+    "cpu_package_power_w",
+    "gpu_power_w",
+    "gpu_load_pct",
+    "cpu_package_temp_c",
+    "battery_charge_pct",
+    "cpu_core_clock_mhz",
+];
+
+fn default_hud_items() -> Vec<String> {
+    ["temp", "cpu", "gpu", "ram", "ssd"]
+        .iter()
+        .map(|id| id.to_string())
+        .collect()
+}
+
+fn default_live_monitor_items() -> Vec<String> {
+    LIVE_MONITOR_ITEM_IDS
+        .iter()
+        .map(|id| id.to_string())
+        .collect()
+}
+
+fn parse_choice_list(raw: &str) -> Option<Vec<String>> {
+    serde_json::from_str::<Vec<String>>(raw.trim()).ok()
+}
+
+fn sanitize_choice_list(items: &[String], allowed: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if !allowed.iter().any(|candidate| *candidate == trimmed) {
+            continue;
+        }
+        if out.iter().any(|existing| existing == trimmed) {
+            continue;
+        }
+        out.push(trimmed.to_string());
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -506,6 +575,12 @@ pub struct Settings {
     pub hermes_alerts_min_severity: String,
     pub hermes_alerts_cooldown_seconds: u64,
     pub hermes_alerts_max_per_hour: u64,
+    /// Enabled HUD metrics in display order (see [`HUD_ITEM_IDS`]).
+    pub hud_items: Vec<String>,
+    /// Visible Live Monitor blocks (see [`LIVE_MONITOR_ITEM_IDS`]).
+    pub live_monitor_items: Vec<String>,
+    /// Extra sensor keys pinned as Live Monitor metric cards.
+    pub live_monitor_extras: Vec<String>,
 }
 
 impl Default for Settings {
@@ -543,6 +618,9 @@ impl Default for Settings {
             hermes_alerts_min_severity: "warning".to_string(),
             hermes_alerts_cooldown_seconds: 900,
             hermes_alerts_max_per_hour: 12,
+            hud_items: default_hud_items(),
+            live_monitor_items: default_live_monitor_items(),
+            live_monitor_extras: Vec::new(),
         }
     }
 }
@@ -734,6 +812,23 @@ impl Settings {
                         settings.hermes_alerts_max_per_hour = v;
                     }
                 }
+                "ui.hud_items" => {
+                    if let Some(list) = parse_choice_list(raw) {
+                        settings.hud_items = sanitize_choice_list(&list, &HUD_ITEM_IDS);
+                    }
+                }
+                "ui.live_monitor_items" => {
+                    if let Some(list) = parse_choice_list(raw) {
+                        settings.live_monitor_items =
+                            sanitize_choice_list(&list, &LIVE_MONITOR_ITEM_IDS);
+                    }
+                }
+                "ui.live_monitor_extras" => {
+                    if let Some(list) = parse_choice_list(raw) {
+                        settings.live_monitor_extras =
+                            sanitize_choice_list(&list, &LIVE_MONITOR_EXTRA_KEYS);
+                    }
+                }
                 _ => {}
             }
         }
@@ -835,7 +930,31 @@ impl Settings {
                 "hermes.alerts.max_per_hour",
                 self.hermes_alerts_max_per_hour.to_string(),
             ),
+            (
+                "ui.hud_items",
+                serde_json::to_string(&self.hud_items).unwrap_or_else(|_| "[]".to_string()),
+            ),
+            (
+                "ui.live_monitor_items",
+                serde_json::to_string(&self.live_monitor_items)
+                    .unwrap_or_else(|_| "[]".to_string()),
+            ),
+            (
+                "ui.live_monitor_extras",
+                serde_json::to_string(&self.live_monitor_extras)
+                    .unwrap_or_else(|_| "[]".to_string()),
+            ),
         ]
+    }
+
+    /// Normalizes list-valued UI preferences (drops unknown ids and duplicates).
+    pub fn sanitized(mut self) -> Self {
+        self.hud_items = sanitize_choice_list(&self.hud_items, &HUD_ITEM_IDS);
+        self.live_monitor_items =
+            sanitize_choice_list(&self.live_monitor_items, &LIVE_MONITOR_ITEM_IDS);
+        self.live_monitor_extras =
+            sanitize_choice_list(&self.live_monitor_extras, &LIVE_MONITOR_EXTRA_KEYS);
+        self
     }
 
     pub fn validate(&self) -> Result<(), String> {

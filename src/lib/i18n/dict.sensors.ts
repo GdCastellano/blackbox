@@ -54,4 +54,10 @@ export const sensorsEn: Record<string, string> = {
   "No se pudo actualizar el historial: {error}": "Could not refresh history: {error}",
   "Las tarjetas muestran el último valor y su evolución en el rango seleccionado. El historial se actualiza automáticamente.":
     "Cards show the latest value and its evolution over the selected range. History refreshes automatically.",
+  BAT: "BAT",
+  "RED ↓": "NET ↓",
+  "RED ↑": "NET ↑",
+  LAT: "LAT",
+  "Mín {min} · Máx {max} · últimos 5 min": "Min {min} · Max {max} · last 5 min",
+  "Sin historial reciente": "No recent history",
 };

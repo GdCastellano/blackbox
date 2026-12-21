@@ -12,7 +12,7 @@ import { HealthView } from "./views/HealthView";
 import { LiveMonitorView } from "./views/LiveMonitorView";
 import { PostMortemView } from "./views/PostMortemView";
 import { SensorsView } from "./views/SensorsView";
-import { SettingsView } from "./views/SettingsView";
+import { SettingsView, type SettingsTab } from "./views/SettingsView";
 import { startOfTodayMs } from "./lib/format";
 import { api, errorMessage, onAnomaly, onTick } from "./lib/ipc";
 import type { LiveSnapshot, ProcessInspectionTarget, RuntimeInfo, Settings } from "./lib/types";
@@ -30,6 +30,7 @@ export default function App() {
 
   const { t } = useI18n();
   const [view, setView] = useState<ViewId>("live");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [live, setLive] = useState<LiveSnapshot | null>(null);
@@ -169,6 +170,16 @@ export default function App() {
     setView("live");
   }, []);
 
+  const openSettings = useCallback((tab?: SettingsTab) => {
+    setSettingsTab(tab);
+    setView("settings");
+  }, []);
+
+  const navigateTo = useCallback((next: ViewId) => {
+    if (next === "settings") setSettingsTab(undefined);
+    setView(next);
+  }, []);
+
   if (bootstrapError) {
     return (
       <div className="flex h-full items-center justify-center p-10">
@@ -205,7 +216,7 @@ export default function App() {
     <div className="flex h-full overflow-hidden bg-bg text-ink">
       <Sidebar
         view={view}
-        onNavigate={setView}
+        onNavigate={navigateTo}
         onBookmark={() => void handleCreateBookmark()}
         bookmarkBusy={bookmarkBusy}
         incidentCount={incidentCount}
@@ -222,6 +233,7 @@ export default function App() {
               fallbackMessage={runtime.sensorUnavailableMessage}
               onInspectProcess={setInspectTarget}
               onOpenSensors={() => setView("sensors")}
+              onOpenSettings={() => openSettings("interface")}
               jumpTs={jumpTs}
               onClearJump={() => setJumpTs(null)}
             />
@@ -230,7 +242,7 @@ export default function App() {
             <SensorsView
               live={live}
               settings={settings}
-              onOpenSettings={() => setView("settings")}
+              onOpenSettings={() => openSettings()}
             />
           ) : null}
           {view === "hardware" ? (
@@ -250,7 +262,12 @@ export default function App() {
           ) : null}
           {view === "health" ? <HealthView onInspectProcess={setInspectTarget} /> : null}
           {view === "settings" ? (
-            <SettingsView settings={settings} runtime={runtime} onSaved={setSettings} />
+            <SettingsView
+              settings={settings}
+              runtime={runtime}
+              onSaved={setSettings}
+              initialTab={settingsTab}
+            />
           ) : null}
         </div>
       </main>

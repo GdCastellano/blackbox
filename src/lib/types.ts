@@ -286,6 +286,9 @@ export interface Settings {
   hermesAlertsMinSeverity: "warning" | "critical";
   hermesAlertsCooldownSeconds: number;
   hermesAlertsMaxPerHour: number;
+  hudItems: string[];
+  liveMonitorItems: string[];
+  liveMonitorExtras: string[];
 }
 
 export interface StatBlock {

@@ -1,6 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { Check, Copy, LoaderCircle, RotateCcw, Save, Send, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  LoaderCircle,
+  Monitor,
+  RotateCcw,
+  Save,
+  Send,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
 
 import { ViewHeader } from "../components/layout/ViewHeader";
 import { Badge, type BadgeTone } from "../components/ui/Badge";
@@ -11,6 +23,16 @@ import { Toggle } from "../components/ui/Toggle";
 import { dateTime, fmtNum, kindLabel, smartTime } from "../lib/format";
 import { translate, useI18n, type Lang } from "../lib/i18n";
 import { api, errorMessage } from "../lib/ipc";
+import {
+  DEFAULT_HUD_ITEMS,
+  DEFAULT_LIVE_MONITOR_BLOCKS,
+  HUD_ITEM_IDS,
+  LIVE_MONITOR_BLOCK_IDS,
+  LIVE_MONITOR_EXTRA_KEYS,
+  type HudItemId,
+  type LiveMonitorBlockId,
+  type LiveMonitorExtraKey,
+} from "../lib/personalization";
 import type {
   AlertStatus,
   AlertSuppression,
@@ -21,9 +43,15 @@ import type {
   Settings,
 } from "../lib/types";
 
-type SettingsTab = "thresholds" | "integrations" | "learning" | "system";
+export type SettingsTab = "thresholds" | "integrations" | "learning" | "interface" | "system";
 
-const TABS: SettingsTab[] = ["thresholds", "integrations", "learning", "system"];
+const TABS: SettingsTab[] = [
+  "thresholds",
+  "integrations",
+  "learning",
+  "interface",
+  "system",
+];
 
 function verdictMeta(verdict: string, lang: Lang): { label: string; tone: BadgeTone } {
   switch (verdict) {
@@ -46,6 +74,69 @@ function sourceLabel(source: string, lang: Lang): string {
     : source === "hermes"
       ? translate(lang, "Hermes")
       : source;
+}
+
+function hudItemLabel(id: HudItemId, t: (text: string) => string): string {
+  switch (id) {
+    case "temp":
+      return t("Temperatura CPU");
+    case "cpu":
+      return t("CPU");
+    case "gpu":
+      return t("GPU");
+    case "ram":
+      return t("Memoria RAM");
+    case "ssd":
+      return t("Latencia SSD");
+    case "battery":
+      return t("Carga de batería");
+    case "netDown":
+      return t("Descarga de red");
+    case "netUp":
+      return t("Subida de red");
+    case "netLatency":
+      return t("Latencia de red");
+  }
+}
+
+function liveBlockLabel(id: LiveMonitorBlockId, t: (text: string) => string): string {
+  switch (id) {
+    case "cpu":
+      return t("CPU");
+    case "ram":
+      return t("Memoria RAM");
+    case "disk":
+      return t("Latencia de disco");
+    case "io":
+      return t("Actividad I/O");
+    case "storage":
+      return t("Almacenamiento");
+    case "temperature":
+      return t("Temperatura CPU");
+    case "internet":
+      return t("Internet");
+    case "sensors":
+      return t("Sensores");
+    case "processes":
+      return t("Top procesos");
+  }
+}
+
+function extraSensorLabel(key: LiveMonitorExtraKey, t: (text: string) => string): string {
+  switch (key) {
+    case "cpu_package_power_w":
+      return t("Potencia CPU");
+    case "gpu_power_w":
+      return t("Potencia GPU");
+    case "gpu_load_pct":
+      return t("Carga GPU");
+    case "cpu_package_temp_c":
+      return t("Empaquetado CPU");
+    case "battery_charge_pct":
+      return t("Carga de batería");
+    case "cpu_core_clock_mhz":
+      return t("Reloj del núcleo");
+  }
 }
 
 function SettingsSection({
@@ -191,12 +282,14 @@ export function SettingsView({
   settings,
   runtime,
   onSaved,
+  initialTab,
 }: {
   settings: Settings;
   runtime: RuntimeInfo;
   onSaved: (settings: Settings) => void;
+  initialTab?: SettingsTab;
 }) {
-  const [tab, setTab] = useState<SettingsTab>("thresholds");
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "thresholds");
   const [draft, setDraft] = useState<Settings>(settings);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -447,8 +540,52 @@ export function SettingsView({
     thresholds: t("Umbrales"),
     integrations: t("MCP y Hermes"),
     learning: t("Aprendizaje"),
+    interface: t("Interfaz"),
     system: t("Sistema y datos"),
   };
+
+  const hudItems = (draft.hudItems ?? DEFAULT_HUD_ITEMS).filter((id): id is HudItemId =>
+    (HUD_ITEM_IDS as readonly string[]).includes(id),
+  );
+  const liveBlocks = (draft.liveMonitorItems ?? DEFAULT_LIVE_MONITOR_BLOCKS).filter(
+    (id): id is LiveMonitorBlockId =>
+      (LIVE_MONITOR_BLOCK_IDS as readonly string[]).includes(id),
+  );
+  const liveExtras = (draft.liveMonitorExtras ?? []).filter((key): key is LiveMonitorExtraKey =>
+    (LIVE_MONITOR_EXTRA_KEYS as readonly string[]).includes(key),
+  );
+  const toggleLiveBlock = (id: LiveMonitorBlockId, enabled: boolean) => {
+    const enabledSet = new Set(liveBlocks);
+    if (enabled) enabledSet.add(id);
+    else enabledSet.delete(id);
+    update({
+      liveMonitorItems: LIVE_MONITOR_BLOCK_IDS.filter((item) => enabledSet.has(item)),
+    });
+  };
+  const toggleLiveExtra = (key: LiveMonitorExtraKey, enabled: boolean) => {
+    const enabledSet = new Set(liveExtras);
+    if (enabled) enabledSet.add(key);
+    else enabledSet.delete(key);
+    update({
+      liveMonitorExtras: LIVE_MONITOR_EXTRA_KEYS.filter((item) => enabledSet.has(item)),
+    });
+  };
+  const toggleHudItem = (id: HudItemId, enabled: boolean) => {
+    const without = hudItems.filter((item) => item !== id);
+    update({ hudItems: enabled ? [...without, id] : without });
+  };
+  const moveHudItem = (id: HudItemId, direction: -1 | 1) => {
+    const index = hudItems.indexOf(id);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= hudItems.length) return;
+    const next = [...hudItems];
+    [next[index], next[target]] = [next[target], next[index]];
+    update({ hudItems: next });
+  };
+  const orderedHudIds: HudItemId[] = [
+    ...hudItems,
+    ...HUD_ITEM_IDS.filter((id) => !hudItems.includes(id)),
+  ];
 
   return (
     <div>
@@ -1057,6 +1194,130 @@ export function SettingsView({
               </div>
             ) : null}
           </SettingsSection>
+        ) : null}
+
+        {tab === "interface" ? (
+          <>
+            <SettingsSection
+              title={t("Live Monitor")}
+              icon={<SlidersHorizontal className="h-3.5 w-3.5 text-faint" aria-hidden="true" />}
+              description={t(
+                "Elige qué tarjetas y bloques se muestran. Los cambios se aplican al guardar.",
+              )}
+            >
+              <div className="divide-y divide-line-soft">
+                {LIVE_MONITOR_BLOCK_IDS.map((id) => (
+                  <FieldRow key={id} label={liveBlockLabel(id, t)}>
+                    <Toggle
+                      checked={liveBlocks.includes(id)}
+                      onChange={(value) => toggleLiveBlock(id, value)}
+                      label={liveBlockLabel(id, t)}
+                    />
+                  </FieldRow>
+                ))}
+              </div>
+              <div className="mt-4 border-t border-line-soft pt-3.5">
+                <div className="text-[12.5px] font-medium text-zinc-100">
+                  {t("Tarjetas extra")}
+                </div>
+                <p className="mt-0.5 text-[11px] text-faint">
+                  {t("Suma sensores como tarjetas propias en la grilla principal.")}
+                </p>
+                <div className="mt-2 divide-y divide-line-soft">
+                  {LIVE_MONITOR_EXTRA_KEYS.map((key) => (
+                    <FieldRow key={key} label={extraSensorLabel(key, t)}>
+                      <Toggle
+                        checked={liveExtras.includes(key)}
+                        onChange={(value) => toggleLiveExtra(key, value)}
+                        label={extraSensorLabel(key, t)}
+                      />
+                    </FieldRow>
+                  ))}
+                </div>
+              </div>
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() =>
+                    update({
+                      liveMonitorItems: [...DEFAULT_LIVE_MONITOR_BLOCKS],
+                      liveMonitorExtras: [],
+                    })
+                  }
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11px] text-muted transition-colors hover:bg-white/[0.05] hover:text-ink"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  {t("Restablecer Live Monitor")}
+                </button>
+              </div>
+            </SettingsSection>
+
+            <SettingsSection
+              title={t("Widget HUD")}
+              icon={<Monitor className="h-3.5 w-3.5 text-faint" aria-hidden="true" />}
+              description={t(
+                "Elige qué métricas muestra el HUD y en qué orden. Las activas se ordenan primero.",
+              )}
+            >
+              <div className="divide-y divide-line-soft">
+                {orderedHudIds.map((id) => {
+                  const enabled = hudItems.includes(id);
+                  const index = hudItems.indexOf(id);
+                  const label = hudItemLabel(id, t);
+                  return (
+                    <FieldRow key={id} label={label}>
+                      <div className="flex items-center gap-1.5">
+                        {enabled ? (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={t("Subir {label}", { label })}
+                              title={t("Subir")}
+                              disabled={index === 0}
+                              onClick={() => moveHudItem(id, -1)}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-line bg-white/[0.02] text-muted transition-colors hover:bg-white/[0.05] hover:text-ink disabled:opacity-30"
+                            >
+                              <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={t("Bajar {label}", { label })}
+                              title={t("Bajar")}
+                              disabled={index === hudItems.length - 1}
+                              onClick={() => moveHudItem(id, 1)}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-line bg-white/[0.02] text-muted transition-colors hover:bg-white/[0.05] hover:text-ink disabled:opacity-30"
+                            >
+                              <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          </>
+                        ) : (
+                          <span className="inline-block w-[54px]" aria-hidden="true" />
+                        )}
+                        <Toggle
+                          checked={enabled}
+                          onChange={(value) => toggleHudItem(id, value)}
+                          label={label}
+                        />
+                      </div>
+                    </FieldRow>
+                  );
+                })}
+              </div>
+              <div className="mt-3 flex items-center justify-between gap-3">
+                <p className="text-[11px] text-faint">
+                  {t("El HUD ajusta su ancho automáticamente según las métricas activas.")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => update({ hudItems: [...DEFAULT_HUD_ITEMS] })}
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11px] text-muted transition-colors hover:bg-white/[0.05] hover:text-ink"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  {t("Restablecer HUD")}
+                </button>
+              </div>
+            </SettingsSection>
+          </>
         ) : null}
 
         {tab === "system" ? (

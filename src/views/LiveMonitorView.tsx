@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   ArrowDownUp,
+  BatteryCharging,
   Cpu,
   Database,
+  Gauge,
   HardDrive,
   LoaderCircle,
   MemoryStick,
   Search,
+  SlidersHorizontal,
+  Thermometer,
+  Timer,
+  Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -19,6 +26,17 @@ import { TemperatureBand } from "../components/sensors/TemperatureBand";
 import { clock, fmtInt, fmtNum } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { api } from "../lib/ipc";
+import {
+  effectiveLiveMonitorBlocks,
+  effectiveLiveMonitorExtras,
+} from "../lib/personalization";
+import {
+  formatSensorValue,
+  sensorCategory,
+  sensorDisplayName,
+  sensorTone,
+  type SensorCategory,
+} from "../lib/sensors";
 import { toneColor, toneDotClass, type Tone } from "../lib/theme";
 import type {
   ExtraSensor,
@@ -127,6 +145,16 @@ function MetricCard({
   );
 }
 
+const EXTRA_CARD_ICONS: Record<SensorCategory, LucideIcon> = {
+  temperature: Thermometer,
+  power: Zap,
+  electrical: Timer,
+  load: Gauge,
+  battery: BatteryCharging,
+  storage: HardDrive,
+  other: Activity,
+};
+
 function ProcessTable({
   processes,
   onInspect,
@@ -199,6 +227,7 @@ export function LiveMonitorView({
   fallbackMessage,
   onInspectProcess,
   onOpenSensors,
+  onOpenSettings,
   jumpTs,
   onClearJump,
 }: {
@@ -207,6 +236,7 @@ export function LiveMonitorView({
   fallbackMessage: string;
   onInspectProcess: (target: ProcessInspectionTarget) => void;
   onOpenSensors: () => void;
+  onOpenSettings: () => void;
   jumpTs?: number | null;
   onClearJump?: () => void;
 }) {
@@ -322,107 +352,212 @@ export function LiveMonitorView({
     },
   );
 
+  const visibleBlocks = new Set(effectiveLiveMonitorBlocks(settings));
+  const extraKeys = effectiveLiveMonitorExtras(settings);
+  const extraSeriesByKey = new Map(
+    (sensorHistory?.sensors ?? []).map((entry) => [entry.key, entry]),
+  );
+  const extrasByKey = new Map(extras.map((sensor) => [sensor.key, sensor]));
+  const extraCards = extraKeys.flatMap((key) => {
+    const sensor = extrasByKey.get(key);
+    const series = extraSeriesByKey.get(key);
+    if (!sensor && !series) return [];
+    const unit = sensor?.unit ?? series?.unit ?? "";
+    const current = sensor?.value ?? series?.current ?? null;
+    const label = sensorDisplayName(key, sensor?.name ?? series?.name ?? key, t);
+    const formatted = formatSensorValue(current, unit);
+    const category = sensorCategory(key, sensor?.sensorType ?? series?.sensorType ?? "");
+    const min = series ? formatSensorValue(series.min, unit).text : "—";
+    const max = series ? formatSensorValue(series.max, unit).text : "—";
+    return [
+      {
+        key,
+        label,
+        icon: EXTRA_CARD_ICONS[category],
+        value: formatted.text,
+        unit: formatted.unit,
+        sub: series
+          ? t("Mín {min} · Máx {max} · últimos 5 min", { min, max })
+          : t("Sin historial reciente"),
+        spark: series?.points.map((point) => point.value) ?? [],
+        tone: sensorTone(key, current, settings),
+      },
+    ];
+  });
+  const hasCoreCards =
+    visibleBlocks.has("cpu") ||
+    visibleBlocks.has("ram") ||
+    visibleBlocks.has("disk") ||
+    visibleBlocks.has("io") ||
+    visibleBlocks.has("storage");
+  const showTemperature = visibleBlocks.has("temperature");
+  const showInternet = visibleBlocks.has("internet");
+  const showSensors = visibleBlocks.has("sensors");
+  const showProcesses = visibleBlocks.has("processes");
+  const hasAnyBlock =
+    hasCoreCards ||
+    extraCards.length > 0 ||
+    showTemperature ||
+    showInternet ||
+    showSensors ||
+    showProcesses;
+
   return (
     <div>
       <ViewHeader
         title={t("Live Monitor")}
         actions={
-          <div className="flex items-center gap-2 text-[11.5px] text-muted">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${isDvr ? "bg-warning" : "live-dot bg-healthy"}`}
-            />
-            <span>{isDvr ? t("Historial") : t("En vivo")}</span>
-            <span className="num text-faint">· {clock(sample.ts)}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title={t("Personalizar Live Monitor")}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11px] text-muted transition-colors hover:bg-white/[0.05] hover:text-ink"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+              {t("Personalizar")}
+            </button>
+            <div className="flex items-center gap-2 text-[11.5px] text-muted">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${isDvr ? "bg-warning" : "live-dot bg-healthy"}`}
+              />
+              <span>{isDvr ? t("Historial") : t("En vivo")}</span>
+              <span className="num text-faint">· {clock(sample.ts)}</span>
+            </div>
           </div>
         }
       />
 
       <DvrBar jumpTs={jumpTs} onClearJump={onClearJump} onSelectionChange={handleDvrChange} />
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
-        <MetricCard
-          label={t("CPU")}
-          icon={Cpu}
-          value={sample.cpuPct.toFixed(1)}
-          unit="%"
-          sub={cpuSub}
-          subTitle={cpuTitle}
-          spark={history.map((item) => item.cpuPct)}
-          tone={cpuTone}
-          min={0}
-          max={100}
-        />
-        <MetricCard
-          label={t("Memoria RAM")}
-          icon={MemoryStick}
-          value={sample.ramPct.toFixed(1)}
-          unit="%"
-          sub={ramSub}
-          subTitle={ramTitle}
-          spark={history.map((item) => item.ramPct)}
-          tone={ramTone}
-          min={0}
-          max={100}
-        />
-        <MetricCard
-          label={t("Latencia de disco")}
-          icon={HardDrive}
-          value={fmtNum(sample.diskLatencyMs, 1)}
-          unit="ms"
-          sub={diskSub}
-          subTitle={diskTitle}
-          spark={history.map((item) => item.diskLatencyMs)}
-          tone={diskTone}
-        />
-        <MetricCard
-          label={t("Actividad I/O")}
-          icon={ArrowDownUp}
-          value={throughput.toFixed(1)}
-          unit="MB/s"
-          sub={ioSub}
-          subTitle={ioTitle}
-          spark={history.map((item) => (item.diskReadMbS ?? 0) + (item.diskWriteMbS ?? 0))}
-          tone="healthy"
-        />
-        <MetricCard
-          label={t("Almacenamiento")}
-          icon={Database}
-          value={storagePct != null ? storagePct.toFixed(1) : "—"}
-          unit="%"
-          sub={storageSub}
-          subTitle={t("Porcentaje de almacenamiento usado en la SSD del sistema")}
-          barPct={storagePct}
-          tone={storageState}
-        />
-      </div>
+      {hasCoreCards || extraCards.length > 0 ? (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+          {visibleBlocks.has("cpu") ? (
+            <MetricCard
+              label={t("CPU")}
+              icon={Cpu}
+              value={sample.cpuPct.toFixed(1)}
+              unit="%"
+              sub={cpuSub}
+              subTitle={cpuTitle}
+              spark={history.map((item) => item.cpuPct)}
+              tone={cpuTone}
+              min={0}
+              max={100}
+            />
+          ) : null}
+          {visibleBlocks.has("ram") ? (
+            <MetricCard
+              label={t("Memoria RAM")}
+              icon={MemoryStick}
+              value={sample.ramPct.toFixed(1)}
+              unit="%"
+              sub={ramSub}
+              subTitle={ramTitle}
+              spark={history.map((item) => item.ramPct)}
+              tone={ramTone}
+              min={0}
+              max={100}
+            />
+          ) : null}
+          {visibleBlocks.has("disk") ? (
+            <MetricCard
+              label={t("Latencia de disco")}
+              icon={HardDrive}
+              value={fmtNum(sample.diskLatencyMs, 1)}
+              unit="ms"
+              sub={diskSub}
+              subTitle={diskTitle}
+              spark={history.map((item) => item.diskLatencyMs)}
+              tone={diskTone}
+            />
+          ) : null}
+          {visibleBlocks.has("io") ? (
+            <MetricCard
+              label={t("Actividad I/O")}
+              icon={ArrowDownUp}
+              value={throughput.toFixed(1)}
+              unit="MB/s"
+              sub={ioSub}
+              subTitle={ioTitle}
+              spark={history.map((item) => (item.diskReadMbS ?? 0) + (item.diskWriteMbS ?? 0))}
+              tone="healthy"
+            />
+          ) : null}
+          {visibleBlocks.has("storage") ? (
+            <MetricCard
+              label={t("Almacenamiento")}
+              icon={Database}
+              value={storagePct != null ? storagePct.toFixed(1) : "—"}
+              unit="%"
+              sub={storageSub}
+              subTitle={t("Porcentaje de almacenamiento usado en la SSD del sistema")}
+              barPct={storagePct}
+              tone={storageState}
+            />
+          ) : null}
+          {extraCards.map((card) => (
+            <MetricCard
+              key={`extra-${card.key}`}
+              label={card.label}
+              icon={card.icon}
+              value={card.value}
+              unit={card.unit}
+              sub={card.sub}
+              spark={card.spark}
+              tone={card.tone}
+            />
+          ))}
+        </div>
+      ) : null}
 
-      <TemperatureBand
-        sample={sample}
-        history={history}
-        settings={settings}
-        fallbackMessage={fallbackMessage}
-      />
+      {showTemperature ? (
+        <TemperatureBand
+          sample={sample}
+          history={history}
+          settings={settings}
+          fallbackMessage={fallbackMessage}
+        />
+      ) : null}
 
-      <InternetPanel network={latest?.network ?? null} />
+      {showInternet ? <InternetPanel network={latest?.network ?? null} /> : null}
 
-      <LiveSensorsSection
-        extras={extras}
-        history={sensorHistory}
-        settings={settings}
-        fallbackMessage={fallbackMessage}
-        onOpenSensors={onOpenSensors}
-      />
+      {showSensors ? (
+        <LiveSensorsSection
+          extras={extras}
+          history={sensorHistory}
+          settings={settings}
+          fallbackMessage={fallbackMessage}
+          onOpenSensors={onOpenSensors}
+        />
+      ) : null}
 
-      <section className="panel mt-4 overflow-hidden">
-        <header className="flex h-10 items-center justify-between border-b border-line px-4">
-          <div className="flex items-baseline gap-2">
-            <span className="label">{t("Top procesos")}</span>
-            <span className="text-[10.5px] text-faint">{t("clic para inspeccionar")}</span>
-          </div>
-          <span className="num text-[11px] text-faint">{clock(sample.ts)}</span>
-        </header>
-        <ProcessTable processes={processes} onInspect={onInspectProcess} />
-      </section>
+      {showProcesses ? (
+        <section className="panel mt-4 overflow-hidden">
+          <header className="flex h-10 items-center justify-between border-b border-line px-4">
+            <div className="flex items-baseline gap-2">
+              <span className="label">{t("Top procesos")}</span>
+              <span className="text-[10.5px] text-faint">{t("clic para inspeccionar")}</span>
+            </div>
+            <span className="num text-[11px] text-faint">{clock(sample.ts)}</span>
+          </header>
+          <ProcessTable processes={processes} onInspect={onInspectProcess} />
+        </section>
+      ) : null}
+
+      {!hasAnyBlock ? (
+        <div className="panel mt-4 flex flex-col items-center gap-2 px-4 py-10 text-center text-[12px] text-muted">
+          <SlidersHorizontal className="h-4 w-4 text-faint" aria-hidden="true" />
+          <p>{t("No hay bloques visibles en el Live Monitor.")}</p>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white/[0.03] px-3 text-[11.5px] font-medium text-zinc-200 transition-colors hover:bg-white/[0.06]"
+          >
+            {t("Personalizar en Ajustes")}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
