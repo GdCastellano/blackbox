@@ -134,7 +134,7 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => void api.toggleWidget()}
-          title="Abrir / cerrar widget HUD discreto (ideal para streaming)"
+          title={t("Abrir / cerrar widget HUD discreto (ideal para streaming)")}
           className="flex h-8 w-full items-center gap-2 rounded-md border border-line bg-white/[0.02] px-2.5 text-[11.5px] text-muted transition-colors hover:border-line hover:bg-white/[0.05] hover:text-ink"
         >
           <PictureInPicture2 className="h-3.5 w-3.5 text-faint" />

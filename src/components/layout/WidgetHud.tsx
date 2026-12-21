@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Maximize2, Pin, X } from "lucide-react";
 
+import { useI18n } from "../../lib/i18n";
 import { api, onTick } from "../../lib/ipc";
 import type { LiveSnapshot } from "../../lib/types";
 
 export function WidgetHud() {
+  const { t } = useI18n();
   const [live, setLive] = useState<LiveSnapshot | null>(null);
   const [gpuPct, setGpuPct] = useState<number | null>(null);
 
@@ -93,7 +95,7 @@ export function WidgetHud() {
         <button
           type="button"
           onClick={() => void api.setWidgetClickThrough(true)}
-          title="Fijar (deja pasar clics; ciérralo desde la bandeja)"
+          title={t("Fijar (deja pasar clics; ciérralo desde la bandeja)")}
           aria-label="Fijar widget"
           className="inline-flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-white/[0.08] hover:text-healthy"
         >

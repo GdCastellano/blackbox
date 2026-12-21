@@ -17,6 +17,10 @@ export const sharedEn: Record<string, string> = {
   "Muestreando · 1 Hz": "Sampling · 1 Hz",
   "Sesión #{id}": "Session #{id}",
   "Sesión —": "Session —",
+  "Abrir / cerrar widget HUD discreto (ideal para streaming)":
+    "Open / close the discrete HUD widget (ideal for streaming)",
+  "Fijar (deja pasar clics; ciérralo desde la bandeja)":
+    "Pin (click-through; close it from the tray)",
 
   // App shell
   "No se pudo iniciar la interfaz": "Could not start the interface",
