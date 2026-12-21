@@ -41,6 +41,11 @@ export const liveEn: Record<string, string> = {
   "Memoria RAM": "RAM",
   "Latencia de disco": "Disk latency",
   "Actividad I/O": "I/O activity",
+  Almacenamiento: "Storage",
+  "{free}% libre en la SSD": "{free}% free on the SSD",
+  "Porcentaje de almacenamiento usado en la SSD del sistema":
+    "Percentage of storage used on the system SSD",
+  "No disponible": "Unavailable",
 
   // Process section header
   "Top procesos": "Top processes",

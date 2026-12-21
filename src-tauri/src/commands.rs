@@ -43,6 +43,7 @@ pub fn get_live_snapshot(
             Some(TickPayload {
                 sample: sample.clone(),
                 top_processes,
+                disk_used_pct: crate::telemetry::read_root_disk_used_pct(),
             })
         }
         None => None,

@@ -3,6 +3,7 @@ import {
   ArrowDownUp,
   ChevronDown,
   Cpu,
+  Database,
   HardDrive,
   LoaderCircle,
   MemoryStick,
@@ -55,6 +56,13 @@ function ssdTone(sample: Sample | null | undefined, settings: Settings): Tone {
   return "healthy";
 }
 
+function storageTone(pct: number | null | undefined): Tone {
+  if (pct == null) return "neutral";
+  if (pct >= 92) return "critical";
+  if (pct >= 85) return "warning";
+  return "healthy";
+}
+
 function formatExtraValue(value: number): string {
   const abs = Math.abs(value);
   if (abs >= 1000) return Math.round(value).toString();
@@ -70,6 +78,7 @@ function MetricCard({
   sub,
   subTitle,
   spark,
+  barPct,
   tone,
   min,
   max,
@@ -80,7 +89,8 @@ function MetricCard({
   unit: string;
   sub: string;
   subTitle?: string;
-  spark: (number | null)[];
+  spark?: (number | null)[];
+  barPct?: number | null;
   tone: Tone;
   min?: number;
   max?: number;
@@ -104,7 +114,28 @@ function MetricCard({
         {sub}
       </div>
       <div className="mt-2 -mx-1">
-        <Sparkline values={spark} color={toneColor[tone]} height={34} min={min} max={max} />
+        {barPct != null ? (
+          <div className="flex h-[34px] flex-col justify-center">
+            <div
+              className="h-2 w-full overflow-hidden rounded-full bg-white/[0.06]"
+              role="progressbar"
+              aria-label={label}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(barPct)}
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-500"
+                style={{
+                  width: `${Math.min(100, Math.max(0, barPct))}%`,
+                  backgroundColor: toneColor[tone],
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <Sparkline values={spark ?? []} color={toneColor[tone]} height={34} min={min} max={max} />
+        )}
       </div>
     </div>
   );
@@ -342,6 +373,14 @@ export function LiveMonitorView({
   const cpuTone = levelTone(sample.cpuPct, settings.cpuSustainedPct, settings.cpuCriticalPct);
   const ramTone = levelTone(sample.ramPct, settings.ramPressurePct, settings.ramCriticalPct);
   const diskTone = ssdTone(sample, settings);
+  const storagePct = latest?.diskUsedPct ?? null;
+  const storageState = storageTone(storagePct);
+  const storageSub =
+    storagePct != null
+      ? t("{free}% libre en la SSD", {
+          free: Math.max(0, 100 - storagePct).toFixed(1),
+        })
+      : t("No disponible");
 
   const cpuSub = t("{freq} · {threads} hilos", {
     freq: sample.cpuFreqMhz != null ? `${(sample.cpuFreqMhz / 1000).toFixed(2)} GHz` : "— GHz",
@@ -402,7 +441,7 @@ export function LiveMonitorView({
 
       <DvrBar jumpTs={jumpTs} onClearJump={onClearJump} onSelectionChange={handleDvrChange} />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
         <MetricCard
           label={t("CPU")}
           icon={Cpu}
@@ -446,6 +485,16 @@ export function LiveMonitorView({
           subTitle={ioTitle}
           spark={history.map((item) => (item.diskReadMbS ?? 0) + (item.diskWriteMbS ?? 0))}
           tone="healthy"
+        />
+        <MetricCard
+          label={t("Almacenamiento")}
+          icon={Database}
+          value={storagePct != null ? storagePct.toFixed(1) : "—"}
+          unit="%"
+          sub={storageSub}
+          subTitle={t("Porcentaje de almacenamiento usado en la SSD del sistema")}
+          barPct={storagePct}
+          tone={storageState}
         />
       </div>
 

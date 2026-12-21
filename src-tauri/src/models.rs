@@ -80,6 +80,9 @@ impl ProcessUsage {
 pub struct TickPayload {
     pub sample: Sample,
     pub top_processes: Vec<ProcessUsage>,
+    /// Used storage percentage of the system drive, sampled live (0-100).
+    #[serde(default)]
+    pub disk_used_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

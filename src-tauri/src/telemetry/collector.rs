@@ -212,6 +212,7 @@ fn persist_tick(
         TickPayload {
             sample: tick.sample,
             top_processes: tick.top_processes,
+            disk_used_pct: crate::telemetry::read_root_disk_used_pct(),
         },
         anomaly_changes,
     ))

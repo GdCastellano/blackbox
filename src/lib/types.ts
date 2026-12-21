@@ -37,6 +37,7 @@ export interface ProcessUsage {
 export interface TickPayload {
   sample: Sample;
   topProcesses: ProcessUsage[];
+  diskUsedPct: number | null;
 }
 
 export type SessionStatus = "ACTIVE" | "CLEAN_SHUTDOWN" | "POSTMORTEM" | string;
