@@ -59,7 +59,7 @@ Task Manager tells you what is happening *now*. BlackBox tells you what happened
 | **Read-only forensics** | Inspect any process from the Live Monitor: executable path, command line, parent chain, SHA-256, Authenticode signature/signer, TCP/UDP endpoints, prevalence and heuristic indicators. |
 | **Battery & thermal audit** | Battery health, capacity and degradation, CPU package temperature/power, GPU load/power, hot samples and throttling episodes, with hourly rollups (via LibreHardwareMonitor: WMI on 0.9.4, loopback web server on 0.9.5+). |
 | **Agent-ready MCP** | Loopback MCP server with **11 tools**: 9 read-only telemetry/forensics/sensor/report tools plus 2 local writers for learned rules and Hermes diagnoses. |
-| **Hermes Agent + Telegram** | On new anomalies or post-mortems BlackBox sends a signed loopback webhook to Hermes Agent, which investigates with the MCP tools, answers on Telegram, and records what is normal. |
+| **Hermes Agent + Telegram** | On new anomalies, post-mortems, or remote Fleet Hub threshold alerts, BlackBox/`blackboxd` send a signed loopback webhook to Hermes Agent, which investigates (or analyzes the fleet payload), answers on Telegram, and records local verdicts. |
 | **Visual Forensic Reports** | One-click printable HTML/PDF forensic report with the BlackBox logo, KPI sensor cards, inline SVG Top-8 CPU process bar chart, anomaly log, and SHA-256 integrity seal. |
 | **Widget HUD & OBS Overlay** | Draggable floating micro-HUD with click-through pin mode for gaming/desktop, plus a transparent OBS Browser Source (`http://127.0.0.1:47821/overlay`) for streamers. |
 | **Linux / VPS Guard (`blackboxd`)** | Standalone headless daemon (~5 MB RAM, zero GUI/Tokio) with OOM Killer detection, SSH brute-force detection, crypto-mining guard, terminal `--status` / `--report` commands, and a built-in `--hub` Fleet Dashboard (fleet map, node drawer, scaling advisor, guided tour, and automatic local Windows node). |
@@ -125,6 +125,14 @@ cargo build --release
   BLACKBOX_HUB_URL=http://<HUB-IP>:47822/ingest BLACKBOX_HUB_TOKEN=my-secret blackboxd
   ```
   The Fleet Hub dashboard is self-contained (bundled fonts, works offline on your LAN): fleet map, node drawer with hourly CPU/storage hotspots, priorities, activity feed, 3-step add-server wizard, and guided tour. When `blackboxd --hub` runs on Windows next to the BlackBox desktop app, the local laptop/desktop is added automatically from its read-only SQLite database (`BLACKBOX_HUB_LOCAL_GROUP`, `BLACKBOX_HUB_LOCAL_TYPE`, optional `BLACKBOX_HUB_LOCAL_DB`); remote nodes keep pushing to `/ingest`. Use `BLACKBOX_HUB_BIND=0.0.0.0` for LAN access and keep `BLACKBOX_HUB_TOKEN` secret.
+  To forward remote fleet anomalies to Hermes/Telegram, start the hub with the same loopback webhook secret Hermes uses:
+  ```bash
+  BLACKBOX_HERMES_WEBHOOK_URL=http://127.0.0.1:8644/webhooks/blackbox \
+  BLACKBOX_HERMES_WEBHOOK_SECRET=<same WEBHOOK_SECRET as Hermes> \
+  BLACKBOX_HERMES_WEBHOOK_MIN_SEVERITY=warning \
+  blackboxd --hub
+  ```
+  `BLACKBOX_HERMES_WEBHOOK_MIN_SEVERITY` accepts `warning` (default) or `critical`; the URL is restricted to loopback (`127.0.0.1`/`localhost`). Remote nodes that report `anomaly` objects are forwarded, and the hub also derives threshold anomalies for remote nodes (disk >= 85 % warning / >= 92 % critical; CPU, RAM and temperature >= 85/95) on crossing, escalation, or a new breach after recovery. The local Windows node is excluded because its desktop app has its own Hermes outbox. Alerts are signed with `X-Webhook-Signature-V2` and delivered asynchronously as `blackbox.fleet_anomaly`; add that event to the Hermes webhook route (see `hermes/webhook.config.yaml.fragment`) and restart the gateway.
 
 ### Phone & Chat Alerts in 1 Minute (Zero Setup)
 
@@ -185,7 +193,8 @@ The JSON outputs are compact; `inspect_process` is evidence, not a malware verdi
 BlackBox can send signed alerts to a local Hermes Agent webhook, which investigates with the MCP tools, answers in Telegram, and writes its verdict back into BlackBox.
 
 - **Configure**: enable alerts in **Settings → Hermes alerts (Telegram)**, paste the shared HMAC secret (stored only in the local SQLite DB, never logged), choose minimum severity, cooldown per anomaly kind + top process and hourly cap. **Test alert** sends a signed `blackbox.test` event.
-- **Webhook**: events (`blackbox.anomaly`, `blackbox.incident`, `blackbox.test`) go to Hermes' loopback webhook (`http://127.0.0.1:8644/webhooks/blackbox` by default) with `X-Webhook-Signature-V2 = HMAC-SHA256(secret, "<timestamp>.<body>")`. Delivery uses an outbox with backoff retries (up to 5 attempts); non-2xx or `{"status":"ignored"}` count as failures; request IDs are stable per outbox row.
+- **Webhook**: events (`blackbox.anomaly`, `blackbox.incident`, `blackbox.test`, and `blackbox.fleet_anomaly` from `blackboxd --hub`) go to Hermes' loopback webhook (`http://127.0.0.1:8644/webhooks/blackbox` by default) with `X-Webhook-Signature-V2 = HMAC-SHA256(secret, "<timestamp>.<body>")`. Delivery uses an outbox with backoff retries (up to 5 attempts); non-2xx or `{"status":"ignored"}` count as failures; request IDs are stable per outbox row.
+- **Fleet Hub alerts**: run `blackboxd --hub` with `BLACKBOX_HERMES_WEBHOOK_URL` and `BLACKBOX_HERMES_WEBHOOK_SECRET` (see the Fleet Hub section above). `blackbox.fleet_anomaly` events include the remote machine snapshot and hub scaling advice; Hermes answers from that payload without calling the local desktop MCP tools or writing local feedback/analysis. The webhook fragment and `blackbox-diagnostics` skill already cover this event.
 - **Skill**: install [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md) at `~/.hermes/skills/blackbox-diagnostics/SKILL.md`. It teaches Hermes when to call each tool, how to correlate thresholds and how to answer in a short humanized Telegram format.
 - **Learning loop**: Hermes calls `record_alert_feedback` after investigating, or the user answers **Benign** / **Suspicious** directly in the anomaly detail. User confirmations suppress immediately (90-day TTL); Hermes-sourced benign rules need **2 distinct-anomaly corroborations** when the process has a valid Authenticode signature and **3** when it is invalid/unverified (30-day TTL). `suspicious`/`malicious` never suppress. Critical anomalies and incidents ignore learned rules; warnings whose value or score exceeds 2× the learned benign maximum re-alert (hourly cap still applies).
 - **Hermes diagnoses in the UI**: the anomaly detail can ask Hermes for an analysis (`request_hermes_analysis`); Hermes saves it with `record_anomaly_analysis` and BlackBox shows it under **Hermes opinion**.

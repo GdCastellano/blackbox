@@ -5,6 +5,9 @@
 #    con el campo "Secreto HMAC compartido" de BlackBox > Ajustes > Alertas Hermes).
 # 2) Pegá este bloque como clave de primer nivel en ~/.hermes/config.yaml
 #    (si ya existiera una sección `platforms:`, agregá solo `webhook:` debajo).
+#    La misma ruta atiende `blackbox.fleet_anomaly` desde `blackboxd --hub`:
+#    arrancá el hub con BLACKBOX_HERMES_WEBHOOK_URL=http://127.0.0.1:8644/webhooks/blackbox
+#    y BLACKBOX_HERMES_WEBHOOK_SECRET=<el mismo WEBHOOK_SECRET> (severidad mínima opcional).
 # 3) Reiniciá el gateway de Hermes: `hermes gateway restart`.
 #
 # El adaptador escucha SOLO en loopback (127.0.0.1:8644) y valida la firma

@@ -59,7 +59,7 @@ El Administrador de tareas te dice qué está pasando *ahora*. BlackBox te dice 
 | **Forense de solo lectura** | Inspecciona cualquier proceso desde Live Monitor: ruta del ejecutable, línea de comandos, cadena de procesos padre, SHA-256, firma Authenticode/firmante, extremos TCP/UDP, prevalencia e indicadores heurísticos. |
 | **Auditoría de batería y térmica** | Salud, capacidad y degradación de la batería, temperatura y potencia del paquete de CPU, carga/potencia de GPU, muestras calientes y episodios de throttling, con resúmenes horarios (vía LibreHardwareMonitor: WMI en 0.9.4, servidor web por loopback en 0.9.5+). |
 | **MCP listo para agentes** | Servidor MCP local con **11 herramientas**: 9 de solo lectura (telemetría, forense, sensores, informes) y 2 escritores locales para reglas aprendidas y diagnósticos de Hermes. |
-| **Hermes Agent + Telegram** | Ante anomalías nuevas o post-mortems, BlackBox envía un webhook firmado por loopback a Hermes Agent, que investiga con las herramientas MCP, responde por Telegram y registra qué es normal. |
+| **Hermes Agent + Telegram** | Ante anomalías nuevas, post-mortems o alertas por umbral de nodos remotos del Fleet Hub, BlackBox/`blackboxd` envían un webhook firmado por loopback a Hermes Agent, que investiga (o analiza el payload de flota), responde por Telegram y registra veredictos locales. |
 | **Huella mínima** | Build release minimizada en la bandeja, medida en Windows 11 x64 durante 10 minutos: **0,34 % de CPU promedio**, **8,66 MB promedio / 10,33 MB pico de working set**, **0 procesos WebView2** con la ventana cerrada. |
 | **Interfaz bilingüe** | Interfaz en **español** o **inglés**, con cambio instantáneo desde Ajustes y persistencia en el equipo; el menú de la bandeja sigue el idioma elegido. |
 | **Listo para flota** | Un daemon headless `blackboxd` para VPS/VMs Linux y un Fleet Hub + PWA instalable, autoalojado en Cloudflare Workers + D1 (nivel gratuito). |
@@ -133,6 +133,17 @@ Despliega tu propio panel de flota privado y PWA instalable en Cloudflare Worker
 
 También podés autoalojar el hub local con `blackboxd --hub` (`http://127.0.0.1:47822`, o `BLACKBOX_HUB_BIND=0.0.0.0` para la LAN) con dashboard autocontenido, mapa de flota, drawer de métricas, prioridades, actividad reciente, asistente de 3 pasos y tour guiado. En Windows, si `--hub` corre junto a la app BlackBox, la laptop local aparece automáticamente leyendo su SQLite en modo lectura (`BLACKBOX_HUB_LOCAL_GROUP`, `BLACKBOX_HUB_LOCAL_TYPE`, `BLACKBOX_HUB_LOCAL_DB` opcionales); los nodos remotos siguen enviando a `/ingest`.
 
+Para reenviar las anomalías de la flota a Hermes/Telegram, arrancá el hub con el mismo secreto de webhook por loopback que usa Hermes:
+
+```bash
+BLACKBOX_HERMES_WEBHOOK_URL=http://127.0.0.1:8644/webhooks/blackbox \
+BLACKBOX_HERMES_WEBHOOK_SECRET=<el mismo WEBHOOK_SECRET de Hermes> \
+BLACKBOX_HERMES_WEBHOOK_MIN_SEVERITY=warning \
+blackboxd --hub
+```
+
+`BLACKBOX_HERMES_WEBHOOK_MIN_SEVERITY` acepta `warning` (por defecto) o `critical`; la URL queda restringida a loopback (`127.0.0.1`/`localhost`). Se reenvían los objetos `anomaly` que reporten los nodos remotos y el hub además deriva anomalías por umbral para nodos remotos (disco ≥ 85 % warning / ≥ 92 % critical; CPU, RAM y temperatura ≥ 85/95) al cruzar el umbral, escalar o volver a superarlo después de normalizarse. El nodo local de Windows queda excluido porque la app de escritorio ya tiene su propia bandeja de Hermes. Las alertas se firman con `X-Webhook-Signature-V2` y se entregan de forma asíncrona como `blackbox.fleet_anomaly`; agregá ese evento a la ruta de Hermes (ver `hermes/webhook.config.yaml.fragment`) y reiniciá el gateway.
+
 ## Servidor MCP y agentes de IA
 
 La app de Windows expone 11 herramientas MCP por HTTP (`127.0.0.1:47821/mcp`). Nueve son de solo lectura (`readOnlyHint: true`); dos escriben únicamente en tablas locales de aprendizaje/análisis y nunca tocan la telemetría ni el sistema operativo.
@@ -158,7 +169,8 @@ Las salidas JSON son compactas; `inspect_process` es evidencia, no un veredicto 
 BlackBox puede enviar alertas firmadas a un webhook local de Hermes Agent, que investiga con las herramientas MCP, responde por Telegram y devuelve su veredicto a BlackBox.
 
 - **Configuración**: activa las alertas en **Ajustes → Alertas Hermes (Telegram)**, pega el secreto HMAC compartido (se guarda solo en la base SQLite local, nunca en logs), elige la severidad mínima, el cooldown por tipo de anomalía + proceso principal y el tope por hora. **Probar alerta** envía un evento `blackbox.test` firmado.
-- **Webhook**: los eventos (`blackbox.anomaly`, `blackbox.incident`, `blackbox.test`) van al webhook local de Hermes (`http://127.0.0.1:8644/webhooks/blackbox` por defecto) con `X-Webhook-Signature-V2 = HMAC-SHA256(secret, "<timestamp>.<body>")`. La entrega usa una bandeja de salida con reintentos y backoff (hasta 5 intentos); las respuestas no-2xx o `{"status":"ignored"}` cuentan como fallos; los IDs de pedido son estables por fila de la bandeja.
+- **Webhook**: los eventos (`blackbox.anomaly`, `blackbox.incident`, `blackbox.test` y `blackbox.fleet_anomaly` desde `blackboxd --hub`) van al webhook local de Hermes (`http://127.0.0.1:8644/webhooks/blackbox` por defecto) con `X-Webhook-Signature-V2 = HMAC-SHA256(secret, "<timestamp>.<body>")`. La entrega usa una bandeja de salida con reintentos y backoff (hasta 5 intentos); las respuestas no-2xx o `{"status":"ignored"}` cuentan como fallos; los IDs de pedido son estables por fila de la bandeja.
+- **Alertas del Fleet Hub**: arrancá `blackboxd --hub` con `BLACKBOX_HERMES_WEBHOOK_URL` y `BLACKBOX_HERMES_WEBHOOK_SECRET` (ver la sección del Fleet Hub arriba). Los eventos `blackbox.fleet_anomaly` traen el snapshot de la máquina remota y la recomendación de escalado del hub; Hermes responde a partir de ese payload sin llamar a las herramientas MCP locales ni escribir feedback/análisis local. El fragmento de webhook y el skill `blackbox-diagnostics` ya cubren este evento.
 - **Skill**: instala [`hermes/skills/blackbox-diagnostics/SKILL.md`](hermes/skills/blackbox-diagnostics/SKILL.md) en `~/.hermes/skills/blackbox-diagnostics/SKILL.md`. Le enseña a Hermes cuándo llamar a cada herramienta, cómo correlacionar umbrales y cómo responder en un formato breve y humano para Telegram.
 - **Ciclo de aprendizaje**: Hermes llama a `record_alert_feedback` después de investigar, o el usuario responde **Normal** / **Sospechosa** directamente en el detalle de la anomalía. Las confirmaciones del usuario suprimen de inmediato (TTL 90 días); las reglas benignas de Hermes necesitan **2 corroboraciones de anomalías distintas** cuando el proceso tiene firma Authenticode válida y **3** cuando es inválida o no se pudo verificar (TTL 30 días). `suspicious`/`malicious` nunca suprimen. Las anomalías críticas y los incidentes ignoran las reglas aprendidas; las advertencias cuyo valor o score supera 2× el máximo benigno aprendido vuelven a alertar (el tope horario sigue aplicando).
 - **Diagnósticos de Hermes en la interfaz**: el detalle de una anomalía puede pedirle un análisis a Hermes (`request_hermes_analysis`); Hermes lo guarda con `record_anomaly_analysis` y BlackBox lo muestra en **Opinión de Hermes**.
