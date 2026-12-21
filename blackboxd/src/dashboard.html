@@ -1,0 +1,2129 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#07080a" />
+  <meta name="description" content="BlackBox Fleet Hub: estado en vivo de tus equipos y servidores en tu red." />
+  <title>BlackBox Fleet Hub</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/assets/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />
+  <style>
+    @font-face {
+      font-family: "Inter BB";
+      src: url("/assets/inter.woff2") format("woff2");
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "JetBrains Mono BB";
+      src: url("/assets/jetbrains-mono.woff2") format("woff2");
+      font-weight: 100 800;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    :root {
+      color-scheme: dark;
+      --bg: #07080a;
+      --panel: #101115;
+      --panel-soft: #14161c;
+      --panel-hi: #181b22;
+      --ink: #f8fafc;
+      --muted: #a3aebe;
+      --faint: #8290a3;
+      --faint-2: #5c6878;
+      --line: rgba(255, 255, 255, 0.075);
+      --line-strong: rgba(255, 255, 255, 0.13);
+      --line-faint: rgba(255, 255, 255, 0.045);
+      --accent: #10b981;
+      --accent-bright: #34d399;
+      --accent-soft: rgba(16, 185, 129, 0.11);
+      --accent-line: rgba(16, 185, 129, 0.38);
+      --warning: #f59e0b;
+      --warning-soft: rgba(245, 158, 11, 0.11);
+      --warning-line: rgba(245, 158, 11, 0.35);
+      --critical: #ef4444;
+      --critical-soft: rgba(239, 68, 68, 0.11);
+      --critical-line: rgba(239, 68, 68, 0.36);
+      --offline: #758195;
+      --offline-soft: rgba(117, 129, 149, 0.12);
+      --offline-line: rgba(117, 129, 149, 0.28);
+      --font-sans: "Inter BB", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono BB", "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --radius-xl: 18px;
+      --radius-lg: 14px;
+      --radius-md: 11px;
+      --radius-sm: 8px;
+      --shadow-panel: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 28px 70px -48px rgba(0, 0, 0, 0.95);
+      --shadow-float: 0 32px 100px -28px rgba(0, 0, 0, 0.92), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+      --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      letter-spacing: -0.006em;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background:
+        radial-gradient(760px 480px at 10% -12%, rgba(16, 185, 129, 0.11), transparent 68%),
+        radial-gradient(620px 420px at 96% 2%, rgba(16, 185, 129, 0.045), transparent 72%),
+        linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+      background-size: auto, auto, 56px 56px, 56px 56px;
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.55) 58%, transparent 94%);
+      mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.55) 58%, transparent 94%);
+    }
+    body.no-scroll { overflow: hidden; }
+    [hidden] { display: none !important; }
+    ::selection { background: rgba(16, 185, 129, 0.28); color: #fff; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; }
+    :is(button, a, input, [tabindex]):focus-visible {
+      outline: 2px solid var(--accent-bright);
+      outline-offset: 3px;
+    }
+    * { scrollbar-width: thin; scrollbar-color: #2b303a transparent; }
+    *::-webkit-scrollbar { width: 8px; height: 8px; }
+    *::-webkit-scrollbar-thumb { background: #272c36; border-radius: 999px; }
+
+    .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .ico { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+    .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .skip-link {
+      position: fixed; left: 16px; top: -60px; z-index: 100;
+      padding: 9px 14px; border-radius: var(--radius-sm);
+      background: var(--accent); color: #04130c; font-weight: 650; text-decoration: none;
+      transition: top 0.18s var(--ease);
+    }
+    .skip-link:focus { top: 14px; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+
+    .shell { width: min(1240px, calc(100% - 48px)); margin: 0 auto; padding: 22px 0 34px; }
+
+    /* ---------- Top bar ---------- */
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 4px 0 22px; }
+    .brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; text-decoration: none; min-width: 0; }
+    .brand-mark {
+      width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; flex: 0 0 auto;
+      background: linear-gradient(145deg, rgba(16, 185, 129, 0.18), rgba(16, 185, 129, 0.04));
+      border: 1px solid var(--accent-line);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 26px -16px rgba(16, 185, 129, 0.65);
+      color: var(--accent-bright);
+    }
+    .brand-mark svg { width: 21px; height: 21px; }
+    .brand-copy { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+    .brand-name { font-size: 15px; font-weight: 640; letter-spacing: -0.02em; white-space: nowrap; }
+    .brand-prod {
+      font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: 0.14em;
+      text-transform: uppercase; color: var(--faint); white-space: nowrap;
+      padding-left: 10px; border-left: 1px solid var(--line-strong);
+    }
+    .topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+    .live-chip {
+      display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 11px;
+      border: 1px solid var(--line); border-radius: 999px; background: rgba(255, 255, 255, 0.02);
+      font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); white-space: nowrap;
+    }
+    .live-chip.error { border-color: var(--warning-line); color: #fcd34d; }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45); animation: livePulse 2.2s var(--ease) infinite; }
+    .live-chip.error .live-dot { background: var(--warning); animation: none; box-shadow: none; }
+    .live-chip.loading .live-dot { background: var(--faint); animation: none; }
+
+    .btn, .icon-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      height: 34px; border-radius: 10px; border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.025); color: var(--ink);
+      font-size: 12px; font-weight: 560; letter-spacing: -0.005em;
+      transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s var(--ease), color 0.18s ease;
+      white-space: nowrap;
+    }
+    .btn { padding: 0 13px; }
+    .icon-btn { width: 34px; padding: 0; }
+    .btn .ico, .icon-btn .ico { width: 15px; height: 15px; }
+    .btn:hover, .icon-btn:hover { background: rgba(255, 255, 255, 0.055); border-color: var(--line-strong); }
+    .btn:active, .icon-btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--accent); border-color: transparent; color: #04130c; font-weight: 660;
+      box-shadow: 0 10px 24px -14px rgba(16, 185, 129, 0.8);
+    }
+    .btn-primary:hover { background: var(--accent-bright); border-color: transparent; }
+    .btn-quiet { background: transparent; color: var(--muted); }
+    .btn-quiet:hover { color: var(--ink); }
+    .btn-small { height: 30px; padding: 0 10px; font-size: 11.5px; border-radius: 9px; }
+    .icon-btn-small { width: 30px; height: 30px; border-radius: 9px; }
+    .btn.spinning .ico { animation: spin 0.8s linear infinite; }
+    .btn:disabled, .icon-btn:disabled { opacity: 0.5; }
+
+    /* ---------- Overview ---------- */
+    .overview {
+      display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      gap: clamp(24px, 4vw, 56px); align-items: end;
+      padding: 24px 2px 30px;
+    }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 9px; margin: 0 0 13px;
+      font-family: var(--font-mono); font-size: 10px; font-weight: 500;
+      letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent-bright);
+    }
+    .eyebrow-line { width: 20px; height: 1px; background: var(--accent); opacity: 0.7; }
+    .overview h1 {
+      margin: 0; max-width: 640px;
+      font-size: clamp(30px, 3.6vw, 42px); line-height: 1.06; font-weight: 620;
+      letter-spacing: -0.045em; text-wrap: balance;
+    }
+    .overview-sub { margin: 12px 0 0; max-width: 54ch; color: var(--muted); font-size: 13px; text-wrap: pretty; }
+    .stat-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 0; padding: 0; }
+    .stat { padding: 2px 0 2px 16px; border-left: 1px solid var(--line-faint); min-width: 0; }
+    .stat:first-child { border-left-color: var(--line); }
+    .stat dt {
+      font-family: var(--font-mono); font-size: 9.5px; text-transform: uppercase;
+      letter-spacing: 0.11em; color: var(--faint); font-weight: 500;
+    }
+    .stat dd { margin: 6px 0 0; }
+    .stat-value {
+      display: block; font-family: var(--font-mono); font-size: clamp(21px, 2vw, 26px);
+      line-height: 1; font-weight: 500; letter-spacing: -0.04em; color: var(--ink);
+    }
+    .stat-sub { display: block; margin-top: 6px; font-size: 10.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .stat.tone-critical .stat-value { color: #f87171; }
+    .stat.tone-warning .stat-value { color: #fbbf24; }
+    .stat.tone-healthy .stat-value { color: var(--accent-bright); }
+
+    .error-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      margin: 0 0 18px; padding: 11px 14px; border-radius: var(--radius-md);
+      border: 1px solid var(--warning-line); background: var(--warning-soft); color: #fde68a;
+      font-size: 12px;
+    }
+    .error-banner .msg { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .error-banner .ico { width: 16px; height: 16px; color: var(--warning); }
+    .error-banner strong { color: #fff7ed; font-weight: 620; margin-right: 4px; }
+
+    /* ---------- Layout ---------- */
+    .dash-grid { display: grid; grid-template-columns: minmax(0, 1fr) 324px; gap: 20px; align-items: start; }
+    .dash-main, .dash-side { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+    .panel {
+      background: linear-gradient(180deg, rgba(19, 21, 27, 0.88), rgba(14, 16, 21, 0.92));
+      border: 1px solid var(--line); border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-panel);
+    }
+    .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 18px 20px 12px; }
+    .panel-head.compact { padding: 16px 16px 8px; align-items: center; }
+    .panel-kicker {
+      margin: 0 0 4px; font-family: var(--font-mono); font-size: 10px; font-weight: 500;
+      letter-spacing: 0.13em; text-transform: uppercase; color: var(--faint);
+    }
+    .panel-head h2, .section-head h2 { margin: 0; font-size: 14.5px; font-weight: 610; letter-spacing: -0.02em; }
+    .legend { display: flex; flex-wrap: wrap; gap: 6px 13px; padding-top: 3px; font-size: 10.5px; color: var(--faint); }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; background: var(--faint); flex: 0 0 auto; }
+    .dot.healthy { background: var(--accent); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.1); }
+    .dot.warning { background: var(--warning); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.1); }
+    .dot.critical { background: var(--critical); box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.1); }
+    .dot.offline { background: var(--offline); }
+    .mini-count {
+      display: inline-grid; place-items: center; min-width: 24px; height: 22px; padding: 0 7px;
+      border-radius: 7px; border: 1px solid var(--line); font-family: var(--font-mono);
+      font-size: 10px; color: var(--muted); background: rgba(255, 255, 255, 0.02);
+    }
+
+    /* ---------- Topology ---------- */
+    .topo-stage {
+      position: relative; min-height: 172px; padding: 18px 22px 24px;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+      background-size: 18px 18px; border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+      overflow: hidden;
+    }
+    .topo-stage::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(180deg, rgba(14, 16, 21, 0.15), rgba(14, 16, 21, 0.74) 75%);
+    }
+    .topo-stage > * { position: relative; z-index: 1; }
+    .topo-lines { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; overflow: visible; }
+    .topo-layout {
+      position: relative; z-index: 1; display: grid;
+      grid-template-columns: minmax(152px, 196px) minmax(0, 1fr);
+      gap: clamp(28px, 4.5vw, 60px); align-items: center;
+    }
+    .topo-hub {
+      display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+      border: 1px solid var(--accent-line); border-radius: 13px;
+      background: linear-gradient(145deg, rgba(16, 185, 129, 0.12), rgba(13, 15, 20, 0.92));
+      box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.035), 0 18px 35px -28px rgba(16, 185, 129, 0.8);
+    }
+    .hub-mark {
+      width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: 0 0 auto;
+      background: rgba(16, 185, 129, 0.14); color: var(--accent-bright); border: 1px solid rgba(16, 185, 129, 0.24);
+    }
+    .hub-mark svg { width: 18px; height: 18px; }
+    .topo-hub strong { display: block; font-size: 12px; font-weight: 620; white-space: nowrap; }
+    .topo-hub small { display: block; margin-top: 1px; font-family: var(--font-mono); font-size: 9px; color: var(--faint); white-space: nowrap; }
+    .topo-tree { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .topo-group {
+      display: grid; grid-template-columns: minmax(118px, 166px) minmax(0, 1fr);
+      gap: clamp(22px, 3vw, 44px); align-items: center; min-width: 0;
+    }
+    .topo-group-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px;
+      background: rgba(18, 20, 26, 0.92); min-width: 0;
+    }
+    .topo-group-head span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 570; }
+    .group-count { font-family: var(--font-mono); font-size: 9.5px; color: var(--faint); }
+    .topo-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; min-width: 0; }
+    .topo-node {
+      --tone: var(--offline); --tone-soft: var(--offline-soft);
+      display: flex; align-items: center; gap: 9px; min-width: 0; width: 100%;
+      padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line);
+      background: rgba(9, 11, 15, 0.9); text-align: left;
+      transition: border-color 0.18s ease, transform 0.16s var(--ease), background 0.18s ease;
+    }
+    .topo-node:hover { border-color: var(--tone); background: rgba(18, 21, 27, 0.98); transform: translateY(-1px); }
+    .topo-node:active { transform: scale(0.995); }
+    .topo-node .dot { background: var(--tone); box-shadow: 0 0 0 3px var(--tone-soft); }
+    .node-copy { min-width: 0; flex: 1; }
+    .node-host { display: block; font-size: 11.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .node-meta { display: block; margin-top: 1px; font-size: 9.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .node-metrics { display: none; flex-direction: column; gap: 2px; font-family: var(--font-mono); font-size: 9px; color: var(--muted); text-align: right; white-space: nowrap; }
+    @media (min-width: 1280px) { .node-metrics { display: flex; } }
+    .topo-node.is-local { border-color: rgba(16, 185, 129, 0.23); }
+    .topo-empty {
+      display: flex; flex-direction: column; align-items: center; gap: 10px;
+      padding: 30px 16px 20px; text-align: center; color: var(--faint);
+    }
+    .topo-empty .hub-mark { width: 38px; height: 38px; border-radius: 12px; }
+    .topo-empty strong { color: var(--ink); font-size: 13px; font-weight: 600; }
+    .topo-empty p { margin: 0; max-width: 42ch; font-size: 12px; color: var(--muted); }
+    .topo-empty .btn { margin-top: 4px; }
+
+    /* ---------- Fleet cards ---------- */
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 0 2px; }
+    .section-title { display: inline-flex; align-items: center; gap: 9px; }
+    .count-pill {
+      display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 6px;
+      border-radius: 6px; background: rgba(255, 255, 255, 0.055); color: var(--muted);
+      font-family: var(--font-mono); font-size: 10px;
+    }
+    .filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
+    .filters::-webkit-scrollbar { display: none; }
+    .filter-chip {
+      display: inline-flex; align-items: center; gap: 6px; height: 29px; padding: 0 10px;
+      border-radius: 8px; border: 1px solid transparent; background: transparent;
+      color: var(--muted); font-size: 11.5px; font-weight: 540;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+    .filter-chip .chip-count { font-family: var(--font-mono); font-size: 9.5px; color: var(--faint); }
+    .filter-chip:hover { background: rgba(255, 255, 255, 0.035); color: var(--ink); }
+    .filter-chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-bright); }
+    .filter-chip[aria-pressed="true"] .chip-count { color: var(--accent-bright); opacity: 0.75; }
+    .machine-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); gap: 14px; }
+
+    .machine-card {
+      --tone: var(--offline); --tone-soft: var(--offline-soft); --tone-line: var(--offline-line);
+      position: relative; display: flex; flex-direction: column; gap: 13px; width: 100%;
+      padding: 15px 15px 13px; border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: linear-gradient(180deg, rgba(20, 22, 29, 0.9), rgba(13, 15, 20, 0.94));
+      color: var(--ink); text-align: left; box-shadow: var(--shadow-panel);
+      transition: transform 0.18s var(--ease), border-color 0.18s ease, box-shadow 0.18s ease;
+      overflow: hidden;
+    }
+    .machine-card::before {
+      content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 2px;
+      border-radius: 0 2px 2px 0; background: var(--tone); opacity: 0.85;
+    }
+    .machine-card:hover { transform: translateY(-2px); border-color: var(--tone-line); box-shadow: 0 24px 50px -34px rgba(0, 0, 0, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.045); }
+    .machine-card:active { transform: scale(0.994); }
+    .machine-card.status-healthy { --tone: var(--accent); --tone-soft: var(--accent-soft); --tone-line: var(--accent-line); }
+    .machine-card.status-warning { --tone: var(--warning); --tone-soft: var(--warning-soft); --tone-line: var(--warning-line); }
+    .machine-card.status-critical { --tone: var(--critical); --tone-soft: var(--critical-soft); --tone-line: var(--critical-line); }
+    .machine-card.status-offline { --tone: var(--offline); --tone-soft: var(--offline-soft); --tone-line: var(--offline-line); }
+    .machine-card.is-local { background: linear-gradient(180deg, rgba(18, 29, 27, 0.85), rgba(12, 15, 19, 0.95)); }
+
+    .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .machine-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .machine-icon {
+      width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex: 0 0 auto;
+      background: var(--tone-soft); border: 1px solid var(--tone-line); color: var(--tone);
+    }
+    .machine-icon .ico { width: 18px; height: 18px; }
+    .machine-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .machine-host { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 14px; font-weight: 630; letter-spacing: -0.015em; }
+    .machine-host > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+    .local-tag {
+      display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-mono); font-size: 8.5px;
+      font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent-bright);
+      background: var(--accent-soft); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 5px; padding: 2px 5px;
+      white-space: nowrap;
+    }
+    .machine-sub { font-size: 11px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+    .status-chip {
+      display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; flex: 0 0 auto;
+      border-radius: 7px; border: 1px solid var(--line); font-size: 10.5px; font-weight: 600; color: var(--muted);
+      background: rgba(255, 255, 255, 0.02); white-space: nowrap;
+    }
+    .status-chip .dot { width: 5px; height: 5px; box-shadow: none; }
+    .status-chip.healthy { color: var(--accent-bright); background: var(--accent-soft); border-color: rgba(16, 185, 129, 0.24); }
+    .status-chip.healthy .dot { background: var(--accent); }
+    .status-chip.warning { color: #fbbf24; background: var(--warning-soft); border-color: var(--warning-line); }
+    .status-chip.warning .dot { background: var(--warning); }
+    .status-chip.critical { color: #fca5a5; background: var(--critical-soft); border-color: var(--critical-line); }
+    .status-chip.critical .dot { background: var(--critical); }
+    .status-chip.offline { color: var(--muted); background: var(--offline-soft); border-color: var(--offline-line); }
+    .status-chip.offline .dot { background: var(--offline); }
+
+    .metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .metric {
+      display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 9px 10px 9px;
+      border-radius: 10px; border: 1px solid var(--line-faint); background: rgba(255, 255, 255, 0.018);
+    }
+    .metric-label { font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); }
+    .metric-value { display: flex; align-items: baseline; gap: 2px; font-family: var(--font-mono); font-size: 19px; line-height: 1.05; font-weight: 500; letter-spacing: -0.045em; color: var(--ink); overflow: hidden; white-space: nowrap; }
+    .metric-value small { font-size: 10.5px; font-weight: 500; color: var(--faint); letter-spacing: 0; }
+    .meter { display: block; height: 3px; border-radius: 99px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+    .meter > i { display: block; height: 100%; border-radius: inherit; background: var(--tone, var(--accent)); transition: width 0.5s var(--ease); }
+    .metric.tone-warning { --tone: var(--warning); }
+    .metric.tone-critical { --tone: var(--critical); }
+    .metric.tone-neutral { --tone: var(--faint-2); }
+
+    .card-advice {
+      display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 9px;
+      border: 1px solid var(--line-faint); background: rgba(255, 255, 255, 0.018); color: var(--muted);
+      font-size: 11.5px; line-height: 1.35;
+    }
+    .card-advice .ico { width: 14px; height: 14px; margin-top: 1px; color: var(--faint); }
+    .card-advice.storage, .card-advice.vertical { border-color: rgba(239, 68, 68, 0.22); background: rgba(239, 68, 68, 0.06); color: #fecaca; }
+    .card-advice.storage .ico, .card-advice.vertical .ico { color: #f87171; }
+    .card-advice.horizontal { border-color: rgba(245, 158, 11, 0.22); background: rgba(245, 158, 11, 0.06); color: #fde68a; }
+    .card-advice.horizontal .ico { color: var(--warning); }
+    .card-advice.downsize { border-color: rgba(56, 189, 248, 0.22); background: rgba(56, 189, 248, 0.06); color: #bae6fd; }
+    .card-advice.downsize .ico { color: #7dd3fc; }
+    .card-advice.optimal { color: var(--muted); }
+    .card-advice.optimal .ico { color: var(--accent); }
+
+    .card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 1px; padding-top: 10px; border-top: 1px solid var(--line-faint); font-size: 10.5px; color: var(--faint); }
+    .card-process { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card-process .ico { width: 12px; height: 12px; opacity: 0.8; }
+    .card-foot .lastseen { white-space: nowrap; font-family: var(--font-mono); font-size: 9.5px; }
+
+    /* ---------- Side panels ---------- */
+    .priority-list, .activity-list { display: flex; flex-direction: column; padding: 0 8px 10px; }
+    .priority-item, .activity-item {
+      display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px 8px;
+      border: 0; border-top: 1px solid var(--line-faint); background: transparent; text-align: left;
+      border-radius: 9px; transition: background 0.16s ease;
+    }
+    .priority-item:first-child, .activity-item:first-child { border-top-color: transparent; }
+    .priority-item:hover, .activity-item:hover { background: rgba(255, 255, 255, 0.035); }
+    .priority-icon {
+      width: 27px; height: 27px; border-radius: 8px; display: grid; place-items: center; flex: 0 0 auto;
+      margin-top: 1px; background: var(--accent-soft); color: var(--accent-bright); border: 1px solid rgba(16, 185, 129, 0.18);
+    }
+    .priority-icon .ico { width: 14px; height: 14px; }
+    .priority-item.action-storage .priority-icon, .priority-item.action-vertical .priority-icon { background: var(--critical-soft); color: #f87171; border-color: rgba(239, 68, 68, 0.2); }
+    .priority-item.action-horizontal .priority-icon { background: var(--warning-soft); color: var(--warning); border-color: var(--warning-line); }
+    .priority-item.action-downsize .priority-icon { background: rgba(56, 189, 248, 0.1); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.22); }
+    .priority-copy { min-width: 0; flex: 1; }
+    .priority-title { display: block; font-size: 12px; font-weight: 580; color: var(--ink); line-height: 1.3; }
+    .priority-meta { display: block; margin-top: 2px; font-family: var(--font-mono); font-size: 9px; color: var(--faint); letter-spacing: 0.01em; }
+    .priority-reason {
+      margin: 5px 0 0; font-size: 11px; color: var(--muted); line-height: 1.4;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .priority-chevron { color: var(--faint-2); margin-top: 4px; }
+    .priority-chevron .ico { width: 13px; height: 13px; }
+    .activity-item { padding: 10px 8px; border-top: 1px solid var(--line-faint); }
+    .activity-dot { width: 6px; height: 6px; border-radius: 50%; margin-top: 6px; flex: 0 0 auto; background: var(--faint); }
+    .activity-dot.critical { background: var(--critical); box-shadow: 0 0 0 3px var(--critical-soft); }
+    .activity-dot.warning { background: var(--warning); box-shadow: 0 0 0 3px var(--warning-soft); }
+    .activity-dot.info { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .activity-copy { min-width: 0; flex: 1; }
+    .activity-message { font-size: 11.5px; line-height: 1.42; color: #dce3ed; overflow-wrap: anywhere; }
+    .activity-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; margin-top: 4px; font-family: var(--font-mono); font-size: 9px; color: var(--faint); }
+    .activity-meta strong { color: var(--muted); font-weight: 500; }
+    .sev-label { font-family: var(--font-sans); font-weight: 650; font-size: 9px; letter-spacing: 0.04em; text-transform: uppercase; }
+    .sev-label.critical { color: #f87171; }
+    .sev-label.warning { color: #fbbf24; }
+    .sev-label.info { color: var(--accent-bright); }
+
+    .side-empty, .empty-block {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+      padding: 26px 18px 28px; text-align: center; color: var(--faint);
+    }
+    .side-empty .ico, .empty-block .ico { width: 22px; height: 22px; color: var(--faint-2); }
+    .side-empty strong, .empty-block strong { font-size: 12.5px; font-weight: 590; color: var(--ink); }
+    .side-empty p, .empty-block p { margin: 0; max-width: 34ch; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+    .empty-block { grid-column: 1 / -1; padding: 34px 20px; border: 1px dashed var(--line-strong); border-radius: var(--radius-lg); background: rgba(255, 255, 255, 0.012); }
+    .empty-block .btn { margin-top: 8px; }
+
+    .skeleton { position: relative; overflow: hidden; background: rgba(255, 255, 255, 0.035); border-radius: 8px; }
+    .skeleton::after {
+      content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.055), transparent);
+      animation: shimmer 1.4s infinite;
+    }
+    .sk-topo { height: 116px; border-radius: 12px; }
+    .sk-card { height: 194px; border-radius: var(--radius-lg); }
+    .sk-line { height: 14px; width: 60%; margin-bottom: 10px; }
+    .sk-line.short { width: 38%; }
+    .sk-block { height: 68px; border-radius: 10px; margin: 8px 10px; }
+
+    /* ---------- Footer ---------- */
+    .footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line-faint); font-size: 10.5px; color: var(--faint); }
+    .footer > span { display: inline-flex; align-items: center; gap: 7px; }
+    .footer-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); opacity: 0.8; }
+    .footer .sep { color: var(--faint-2); }
+
+    /* ---------- Drawer ---------- */
+    .overlay { position: fixed; inset: 0; z-index: 40; display: flex; background: rgba(3, 4, 6, 0.68); backdrop-filter: blur(6px); animation: fadeIn 0.18s ease both; }
+    .overlay.right { justify-content: flex-end; }
+    .overlay.center { align-items: center; justify-content: center; padding: 24px; }
+    .drawer {
+      width: min(530px, 100vw); height: 100dvh; overflow-y: auto;
+      background: linear-gradient(180deg, #0d0f14, #0b0d11);
+      border-left: 1px solid var(--line-strong); box-shadow: -24px 0 80px rgba(0, 0, 0, 0.55);
+      animation: drawerIn 0.26s var(--ease) both;
+    }
+    .drawer-inner { padding: 22px 22px 30px; }
+    .drawer-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+    .drawer-heading { min-width: 0; }
+    .drawer-eyebrow { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+    .drawer-eyebrow .ico { width: 12px; height: 12px; color: var(--accent-bright); }
+    .drawer h2 { margin: 0; font-size: 22px; line-height: 1.15; font-weight: 640; letter-spacing: -0.035em; overflow-wrap: anywhere; }
+    .drawer-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+    .drawer-sub { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); }
+    .drawer-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+    .drawer-body { padding-top: 18px; }
+    .advice-card {
+      display: flex; align-items: flex-start; gap: 11px; padding: 13px 14px; border-radius: 12px;
+      border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025); margin-bottom: 22px;
+    }
+    .advice-card > .ico { width: 17px; height: 17px; margin-top: 1px; color: var(--accent); }
+    .advice-card.storage, .advice-card.vertical { border-color: var(--critical-line); background: rgba(239, 68, 68, 0.07); }
+    .advice-card.storage > .ico, .advice-card.vertical > .ico { color: #f87171; }
+    .advice-card.horizontal { border-color: var(--warning-line); background: rgba(245, 158, 11, 0.07); }
+    .advice-card.horizontal > .ico { color: var(--warning); }
+    .advice-card.downsize { border-color: rgba(56, 189, 248, 0.28); background: rgba(56, 189, 248, 0.07); }
+    .advice-card.downsize > .ico { color: #7dd3fc; }
+    .advice-card .kicker { display: block; margin-bottom: 3px; font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+    .advice-card strong { display: block; font-size: 13px; font-weight: 610; line-height: 1.35; color: var(--ink); }
+    .advice-card p { margin: 4px 0 0; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+    .drawer-section { margin-top: 22px; }
+    .drawer-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+    .section-label { margin: 0 0 9px; font-family: var(--font-mono); font-size: 9.5px; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
+    .drawer-section-head .section-label { margin: 0; }
+    .chart-pill { font-family: var(--font-mono); font-size: 9px; color: var(--warning); background: var(--warning-soft); border: 1px solid var(--warning-line); border-radius: 6px; padding: 2px 6px; white-space: nowrap; }
+    .chart-pill.muted { color: var(--faint); background: rgba(255, 255, 255, 0.025); border-color: var(--line); }
+    .drawer-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+    .tile { padding: 11px 12px; border-radius: 11px; border: 1px solid var(--line-faint); background: rgba(255, 255, 255, 0.02); min-width: 0; }
+    .tile.wide { grid-column: 1 / -1; }
+    .tile-label { display: block; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+    .tile-value { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 21px; font-weight: 500; line-height: 1.05; letter-spacing: -0.045em; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tile-value.text { font-family: var(--font-sans); font-size: 12.5px; font-weight: 560; letter-spacing: -0.01em; }
+    .tile-sub { display: block; margin-top: 5px; font-size: 10.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tile .meter { margin-top: 8px; }
+    .tile.tone-warning .tile-value { color: #fbbf24; }
+    .tile.tone-critical .tile-value { color: #fca5a5; }
+    .tile.tone-warning { --tone: var(--warning); }
+    .tile.tone-critical { --tone: var(--critical); }
+
+    .hour-chart { padding: 12px 12px 10px; border: 1px solid var(--line-faint); border-radius: 12px; background: rgba(255, 255, 255, 0.018); }
+    .hour-bars { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; align-items: end; height: 92px; border-bottom: 1px solid var(--line); padding: 4px 1px 0; }
+    .hour-bar { border-radius: 3px 3px 1px 1px; background: var(--accent); opacity: 0.82; min-height: 2px; transition: opacity 0.16s ease; }
+    .hour-bar:hover { opacity: 1; }
+    .hour-bar.zero { background: rgba(255, 255, 255, 0.075); opacity: 1; }
+    .hour-bar.peak { background: var(--warning); opacity: 0.92; }
+    .hour-axis { display: flex; justify-content: space-between; margin-top: 6px; font-family: var(--font-mono); font-size: 9px; color: var(--faint); }
+
+    .hotspot-list { display: flex; flex-direction: column; gap: 11px; }
+    .hotspot-row { min-width: 0; }
+    .hotspot-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 5px; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+    .hotspot-head span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hotspot-head strong { color: var(--ink); font-weight: 500; white-space: nowrap; }
+    .hotspot-bar { height: 4px; border-radius: 99px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+    .hotspot-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); opacity: 0.8; }
+    .drawer-anomalies { display: flex; flex-direction: column; gap: 0; border: 1px solid var(--line-faint); border-radius: 12px; background: rgba(255, 255, 255, 0.018); overflow: hidden; }
+    .drawer-anomaly { display: flex; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line-faint); font-size: 11.5px; line-height: 1.4; }
+    .drawer-anomaly:first-child { border-top: 0; }
+    .drawer-anomaly .dot { margin-top: 5px; }
+    .drawer-anomaly strong { font-weight: 600; color: var(--ink); }
+    .drawer-anomaly .meta { display: block; margin-top: 3px; font-family: var(--font-mono); font-size: 9px; color: var(--faint); }
+    .empty-inline { padding: 16px 12px; text-align: center; font-size: 11.5px; color: var(--faint); border: 1px dashed var(--line); border-radius: 12px; }
+
+    /* ---------- Wizard ---------- */
+    .modal {
+      width: min(620px, 100%); max-height: min(90dvh, 860px); overflow-y: auto;
+      background: linear-gradient(180deg, #0e1016, #0b0d11); border: 1px solid var(--line-strong);
+      border-radius: var(--radius-xl); box-shadow: var(--shadow-float); animation: modalIn 0.24s var(--ease) both;
+    }
+    .modal-inner { padding: 22px 24px 24px; }
+    .modal-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+    .modal-top h2 { margin: 0; font-size: 21px; font-weight: 640; letter-spacing: -0.035em; line-height: 1.15; }
+    .modal-top p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+    .wizard-steps { display: flex; align-items: center; gap: 9px; margin: 18px 0 20px; }
+    .wstep { display: inline-flex; align-items: center; gap: 7px; color: var(--faint); font-size: 11px; font-weight: 540; white-space: nowrap; }
+    .wstep-num { display: inline-grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025); font-family: var(--font-mono); font-size: 9.5px; }
+    .wstep.active { color: var(--ink); }
+    .wstep.active .wstep-num { color: #04130c; background: var(--accent); border-color: transparent; font-weight: 600; }
+    .wstep.done { color: var(--accent-bright); }
+    .wstep.done .wstep-num { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-bright); }
+    .wstep-line { flex: 1; height: 1px; background: var(--line); min-width: 12px; }
+    .wstep-line.done { background: var(--accent-line); }
+    .wizard-body h3 { margin: 0 0 5px; font-size: 14px; font-weight: 610; letter-spacing: -0.015em; }
+    .wizard-body > p { margin: 0 0 14px; font-size: 12px; color: var(--muted); max-width: 56ch; }
+    .type-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+    .type-option {
+      display: flex; flex-direction: column; gap: 6px; align-items: flex-start; min-height: 96px;
+      padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, 0.018);
+      text-align: left; color: var(--muted); transition: border-color 0.18s ease, background 0.18s ease, transform 0.16s var(--ease);
+    }
+    .type-option:hover { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.035); transform: translateY(-1px); }
+    .type-option[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--ink); }
+    .type-option .ico { width: 20px; height: 20px; color: var(--accent-bright); }
+    .type-option strong { display: block; font-size: 12px; font-weight: 620; color: var(--ink); }
+    .type-option span { display: block; font-size: 10.5px; line-height: 1.35; color: var(--faint); }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 570; color: var(--ink); }
+    .field .hint { margin: 6px 0 0; font-size: 10.5px; line-height: 1.4; color: var(--faint); }
+    .field .field-error { margin: 6px 0 0; font-size: 11px; color: #fca5a5; }
+    .field .field-warning { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0 0; font-size: 10.5px; line-height: 1.4; color: #fcd34d; }
+    .field .field-warning .ico { width: 13px; height: 13px; margin-top: 1px; }
+    .input {
+      width: 100%; height: 40px; border-radius: 10px; border: 1px solid var(--line-strong);
+      background: #080a0d; padding: 0 12px; font-size: 12.5px; color: var(--ink);
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .input::placeholder { color: var(--faint-2); }
+    .input:focus { outline: none; border-color: var(--accent-line); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.12); }
+    .input.mono { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: -0.01em; }
+    .input.invalid { border-color: rgba(239, 68, 68, 0.7); }
+    .cmd-wrap { border: 1px solid var(--line); border-radius: 12px; background: #06080b; overflow: hidden; }
+    .cmd-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 8px 7px 12px; border-bottom: 1px solid var(--line-faint); background: rgba(255, 255, 255, 0.02); }
+    .cmd-bar span { font-family: var(--font-mono); font-size: 9px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--faint); }
+    .cmd-box { margin: 0; padding: 13px 13px 14px; font-family: var(--font-mono); font-size: 11px; line-height: 1.65; color: #a7f3d0; white-space: pre-wrap; word-break: break-word; }
+    .cmd-notes { margin: 12px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--faint); }
+    .cmd-notes li { display: flex; gap: 7px; align-items: flex-start; }
+    .cmd-notes .ico { width: 13px; height: 13px; margin-top: 1.5px; color: var(--accent); }
+    .radar {
+      display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 11px 12px;
+      border-radius: 11px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.022);
+      font-size: 11.5px; color: var(--muted); line-height: 1.4;
+    }
+    .radar.connected { border-color: var(--accent-line); background: var(--accent-soft); color: #d1fae5; }
+    .radar strong { color: var(--ink); font-weight: 600; }
+    .pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--accent-bright); flex: 0 0 auto; animation: radarPulse 1.6s ease-out infinite; }
+    .radar.connected .pulse { animation: none; background: var(--accent); box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.14); }
+    .modal-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+    .modal-actions .right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+
+    /* ---------- Tour ---------- */
+    .tour-highlight { outline: 2px solid var(--accent-bright) !important; outline-offset: 4px; border-radius: var(--radius-md); box-shadow: 0 0 0 7px rgba(16, 185, 129, 0.08) !important; position: relative; z-index: 3; }
+    .tour-pop {
+      position: fixed; right: 24px; bottom: 24px; z-index: 60; width: min(370px, calc(100vw - 32px));
+      padding: 16px; border-radius: 15px; border: 1px solid var(--accent-line);
+      background: #0d1015; box-shadow: var(--shadow-float); animation: modalIn 0.22s var(--ease) both;
+    }
+    .tour-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .tour-head .ico { width: 15px; height: 15px; color: var(--accent-bright); }
+    .tour-step { font-family: var(--font-mono); font-size: 9.5px; color: var(--accent-bright); letter-spacing: 0.06em; }
+    .tour-head .icon-btn { margin-left: auto; }
+    .tour-pop h3 { margin: 0 0 5px; font-size: 14px; font-weight: 620; letter-spacing: -0.02em; }
+    .tour-pop p { margin: 0; font-size: 11.5px; line-height: 1.48; color: var(--muted); }
+    .tour-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+    .tour-dots { display: flex; gap: 5px; }
+    .tour-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
+    .tour-dot.on { background: var(--accent-bright); }
+    .tour-btns { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+
+    .toast {
+      position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 90;
+      padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line-strong);
+      background: #161a21; color: var(--ink); box-shadow: var(--shadow-float); font-size: 12px;
+      animation: toastIn 0.2s var(--ease) both; max-width: calc(100vw - 32px);
+    }
+
+    @keyframes livePulse {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.4); }
+      50% { opacity: 0.62; box-shadow: 0 0 0 4px rgba(16, 185, 129, 0); }
+    }
+    @keyframes radarPulse {
+      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55); }
+      75%, 100% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes shimmer { to { transform: translateX(100%); } }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes drawerIn { from { transform: translateX(26px); } to { transform: translateX(0); } }
+    @keyframes modalIn { from { transform: translateY(10px) scale(0.985); opacity: 0; } to { transform: translateY(0) scale(1); opacity: 1; } }
+    @keyframes toastIn { from { transform: translate(-50%, 8px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
+
+    /* ---------- Responsive ---------- */
+    @media (max-width: 1080px) {
+      .dash-grid { grid-template-columns: 1fr; }
+      .dash-side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+    }
+    @media (max-width: 900px) {
+      .overview { grid-template-columns: 1fr; gap: 22px; align-items: start; padding-top: 18px; }
+      .stat-strip { max-width: none; }
+    }
+    @media (max-width: 760px) {
+      .shell { width: calc(100% - 28px); padding: 14px 0 26px; }
+      .topbar { align-items: flex-start; padding-bottom: 16px; gap: 12px; flex-wrap: wrap; }
+      .topbar-actions { gap: 6px; width: 100%; }
+      .brand-prod { display: none; }
+      .overview { padding: 10px 0 22px; }
+      .overview h1 { font-size: 30px; }
+      .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 16px; }
+      .stat { padding-left: 13px; }
+      .stat:nth-child(odd) { border-left-color: transparent; padding-left: 0; }
+      .stat-value { font-size: 23px; }
+      .dash-grid { gap: 16px; }
+      .dash-main, .dash-side { gap: 16px; }
+      .dash-side { grid-template-columns: 1fr; }
+      .panel-head { padding: 15px 15px 10px; }
+      .legend { display: none; }
+      .topo-stage { padding: 14px 14px 18px; min-height: 0; }
+      .topo-layout { display: block; }
+      .topo-hub { display: inline-flex; margin-bottom: 12px; }
+      .topo-tree { gap: 12px; }
+      .topo-group { display: block; border-left: 1px solid var(--line); margin-left: 7px; padding-left: 12px; }
+      .topo-group-head { margin-left: -12px; margin-bottom: 8px; width: fit-content; max-width: calc(100% + 12px); position: relative; }
+      .topo-group-head::before { content: ""; position: absolute; left: -12px; top: 50%; width: 12px; height: 1px; background: var(--line); }
+      .topo-nodes { grid-template-columns: 1fr; }
+      .topo-lines { display: none; }
+      .node-metrics { display: flex; }
+      .section-head { align-items: flex-start; }
+      .filters { width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
+      .filter-chip { flex: 0 0 auto; }
+      .machine-grid { grid-template-columns: 1fr; }
+      .overlay.center { padding: 12px; align-items: flex-end; }
+      .modal { width: 100%; max-height: 92dvh; border-radius: 17px 17px 0 0; margin-bottom: -12px; }
+      .modal-inner { padding: 18px 16px 20px; }
+      .drawer { width: 100vw; border-left: 0; }
+      .drawer-inner { padding: 16px 16px 26px; }
+      .drawer h2 { font-size: 20px; }
+      .type-options { grid-template-columns: 1fr; }
+      .type-option { flex-direction: row; align-items: center; min-height: 0; padding: 11px 12px; }
+      .type-option .type-copy { display: flex; flex-direction: column; gap: 1px; }
+      .type-option .ico { width: 19px; height: 19px; }
+      .wstep span { display: none; }
+      .wstep.active span { display: inline; }
+      .tour-pop { right: 14px; left: 14px; bottom: 14px; width: auto; }
+      .footer { font-size: 10px; }
+    }
+    @media (max-width: 430px) {
+      .topbar-actions { display: grid; grid-template-columns: 34px auto minmax(0, 1fr); align-items: center; }
+      .topbar-actions .live-chip { grid-column: 1 / -1; width: auto; justify-self: start; justify-content: flex-start; }
+      .topbar-actions .icon-btn { grid-column: 1; }
+      .topbar-actions .btn-quiet { grid-column: 2; }
+      .topbar-actions .btn-primary { grid-column: 3; width: 100%; }
+      .topbar-actions .btn { flex: none; }
+      .metric-grid { gap: 6px; }
+      .metric { padding: 8px 8px; }
+      .metric-value { font-size: 17px; }
+      .card-head { flex-wrap: wrap; }
+      .status-chip { height: 22px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+      .skeleton::after { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Saltar al contenido</a>
+
+  <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></symbol>
+    <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5.2-5.2 2 2-5.2z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.4 2.4 2.4 4.8-5.2"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 22 21H2L12 3z"/><path d="M12 9v5"/><path d="M12 17.5v.01"/></symbol>
+    <symbol id="i-octagon" viewBox="0 0 24 24"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8l6-6z"/><path d="M12 8v5"/><path d="M12 16.5v.01"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><path d="M12 7.5v.01"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h5M11 16.5h5"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="10" rx="2"/><path d="M2 19h20l-2-4H4l-2 4z"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><rect x="10" y="10" width="4" height="4"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+    <symbol id="i-ram" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 17v3M17 17v3M7 10v4M11 10v4M15 10v4"/></symbol>
+    <symbol id="i-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
+    <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M12 17h7"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+    <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2-10 5 10 5 10-5-10-5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+  </svg>
+
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3.5" y="3.5" width="17" height="17" rx="5"/>
+            <path d="M7.5 12h2.2l1.4-3.6 2 7.2 1.4-3.6h1.9"/>
+          </svg>
+        </span>
+        <span class="brand-copy"><span class="brand-name">BlackBox</span><span class="brand-prod">Fleet Hub</span></span>
+      </a>
+      <div class="topbar-actions">
+        <div class="live-chip loading" id="liveChip" role="status" aria-live="polite">
+          <span class="live-dot" aria-hidden="true"></span><span id="liveText">Conectando…</span>
+        </div>
+        <button class="icon-btn" id="btnRefresh" type="button" aria-label="Actualizar ahora" title="Actualizar ahora" onclick="refresh(true)">
+          <svg class="ico" aria-hidden="true"><use href="#i-refresh"></use></svg>
+        </button>
+        <button class="btn btn-quiet" id="btnTour" type="button" onclick="startTour()">
+          <svg class="ico" aria-hidden="true"><use href="#i-compass"></use></svg><span>Tour</span>
+        </button>
+        <button class="btn btn-primary" id="btnAddServer" type="button" onclick="openWizard()">
+          <svg class="ico" aria-hidden="true"><use href="#i-plus"></use></svg><span>Agregar servidor</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="error-banner" id="errorBanner" role="alert" hidden>
+        <div class="msg">
+          <svg class="ico" aria-hidden="true"><use href="#i-alert"></use></svg>
+          <span><strong>No pudimos actualizar la flota.</strong><span id="errorText">Revisá la conexión con el hub.</span></span>
+        </div>
+        <button class="btn btn-small" type="button" onclick="refresh(true)">Reintentar</button>
+      </div>
+
+      <section class="overview" aria-labelledby="fleetHeadline">
+        <div class="overview-copy">
+          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span> Estado de la flota</p>
+          <h1 id="fleetHeadline">Conectando al hub…</h1>
+          <p class="overview-sub" id="fleetSub">Cargando el estado de tus equipos.</p>
+        </div>
+        <dl class="stat-strip" id="statStrip" aria-label="Resumen de la flota">
+          <div class="stat" id="statOnlineBox"><dt>En línea</dt><dd><span class="stat-value" id="statOnline">—</span><span class="stat-sub" id="statOnlineSub">—</span></dd></div>
+          <div class="stat" id="statCpuBox"><dt>CPU media</dt><dd><span class="stat-value" id="statCpu">—</span><span class="stat-sub" id="statCpuSub">—</span></dd></div>
+          <div class="stat" id="statRamBox"><dt>RAM media</dt><dd><span class="stat-value" id="statRam">—</span><span class="stat-sub" id="statRamSub">—</span></dd></div>
+          <div class="stat" id="statAlertsBox"><dt>Atención</dt><dd><span class="stat-value" id="statAlerts">—</span><span class="stat-sub" id="statAlertsSub">—</span></dd></div>
+        </dl>
+      </section>
+
+      <div class="dash-grid">
+        <div class="dash-main">
+          <section class="panel" id="topoBox" aria-labelledby="topoTitle">
+            <header class="panel-head">
+              <div>
+                <p class="panel-kicker">Mapa de flota</p>
+                <h2 id="topoTitle">Cómo está conectado todo</h2>
+              </div>
+              <div class="legend" aria-label="Referencias de estado">
+                <span><i class="dot healthy"></i>Estable</span>
+                <span><i class="dot warning"></i>Atención</span>
+                <span><i class="dot critical"></i>Crítico</span>
+                <span><i class="dot offline"></i>Sin conexión</span>
+              </div>
+            </header>
+            <div class="topo-stage" id="topoStage">
+              <div class="sk-topo skeleton" aria-hidden="true"></div>
+            </div>
+          </section>
+
+          <section aria-labelledby="machinesTitle">
+            <header class="section-head">
+              <div class="section-title">
+                <h2 id="machinesTitle">Máquinas</h2>
+                <span class="count-pill" id="machineCount">0</span>
+              </div>
+              <div class="filters" id="filters" role="group" aria-label="Filtrar por grupo"></div>
+            </header>
+            <div class="machine-grid" id="grid" style="margin-top:12px">
+              <div class="sk-card skeleton" aria-hidden="true"></div>
+              <div class="sk-card skeleton" aria-hidden="true"></div>
+            </div>
+          </section>
+        </div>
+
+        <aside class="dash-side" aria-label="Paneles de apoyo">
+          <section class="panel" aria-labelledby="prioritiesTitle">
+            <header class="panel-head compact">
+              <div><p class="panel-kicker">Qué mirar primero</p><h2 id="prioritiesTitle">Prioridades</h2></div>
+              <span class="mini-count" id="priorityCount">0</span>
+            </header>
+            <div id="priorities" class="priority-list">
+              <div class="sk-block skeleton" aria-hidden="true"></div>
+              <div class="sk-block skeleton" aria-hidden="true"></div>
+            </div>
+          </section>
+          <section class="panel" aria-labelledby="activityTitle">
+            <header class="panel-head compact">
+              <div><p class="panel-kicker">Últimos eventos</p><h2 id="activityTitle">Actividad reciente</h2></div>
+              <span class="mini-count" id="activityCount">0</span>
+            </header>
+            <div id="anomalies" class="activity-list">
+              <div class="sk-block skeleton" aria-hidden="true"></div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <span><span class="footer-dot" aria-hidden="true"></span> Datos locales en tu red · sin nube</span>
+      <span>BlackBox Fleet Hub <span class="sep">/</span> <span class="num" id="footerClock">—</span></span>
+    </footer>
+  </div>
+
+  <div class="overlay right" id="drawerBg" hidden onclick="if(event.target===this) closeDrawer()">
+    <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" tabindex="-1">
+      <div class="drawer-inner" id="drawerContent"></div>
+    </div>
+  </div>
+
+  <div class="overlay center" id="wizardBg" hidden onclick="if(event.target===this) closeWizard()">
+    <div class="modal" id="wizard" role="dialog" aria-modal="true" aria-labelledby="wizardTitle" tabindex="-1">
+      <div class="modal-inner" id="wizardContent"></div>
+    </div>
+  </div>
+
+  <div class="tour-pop" id="tourBar" role="dialog" aria-modal="false" aria-labelledby="tourTitle" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script>
+    'use strict';
+
+    const STATUS_META = {
+      healthy: { label: 'Estable', tone: 'healthy' },
+      warning: { label: 'Atención', tone: 'warning' },
+      critical: { label: 'Crítico', tone: 'critical' },
+      offline: { label: 'Sin conexión', tone: 'offline' }
+    };
+    const TYPE_META = {
+      vps: { label: 'VPS', icon: 'server' },
+      desktop: { label: 'Escritorio', icon: 'monitor' },
+      laptop: { label: 'Laptop', icon: 'laptop' }
+    };
+    const ACTION_ICON = {
+      storage: 'disk',
+      vertical: 'ram',
+      horizontal: 'layers',
+      downsize: 'arrow-down',
+      optimal: 'check-circle'
+    };
+    const SEVERITY_META = {
+      critical: { label: 'Crítica', tone: 'critical' },
+      warning: { label: 'Advertencia', tone: 'warning' },
+      high: { label: 'Alta', tone: 'warning' },
+      info: { label: 'Info', tone: 'info' }
+    };
+    const TOUR_STEPS = [
+      { el: 'statStrip', title: 'Resumen en vivo', text: 'Los números clave de la flota: nodos en línea, carga media y cuántos equipos piden atención.', icon: 'activity' },
+      { el: 'topoBox', title: 'Mapa de la flota', text: 'Cada grupo y nodo conectado al hub. Tocá un nodo para abrir su detalle, su historial y recomendaciones.', icon: 'radio' },
+      { el: 'filters', title: 'Filtrá por grupo', text: 'Separá tus equipos por cliente, producto o servicio y mirá solo ese grupo.', icon: 'filter' },
+      { el: 'btnAddServer', title: 'Sumá un servidor', text: 'El asistente arma el comando de conexión en tres pasos, sin guardar llaves SSH en el hub.', icon: 'plus' }
+    ];
+
+    const state = {
+      data: null,
+      loading: true,
+      error: null,
+      activeGroup: 'Todos',
+      selectedId: null,
+      drawerTriggerKey: null,
+      lastFetchAt: 0,
+      signature: '',
+      refreshBusy: false,
+      wizard: {
+        open: false, step: 1, type: 'vps', group: '', url: '',
+        errors: {}, baselineIds: new Set(), newMachine: null, openedAt: 0
+      },
+      tour: { open: false, index: 0 },
+      focusKey: null
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(value) {
+      return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function icon(name, extraClass) {
+      return '<svg class="ico' + (extraClass ? ' ' + extraClass : '') + '" aria-hidden="true"><use href="#i-' + esc(name) + '"></use></svg>';
+    }
+
+    function capitalize(text) {
+      const value = String(text || '');
+      return value ? value.charAt(0).toUpperCase() + value.slice(1) : '';
+    }
+
+    function statusMeta(status) {
+      return STATUS_META[status] || { label: capitalize(status || 'Desconocido'), tone: 'offline' };
+    }
+
+    function typeMeta(type) {
+      const key = String(type || 'desktop').toLowerCase();
+      return TYPE_META[key] || { label: capitalize(key), icon: 'monitor' };
+    }
+
+    function osLabel(os) {
+      const key = String(os || '').toLowerCase();
+      if (key === 'windows') return 'Windows';
+      if (key === 'linux') return 'Linux';
+      if (key === 'darwin' || key === 'macos') return 'macOS';
+      return capitalize(key || 'SO desconocido');
+    }
+
+    function severityMeta(severity) {
+      return SEVERITY_META[String(severity || '').toLowerCase()] || { label: capitalize(severity || 'Info'), tone: 'info' };
+    }
+
+    function kindLabel(kind) {
+      const key = String(kind || '').toLowerCase();
+      const map = {
+        oom_kill: 'OOM killer',
+        ssh_bruteforce: 'SSH',
+        crypto_mining: 'Minería',
+        cpu_sustained: 'CPU',
+        ram_pressure: 'RAM',
+        thermal: 'Térmica',
+        disk_latency: 'Disco',
+        anomaly: 'Anomalía'
+      };
+      if (map[key]) return map[key];
+      return capitalize(key.replace(/_/g, ' '));
+    }
+
+    function fmtNum(value, digits) {
+      if (typeof value !== 'number' || !isFinite(value)) return '—';
+      return value.toFixed(digits == null ? 0 : digits);
+    }
+
+    function fmtPct(value) {
+      if (typeof value !== 'number' || !isFinite(value)) return '—';
+      const abs = Math.abs(value);
+      return abs < 10 ? value.toFixed(1) : value.toFixed(0);
+    }
+
+    function fmtMb(mb) {
+      if (typeof mb !== 'number' || !isFinite(mb) || mb <= 0) return '—';
+      return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+    }
+
+    function clampPct(value) {
+      if (typeof value !== 'number' || !isFinite(value)) return 0;
+      return Math.max(0, Math.min(100, value));
+    }
+
+    function loadTone(value) {
+      if (typeof value !== 'number' || !isFinite(value)) return 'neutral';
+      if (value >= 95) return 'critical';
+      if (value >= 85) return 'warning';
+      return 'healthy';
+    }
+
+    function diskTone(value) {
+      if (typeof value !== 'number' || !isFinite(value)) return 'neutral';
+      if (value >= 92) return 'critical';
+      if (value >= 85) return 'warning';
+      return 'healthy';
+    }
+
+    function plural(count, singular, pluralForm) {
+      return count === 1 ? singular : (pluralForm || singular + 's');
+    }
+
+    function timeAgo(ts, now) {
+      if (!ts || !isFinite(ts)) return '—';
+      const seconds = Math.max(0, Math.round(((now == null ? Date.now() : now) - ts) / 1000));
+      if (seconds < 60) return 'hace ' + seconds + ' s';
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return 'hace ' + minutes + ' min';
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return 'hace ' + hours + ' h';
+      return 'hace ' + Math.floor(hours / 24) + ' d';
+    }
+
+    function relativeLabel(ts, now) {
+      if (!ts) return '—';
+      const seconds = Math.max(0, Math.round(((now == null ? Date.now() : now) - ts) / 1000));
+      if (seconds < 60) return 'hace ' + seconds + ' s';
+      if (seconds < 3600) return 'hace ' + Math.floor(seconds / 60) + ' min';
+      if (seconds < 86400) return 'hace ' + Math.floor(seconds / 3600) + ' h';
+      return 'hace ' + Math.floor(seconds / 86400) + ' d';
+    }
+
+    function machineById(id) {
+      if (!state.data || !Array.isArray(state.data.machines)) return null;
+      return state.data.machines.find((m) => m.machineId === id) || null;
+    }
+
+    function machinesForView() {
+      const all = (state.data && state.data.machines) || [];
+      if (state.activeGroup === 'Todos') return all;
+      return all.filter((m) => (m.group || 'General') === state.activeGroup);
+    }
+
+    function groupCounts() {
+      const all = (state.data && state.data.machines) || [];
+      const counts = new Map();
+      all.forEach((m) => {
+        const g = m.group || 'General';
+        counts.set(g, (counts.get(g) || 0) + 1);
+      });
+      return counts;
+    }
+
+    function isLocal(machine) {
+      return !!machine && !!state.data && state.data.localMachineId === machine.machineId;
+    }
+
+    function updateAges() {
+      const now = Date.now();
+      document.querySelectorAll('[data-seen]').forEach((el) => {
+        const ts = Number(el.dataset.seen);
+        if (!ts) return;
+        const prefix = el.dataset.prefix || '';
+        const suffix = el.dataset.suffix || '';
+        el.textContent = prefix + relativeLabel(ts, now) + suffix;
+      });
+      const clock = $('footerClock');
+      if (clock) {
+        clock.textContent = new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+      }
+      renderLiveChip();
+    }
+
+    function renderLiveChip() {
+      const chip = $('liveChip');
+      const text = $('liveText');
+      if (!chip || !text) return;
+      chip.classList.remove('error', 'loading');
+      if (state.error) {
+        chip.classList.add('error');
+        text.textContent = 'Sin conexión';
+        return;
+      }
+      if (state.loading || !state.lastFetchAt) {
+        chip.classList.add('loading');
+        text.textContent = 'Conectando…';
+        return;
+      }
+      const age = Math.max(0, Math.round((Date.now() - state.lastFetchAt) / 1000));
+      text.textContent = age <= 1 ? 'En vivo ahora' : 'En vivo · hace ' + age + ' s';
+    }
+
+    function renderErrorBanner() {
+      const banner = $('errorBanner');
+      const text = $('errorText');
+      if (!banner) return;
+      if (!state.error) {
+        banner.hidden = true;
+        return;
+      }
+      banner.hidden = false;
+      const detail = state.error.replace(/\.$/, '');
+      if (text) {
+        text.textContent = state.data
+          ? 'Detalle: ' + detail + '. Seguimos mostrando el último estado conocido.'
+          : detail + '. Revisá que el hub siga corriendo y probá de nuevo.';
+      }
+    }
+
+    function renderLoadFailure() {
+      const topo = $('topoStage');
+      if (topo) {
+        topo.innerHTML = '<div class="topo-empty"><span class="hub-mark" aria-hidden="true">' + icon('alert') + '</span><strong>Sin conexión con el hub</strong><p>Cuando vuelva a responder, el mapa de la flota aparece acá automáticamente.</p></div>';
+      }
+      const grid = $('grid');
+      if (grid) {
+        grid.innerHTML = '<div class="empty-block">' + icon('radio') + '<strong>Esperando datos del hub</strong><p>No se pudo leer el estado de la flota. Probá de nuevo con Reintentar.</p></div>';
+      }
+      const priorities = $('priorities');
+      if (priorities) priorities.innerHTML = '<div class="side-empty">' + icon('alert') + '<strong>Sin datos por ahora</strong><p>Reintentá cuando el hub esté disponible.</p></div>';
+      const anomalies = $('anomalies');
+      if (anomalies) anomalies.innerHTML = '<div class="side-empty">' + icon('alert') + '<strong>Sin datos por ahora</strong><p>Reintentá cuando el hub esté disponible.</p></div>';
+      const filters = $('filters');
+      if (filters) filters.innerHTML = '';
+      const count = $('machineCount');
+      if (count) count.textContent = '0';
+      const pc = $('priorityCount');
+      if (pc) pc.textContent = '0';
+      const ac = $('activityCount');
+      if (ac) ac.textContent = '0';
+    }
+
+    function renderOverview() {
+      const title = $('fleetHeadline');
+      const sub = $('fleetSub');
+      const setBox = (boxId, valueId, subId, value, sub, tone) => {
+        const box = $(boxId);
+        const val = $(valueId);
+        const subEl = $(subId);
+        if (box) {
+          box.classList.remove('tone-critical', 'tone-warning', 'tone-healthy');
+          if (tone) box.classList.add('tone-' + tone);
+        }
+        if (val) val.textContent = value;
+        if (subEl) subEl.textContent = sub || '';
+      };
+
+      if (!state.data) {
+        title.textContent = state.error ? 'No pudimos leer la flota' : 'Conectando al hub…';
+        sub.textContent = state.error ? 'El hub no respondió. Reintentá en unos segundos.' : 'Cargando el estado de tus equipos.';
+        setBox('statOnlineBox', 'statOnline', 'statOnlineSub', '—', '—');
+        setBox('statCpuBox', 'statCpu', 'statCpuSub', '—', '—');
+        setBox('statRamBox', 'statRam', 'statRamSub', '—', '—');
+        setBox('statAlertsBox', 'statAlerts', 'statAlertsSub', '—', '—');
+        return;
+      }
+
+      const machines = state.data.machines || [];
+      const total = machines.length;
+      const onlineMachines = machines.filter((m) => m.status !== 'offline');
+      const online = onlineMachines.length;
+      const critical = machines.filter((m) => m.status === 'critical').length;
+      const warning = machines.filter((m) => m.status === 'warning').length;
+      const offline = machines.filter((m) => m.status === 'offline').length;
+      const activeMachines = onlineMachines.length ? onlineMachines : machines;
+      const avg = (key) => {
+        const vals = activeMachines.map((m) => m[key]).filter((v) => typeof v === 'number' && isFinite(v));
+        return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      };
+      const cpuAvg = avg('cpuPct');
+      const ramAvg = avg('ramPct');
+      const alerts = critical + warning;
+
+      if (total === 0) {
+        title.textContent = 'Esperando al primer nodo';
+        sub.textContent = 'Cuando un equipo empiece a enviar latidos, aparece acá en tiempo real.';
+      } else if (critical > 0) {
+        title.textContent = critical + ' ' + plural(critical, 'nodo requiere', 'nodos requieren') + ' atención';
+        sub.textContent = online + ' de ' + total + ' en línea' + (warning ? ' · ' + warning + ' en observación' : '') + ' · actualizado en tiempo real';
+      } else if (warning > 0) {
+        title.textContent = warning + ' ' + plural(warning, 'nodo en observación', 'nodos en observación');
+        sub.textContent = online + ' de ' + total + ' en línea · sin fallas críticas';
+      } else if (online === total) {
+        title.textContent = 'Todo bajo control';
+        sub.textContent = total + ' ' + plural(total, 'equipo en línea', 'equipos en línea') + ' · actualizado en tiempo real';
+      } else {
+        title.textContent = offline + ' ' + plural(offline, 'nodo sin conexión', 'nodos sin conexión');
+        sub.textContent = online + ' de ' + total + ' en línea · revisá los equipos apagados';
+      }
+
+      setBox(
+        'statOnlineBox', 'statOnline', 'statOnlineSub',
+        online + '/' + total,
+        total === 0 ? 'sin nodos' : (online === total ? 'todos conectados' : (total - online) + ' sin conexión'),
+        total > 0 && online === total ? 'healthy' : (offline > 0 ? 'warning' : null)
+      );
+      setBox(
+        'statCpuBox', 'statCpu', 'statCpuSub',
+        cpuAvg == null ? '—' : fmtPct(cpuAvg) + '%',
+        cpuAvg == null ? 'sin datos' : 'promedio de la flota',
+        cpuAvg == null ? null : loadTone(cpuAvg)
+      );
+      setBox(
+        'statRamBox', 'statRam', 'statRamSub',
+        ramAvg == null ? '—' : fmtPct(ramAvg) + '%',
+        ramAvg == null ? 'sin datos' : 'promedio de la flota',
+        ramAvg == null ? null : loadTone(ramAvg)
+      );
+      setBox(
+        'statAlertsBox', 'statAlerts', 'statAlertsSub',
+        String(alerts),
+        alerts === 0 ? 'sin pendientes' : (critical + ' ' + plural(critical, 'crítico', 'críticos') + (warning ? ' · ' + warning + ' ' + plural(warning, 'aviso', 'avisos') : '')),
+        alerts === 0 ? 'healthy' : (critical > 0 ? 'critical' : 'warning')
+      );
+    }
+
+    function renderFilters() {
+      const el = $('filters');
+      const counts = groupCounts();
+      const groups = ['Todos', ...Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'es'))];
+      if (!groups.includes(state.activeGroup)) state.activeGroup = 'Todos';
+      const total = (state.data && state.data.machines ? state.data.machines.length : 0);
+      el.innerHTML = groups.map((g) => {
+        const count = g === 'Todos' ? total : (counts.get(g) || 0);
+        const active = g === state.activeGroup;
+        return '<button type="button" class="filter-chip" data-group="' + esc(g) + '" data-focus-key="filter-' + esc(g) + '" aria-pressed="' + (active ? 'true' : 'false') + '" onclick="setGroup(this.dataset.group)">' + esc(g) + '<span class="chip-count">' + count + '</span></button>';
+      }).join('');
+    }
+
+    function renderTopology() {
+      const stage = $('topoStage');
+      const machines = machinesForView();
+      if (!state.data) {
+        stage.innerHTML = '<div class="sk-topo skeleton" aria-hidden="true"></div>';
+        return;
+      }
+      if (!machines.length) {
+        const all = state.data.machines || [];
+        const title = all.length ? 'Este grupo no tiene nodos' : 'Todavía no hay nodos conectados';
+        const text = all.length
+          ? 'Elegí otro filtro para ver el resto de la flota.'
+          : 'Conectá tu primer servidor o abrí BlackBox en esta laptop para verla aparecer acá.';
+        stage.innerHTML = '<div class="topo-empty"><span class="hub-mark" aria-hidden="true">' + icon('radio') + '</span><strong>' + title + '</strong><p>' + text + '</p>' + (all.length ? '' : '<button class="btn btn-primary btn-small" type="button" onclick="openWizard()">' + icon('plus') + 'Agregar servidor</button>') + '</div>';
+        return;
+      }
+      const byGroup = new Map();
+      machines.forEach((m) => {
+        const g = m.group || 'General';
+        if (!byGroup.has(g)) byGroup.set(g, []);
+        byGroup.get(g).push(m);
+      });
+      const groupNames = Array.from(byGroup.keys()).sort((a, b) => a.localeCompare(b, 'es'));
+      const onlineCount = machines.filter((m) => m.status !== 'offline').length;
+      const groupsHtml = groupNames.map((g, gi) => {
+        const list = byGroup.get(g);
+        const nodesHtml = list.map((m) => {
+          const sm = statusMeta(m.status);
+          const tm = typeMeta(m.machineType);
+          const local = isLocal(m);
+          return '<button type="button" class="topo-node status-' + esc(sm.tone) + (local ? ' is-local' : '') + '" data-mid="' + esc(m.machineId) + '" data-focus-key="topo-' + esc(m.machineId) + '" onclick="openMachine(this.dataset.mid)">' +
+            '<span class="sr-only">Ver detalle de </span>' +
+            '<span class="dot ' + esc(sm.tone) + '" aria-hidden="true"></span>' +
+            '<span class="node-copy"><span class="node-host">' + esc(m.hostname) + '</span><span class="node-meta">' + esc(tm.label) + ' · ' + esc(osLabel(m.os)) + (local ? ' · Este equipo' : '') + '</span></span>' +
+            '<span class="node-metrics" aria-hidden="true"><span>CPU ' + fmtPct(m.cpuPct) + '%</span><span>RAM ' + fmtPct(m.ramPct) + '%</span></span>' +
+            '</button>';
+        }).join('');
+        return '<div class="topo-group">' +
+          '<div class="topo-group-head" data-topo-group="' + gi + '"><span>' + esc(g) + '</span><span class="group-count">' + list.length + '</span></div>' +
+          '<div class="topo-nodes">' + nodesHtml + '</div>' +
+          '</div>';
+      }).join('');
+      stage.innerHTML =
+        '<svg class="topo-lines" id="topoLines" aria-hidden="true"></svg>' +
+        '<div class="topo-layout">' +
+          '<div class="topo-hub" id="topoHub"><span class="hub-mark" aria-hidden="true">' + icon('radio') + '</span><div><strong>BlackBox Hub</strong><small>' + onlineCount + ' de ' + machines.length + ' en línea</small></div></div>' +
+          '<div class="topo-tree">' + groupsHtml + '</div>' +
+        '</div>';
+      requestAnimationFrame(drawTopologyLines);
+    }
+
+    function drawTopologyLines() {
+      const stage = $('topoStage');
+      const svg = $('topoLines');
+      const hub = $('topoHub');
+      if (!stage || !svg || !hub) return;
+      const stageRect = stage.getBoundingClientRect();
+      if (window.innerWidth <= 760 || stageRect.width < 10) {
+        svg.innerHTML = '';
+        return;
+      }
+      svg.setAttribute('viewBox', '0 0 ' + stageRect.width + ' ' + stageRect.height);
+      const point = (el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left - stageRect.left, right: r.right - stageRect.left, cy: r.top - stageRect.top + r.height / 2 };
+      };
+      const hubP = point(hub);
+      const paths = [];
+      stage.querySelectorAll('[data-topo-group]').forEach((head) => {
+        const gp = point(head);
+        const mid = (hubP.right + gp.left) / 2;
+        paths.push('<path d="M ' + hubP.right + ' ' + hubP.cy + ' C ' + mid + ' ' + hubP.cy + ', ' + mid + ' ' + gp.cy + ', ' + gp.left + ' ' + gp.cy + '" fill="none" stroke="rgba(255,255,255,0.13)" stroke-width="1.2"/>');
+        const group = head.closest('.topo-group');
+        if (!group) return;
+        group.querySelectorAll('.topo-node').forEach((node) => {
+          const np = point(node);
+          const m = node.classList.contains('status-critical') ? '#ef4444' : node.classList.contains('status-warning') ? '#f59e0b' : node.classList.contains('status-offline') ? '#758195' : '#10b981';
+          const mid2 = (gp.right + np.left) / 2;
+          paths.push('<path d="M ' + gp.right + ' ' + gp.cy + ' C ' + mid2 + ' ' + gp.cy + ', ' + mid2 + ' ' + np.cy + ', ' + np.left + ' ' + np.cy + '" fill="none" stroke="' + m + '" stroke-opacity="0.55" stroke-width="1.2"/>');
+        });
+      });
+      svg.innerHTML = paths.join('');
+    }
+
+    function metricToneClass(tone) {
+      return tone === 'warning' || tone === 'critical' ? ' tone-' + tone : tone === 'neutral' ? ' tone-neutral' : '';
+    }
+
+    function metricHtml(label, value, pct, tone, unit) {
+      const bar = typeof pct === 'number' && isFinite(pct)
+        ? '<span class="meter" aria-hidden="true"><i style="width:' + clampPct(pct) + '%"></i></span>'
+        : '';
+      return '<span class="metric' + metricToneClass(tone) + '"><span class="metric-label">' + esc(label) + '</span><span class="metric-value">' + esc(value) + (unit ? '<small>' + esc(unit) + '</small>' : '') + '</span>' + bar + '</span>';
+    }
+
+    function thirdMetric(m) {
+      if (typeof m.diskUsedPct === 'number' && isFinite(m.diskUsedPct)) {
+        return { label: 'Disco', value: fmtPct(m.diskUsedPct), unit: '%', pct: m.diskUsedPct, tone: diskTone(m.diskUsedPct) };
+      }
+      if (typeof m.cpuTempC === 'number' && isFinite(m.cpuTempC)) {
+        const tone = m.cpuTempC >= 95 ? 'critical' : m.cpuTempC >= 85 ? 'warning' : 'healthy';
+        return { label: 'Temp.', value: fmtPct(m.cpuTempC), unit: '°C', pct: clampPct(m.cpuTempC), tone };
+      }
+      if ((m.machineType || '') === 'vps' && typeof m.load1 === 'number') {
+        return { label: 'Carga 1m', value: m.load1.toFixed(2), unit: '', pct: null, tone: 'neutral' };
+      }
+      return { label: 'Disco', value: '—', unit: '', pct: null, tone: 'neutral' };
+    }
+
+    function machineCard(m) {
+      const sm = statusMeta(m.status);
+      const tm = typeMeta(m.machineType);
+      const local = isLocal(m);
+      const third = thirdMetric(m);
+      const scaling = m.scaling || {};
+      const action = scaling.action || 'optimal';
+      const title = scaling.title || 'Capacidad saludable';
+      const reason = scaling.reason || '';
+      return '<button type="button" class="machine-card status-' + esc(sm.tone) + (local ? ' is-local' : '') + '" data-mid="' + esc(m.machineId) + '" data-focus-key="card-' + esc(m.machineId) + '" onclick="openMachine(this.dataset.mid)">' +
+        '<span class="sr-only">Ver detalle de </span>' +
+        '<span class="card-head">' +
+          '<span class="machine-identity">' +
+            '<span class="machine-icon" aria-hidden="true">' + icon(tm.icon) + '</span>' +
+            '<span class="machine-text"><span class="machine-host"><span>' + esc(m.hostname) + '</span>' + (local ? '<span class="local-tag">Este equipo</span>' : '') + '</span><span class="machine-sub">' + esc(m.group || 'General') + ' · ' + esc(tm.label) + ' · ' + esc(osLabel(m.os)) + '</span></span>' +
+          '</span>' +
+          '<span class="status-chip ' + esc(sm.tone) + '"><span class="dot" aria-hidden="true"></span>' + esc(sm.label) + '</span>' +
+        '</span>' +
+        '<span class="metric-grid">' +
+          metricHtml('CPU', fmtPct(m.cpuPct), m.cpuPct, loadTone(m.cpuPct), '%') +
+          metricHtml('RAM', fmtPct(m.ramPct), m.ramPct, loadTone(m.ramPct), '%') +
+          metricHtml(third.label, third.value, third.pct, third.tone, third.unit) +
+        '</span>' +
+        '<span class="card-advice ' + esc(action) + '" title="' + esc(reason) + '">' + icon(ACTION_ICON[action] || 'info') + '<span>' + esc(title) + '</span></span>' +
+        '<span class="card-foot"><span class="card-process">' + icon('terminal') + esc(m.topProcess || 'sin proceso dominante') + '</span><span class="lastseen" data-seen="' + Number(m.lastSeenMs || 0) + '">—</span></span>' +
+        '</button>';
+    }
+
+    function renderGrid() {
+      const grid = $('grid');
+      const count = $('machineCount');
+      const machines = machinesForView();
+      if (count) count.textContent = String(machines.length);
+      if (!state.data) {
+        grid.innerHTML = '<div class="sk-card skeleton" aria-hidden="true"></div><div class="sk-card skeleton" aria-hidden="true"></div>';
+        return;
+      }
+      if (!machines.length) {
+        const all = state.data.machines || [];
+        const empty = !all.length
+          ? '<div class="empty-block">' + icon('server') + '<strong>Tu flota empieza con un nodo</strong><p>Agregá un servidor con el asistente o abrí BlackBox en esta laptop para verla acá.</p><button class="btn btn-primary btn-small" type="button" onclick="openWizard()">' + icon('plus') + 'Agregar servidor</button></div>'
+          : '<div class="empty-block">' + icon('filter') + '<strong>Sin nodos en este grupo</strong><p>Probá con otro filtro o volvé a “Todos”.</p><button class="btn btn-small" type="button" onclick="setGroup(\'Todos\')">Ver todos</button></div>';
+        grid.innerHTML = empty;
+        return;
+      }
+      grid.innerHTML = machines.map(machineCard).join('');
+    }
+
+    function renderPriorities() {
+      const el = $('priorities');
+      const count = $('priorityCount');
+      if (!state.data) {
+        el.innerHTML = '<div class="sk-block skeleton" aria-hidden="true"></div><div class="sk-block skeleton" aria-hidden="true"></div>';
+        if (count) count.textContent = '0';
+        return;
+      }
+      const machines = machinesForView();
+      const items = machines.filter((m) => {
+        const a = m.scaling && m.scaling.action;
+        return (a && a !== 'optimal') || m.status === 'critical' || m.status === 'warning';
+      }).slice().sort((a, b) => {
+        const rank = { critical: 0, warning: 1, healthy: 2, offline: 3 };
+        const score = (m) => (m.scaling && m.scaling.action && m.scaling.action !== 'optimal' ? 0 : 1) * 10 + (rank[m.status] == null ? 4 : rank[m.status]);
+        return score(a) - score(b) || String(a.hostname).localeCompare(String(b.hostname), 'es');
+      });
+      if (count) count.textContent = String(items.length);
+      if (!items.length) {
+        el.innerHTML = machines.length
+          ? '<div class="side-empty">' + icon('check-circle') + '<strong>Sin prioridades</strong><p>La flota está estable. No hay acciones recomendadas ahora.</p></div>'
+          : '<div class="side-empty">' + icon('radio') + '<strong>Todo tranquilo por acá</strong><p>Cuando haya algo para revisar, aparece en este panel.</p></div>';
+        return;
+      }
+      el.innerHTML = items.map((m) => {
+        const scaling = m.scaling || {};
+        const action = scaling.action || 'optimal';
+        const sm = statusMeta(m.status);
+        return '<button type="button" class="priority-item action-' + esc(action) + '" data-mid="' + esc(m.machineId) + '" data-focus-key="priority-' + esc(m.machineId) + '" onclick="openMachine(this.dataset.mid)">' +
+          '<span class="sr-only">Ver detalle de </span>' +
+          '<span class="priority-icon" aria-hidden="true">' + icon(ACTION_ICON[action] || (sm.tone === 'critical' ? 'octagon' : 'alert')) + '</span>' +
+          '<span class="priority-copy"><span class="priority-title">' + esc(scaling.title || sm.label) + '</span><span class="priority-meta">' + esc(m.hostname) + ' · ' + esc(sm.label) + '</span><p class="priority-reason">' + esc(scaling.reason || 'Revisá el estado de este nodo en su detalle.') + '</p></span>' +
+          '<span class="priority-chevron" aria-hidden="true">' + icon('chevron-right') + '</span>' +
+          '</button>';
+      }).join('');
+    }
+
+    function renderAnomalies() {
+      const el = $('anomalies');
+      const count = $('activityCount');
+      if (!state.data) {
+        el.innerHTML = '<div class="sk-block skeleton" aria-hidden="true"></div>';
+        if (count) count.textContent = '0';
+        return;
+      }
+      const all = state.data.anomalies || [];
+      const list = (state.activeGroup === 'Todos' ? all : all.filter((a) => (a.group || 'General') === state.activeGroup)).slice(0, 12);
+      if (count) count.textContent = String(list.length);
+      if (!list.length) {
+        el.innerHTML = '<div class="side-empty">' + icon('check-circle') + '<strong>Sin actividad reciente</strong><p>Cuando un nodo reporte una anomalía, la vas a ver acá.</p></div>';
+        return;
+      }
+      el.innerHTML = list.map((a) => {
+        const sev = severityMeta(a.severity);
+        return '<button type="button" class="activity-item" data-mid="' + esc(a.machineId) + '" data-focus-key="activity-' + esc(a.machineId) + '-' + esc(a.ts) + '" onclick="openMachine(this.dataset.mid)">' +
+          '<span class="sr-only">Ver detalle de </span>' +
+          '<span class="activity-dot ' + esc(sev.tone) + '" aria-hidden="true"></span>' +
+          '<span class="activity-copy"><span class="activity-message">' + esc(a.message) + '</span>' +
+          '<span class="activity-meta"><span class="sev-label ' + esc(sev.tone) + '">' + esc(sev.label) + '</span><strong>' + esc(a.hostname) + '</strong><span>' + esc(kindLabel(a.kind)) + '</span><span data-seen="' + Number(a.ts || 0) + '">—</span></span></span>' +
+          '</button>';
+      }).join('');
+    }
+
+    function setGroup(group) {
+      state.activeGroup = group;
+      renderFilters();
+      renderTopology();
+      renderGrid();
+      renderPriorities();
+      renderAnomalies();
+      requestAnimationFrame(drawTopologyLines);
+    }
+
+    function updateFocusKey() {
+      const active = document.activeElement;
+      if (active && active.dataset && active.dataset.focusKey) state.focusKey = active.dataset.focusKey;
+    }
+
+    function restoreFocusKey() {
+      if (!state.focusKey || state.selectedId || state.wizard.open || state.tour.open) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && document.contains(active)) return;
+      const key = state.focusKey;
+      const selector = '[data-focus-key="' + (window.CSS && CSS.escape ? CSS.escape(key) : key) + '"]';
+      const el = document.querySelector(selector);
+      if (el && typeof el.focus === 'function') {
+        el.focus({ preventScroll: true });
+      }
+    }
+
+    function renderAll(options) {
+      const opts = options || {};
+      if (!opts.skipFocusCapture) updateFocusKey();
+      renderErrorBanner();
+      renderOverview();
+      renderFilters();
+      renderTopology();
+      renderGrid();
+      renderPriorities();
+      renderAnomalies();
+      if (state.selectedId) renderDrawer(); else hideDrawerDom();
+      updateAges();
+      checkWizardConnection();
+      syncTourHighlight();
+      if (!opts.skipFocusRestore) restoreFocusKey();
+    }
+
+    function buildBarToneClass(tone) {
+      return tone === 'warning' || tone === 'critical' ? ' tone-' + tone : '';
+    }
+
+    function hourlyChartHtml(m) {
+      const raw = Array.isArray(m.hourlyAvgCpu) && m.hourlyAvgCpu.length === 24 ? m.hourlyAvgCpu : new Array(24).fill(0);
+      const hours = raw.map((v) => (typeof v === 'number' && isFinite(v) ? v : 0));
+      const max = Math.max.apply(null, hours.concat([0]));
+      const peak = (m.peakHourUtc == null ? null : Number(m.peakHourUtc));
+      const count = Number(m.sampleCount || 0);
+      const enough = count >= 10 && max > 0;
+      const hasData = hours.some((v) => v > 0);
+      let note;
+      if (!hasData) note = '<span class="chart-pill muted">Sin datos todavía</span>';
+      else if (!enough) note = '<span class="chart-pill muted">Línea base · ' + count + ' ' + plural(count, 'muestra', 'muestras') + '</span>';
+      else if (peak != null && isFinite(peak)) note = '<span class="chart-pill">Pico ' + String(peak).padStart(2, '0') + ':00 UTC</span>';
+      else note = '<span class="chart-pill muted">Sin pico definido</span>';
+      const summary = hasData
+        ? 'CPU promedio por hora UTC. ' + (peak != null ? 'Pico a las ' + String(peak).padStart(2, '0') + ':00 UTC con ' + fmtPct(hours[peak]) + '%.' : 'Sin pico definido.')
+        : 'Todavía no hay muestras suficientes para el gráfico por hora.';
+      const bars = hours.map((v, h) => {
+        const height = v <= 0 || max <= 0 ? 0 : Math.max(4, Math.round((v / max) * 100));
+        const cls = 'hour-bar' + (v <= 0 ? ' zero' : '') + (enough && h === peak ? ' peak' : '');
+        return '<span class="' + cls + '" style="height:' + (v <= 0 ? 2 : height) + '%" title="' + String(h).padStart(2, '0') + ':00 UTC · ' + fmtPct(v) + '% CPU promedio"></span>';
+      }).join('');
+      return '<div class="drawer-section-head"><h3 class="section-label">CPU promedio por hora (UTC)</h3>' + note + '</div>' +
+        '<div class="hour-chart"><div class="hour-bars" role="img" aria-label="' + esc(summary) + '">' + bars + '</div>' +
+        '<div class="hour-axis" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div></div>';
+    }
+
+    function drawerMetricTile(label, value, sub, barPct, tone) {
+      const cls = 'tile' + (tone && tone !== 'neutral' ? ' tone-' + tone : '');
+      return '<div class="' + cls + '"><span class="tile-label">' + esc(label) + '</span><span class="tile-value">' + esc(value) + '</span>' +
+        (typeof barPct === 'number' && isFinite(barPct) ? '<span class="meter" aria-hidden="true"><i style="width:' + clampPct(barPct) + '%"></i></span>' : '') +
+        (sub ? '<span class="tile-sub">' + esc(sub) + '</span>' : '') + '</div>';
+    }
+
+    function drawerHtml(m) {
+      const sm = statusMeta(m.status);
+      const tm = typeMeta(m.machineType);
+      const local = isLocal(m);
+      const scaling = m.scaling || {};
+      const action = scaling.action || 'optimal';
+      const title = scaling.title || 'Capacidad saludable';
+      const reason = scaling.reason || 'Sin recomendaciones pendientes.';
+      const ramUsed = Number(m.ramUsedMb || 0);
+      const ramTotal = Number(m.ramTotalMb || 0);
+      const ramSub = ramTotal > 0
+        ? fmtMb(ramUsed) + ' de ' + fmtMb(ramTotal)
+        : (ramUsed > 0 ? fmtMb(ramUsed) + ' usados' : '');
+      const metrics = [
+        drawerMetricTile('CPU', fmtPct(m.cpuPct) + ' %', m.machineType === 'vps' ? 'vCPU del nodo' : 'Uso actual del procesador', m.cpuPct, loadTone(m.cpuPct)),
+        drawerMetricTile('RAM', fmtPct(m.ramPct) + ' %', ramSub, m.ramPct, loadTone(m.ramPct)),
+        drawerMetricTile('Disco raíz', typeof m.diskUsedPct === 'number' ? fmtPct(m.diskUsedPct) + ' %' : '—', typeof m.diskUsedPct === 'number' ? 'Espacio usado' : 'Sin lectura de disco', m.diskUsedPct, diskTone(m.diskUsedPct))
+      ];
+      if (typeof m.cpuTempC === 'number' && isFinite(m.cpuTempC)) {
+        const tempTone = m.cpuTempC >= 95 ? 'critical' : m.cpuTempC >= 85 ? 'warning' : 'healthy';
+        metrics.push(drawerMetricTile('Temperatura', fmtPct(m.cpuTempC) + ' °C', 'CPU', clampPct(m.cpuTempC), tempTone));
+      }
+      if ((m.machineType || '') === 'vps' || (typeof m.load1 === 'number' && m.load1 > 0)) {
+        metrics.push(drawerMetricTile('Carga 1 min', fmtNum(m.load1, 2), 'Promedio de 1 minuto', null, 'neutral'));
+      }
+      metrics.push('<div class="tile wide"><span class="tile-label">Tráfico de disco</span><span class="tile-value text">' + fmtNum(m.diskReadMbS, 1) + ' MB/s lectura · ' + fmtNum(m.diskWriteMbS, 1) + ' MB/s escritura</span></div>');
+      metrics.push('<div class="tile wide"><span class="tile-label">Proceso principal</span><span class="tile-value text">' + esc(m.topProcess || 'Sin proceso dominante') + '</span></div>');
+
+      const hotspots = Array.isArray(m.storageHotspots) ? m.storageHotspots.slice(0, 8) : [];
+      let hotspotsHtml = '';
+      if (hotspots.length) {
+        const maxUsed = Math.max(100, Number(hotspots[0].usedMb) || 100);
+        hotspotsHtml = '<section class="drawer-section"><div class="drawer-section-head"><h3 class="section-label">Dónde se ocupa el disco</h3><span class="chart-pill muted">Solo lectura</span></div><div class="hotspot-list">' +
+          hotspots.map((h) => {
+            const used = Number(h.usedMb) || 0;
+            const pct = Math.max(2, Math.min(100, Math.round((used / maxUsed) * 100)));
+            const size = used >= 1024 ? (used / 1024).toFixed(1) + ' GB' : Math.round(used) + ' MB';
+            return '<div class="hotspot-row"><div class="hotspot-head"><span>' + esc(h.path) + '</span><strong>' + size + '</strong></div><div class="hotspot-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div></div>';
+          }).join('') + '</div></section>';
+      }
+
+      const anomalies = ((state.data && state.data.anomalies) || []).filter((a) => a.machineId === m.machineId).slice(0, 10);
+      let anomaliesHtml = '';
+      if (anomalies.length) {
+        anomaliesHtml = '<div class="drawer-anomalies">' + anomalies.map((a) => {
+          const sev = severityMeta(a.severity);
+          return '<div class="drawer-anomaly"><span class="dot ' + esc(sev.tone) + '" aria-hidden="true"></span><div><strong>' + esc(sev.label) + ' · ' + esc(kindLabel(a.kind)) + '</strong><div>' + esc(a.message) + '</div><span class="meta" data-seen="' + Number(a.ts || 0) + '">—</span></div></div>';
+        }).join('') + '</div>';
+      } else {
+        anomaliesHtml = '<div class="empty-inline">Sin anomalías registradas para este nodo.</div>';
+      }
+
+      return '<div class="drawer-top">' +
+          '<div class="drawer-heading">' +
+            '<p class="drawer-eyebrow">' + icon(tm.icon) + '<span>' + esc(tm.label) + ' / ' + esc(m.group || 'General') + '</span></p>' +
+            '<div class="drawer-title-row"><h2 id="drawerTitle">' + esc(m.hostname) + '</h2>' + (local ? '<span class="local-tag">Este equipo</span>' : '') + '</div>' +
+            '<p class="drawer-sub">' + esc(osLabel(m.os)) + ' · actualizado <span data-seen="' + Number(m.lastSeenMs || 0) + '">—</span></p>' +
+          '</div>' +
+          '<div class="drawer-actions"><span class="status-chip ' + esc(sm.tone) + '"><span class="dot" aria-hidden="true"></span>' + esc(sm.label) + '</span><button type="button" class="icon-btn" id="drawerClose" aria-label="Cerrar detalle" onclick="closeDrawer()">' + icon('x') + '</button></div>' +
+        '</div>' +
+        '<div class="drawer-body">' +
+          '<div class="advice-card ' + esc(action) + '">' + icon(ACTION_ICON[action] || 'info') + '<div><span class="kicker">Recomendación</span><strong>' + esc(title) + '</strong><p>' + esc(reason) + '</p></div></div>' +
+          '<section class="drawer-section"><h3 class="section-label">Métricas ahora</h3><div class="drawer-metrics">' + metrics.join('') + '</div></section>' +
+          '<section class="drawer-section">' + hourlyChartHtml(m) + '</section>' +
+          hotspotsHtml +
+          '<section class="drawer-section"><h3 class="section-label">Anomalías de este nodo (' + anomalies.length + ')</h3>' + anomaliesHtml + '</section>' +
+        '</div>';
+    }
+
+    function hideDrawerDom() {
+      const bg = $('drawerBg');
+      if (bg && !bg.hidden) bg.hidden = true;
+      if (!state.wizard.open) document.body.classList.remove('no-scroll');
+    }
+
+    function renderDrawer() {
+      const content = $('drawerContent');
+      const drawer = $('drawer');
+      const bg = $('drawerBg');
+      if (!content || !drawer || !bg) return;
+      if (!state.selectedId) { hideDrawerDom(); return; }
+      const m = machineById(state.selectedId);
+      if (!m) { state.selectedId = null; hideDrawerDom(); return; }
+      const prevScroll = drawer.scrollTop;
+      const activeId = document.activeElement && document.activeElement.id;
+      content.innerHTML = drawerHtml(m);
+      drawer.scrollTop = prevScroll;
+      bg.hidden = false;
+      document.body.classList.add('no-scroll');
+      if (activeId === 'drawerClose') {
+        const btn = $('drawerClose');
+        if (btn) btn.focus({ preventScroll: true });
+      }
+    }
+
+    function openMachine(id) {
+      const m = machineById(id);
+      if (!m) return;
+      if (state.wizard.open) closeWizard();
+      const active = document.activeElement;
+      state.drawerTriggerKey = active && active.dataset && active.dataset.focusKey
+        ? active.dataset.focusKey
+        : (state.focusKey || ('card-' + id));
+      state.selectedId = id;
+      renderDrawer();
+      updateAges();
+      requestAnimationFrame(() => {
+        const drawer = $('drawer');
+        const close = $('drawerClose');
+        if (close) close.focus({ preventScroll: true });
+        else if (drawer) drawer.focus({ preventScroll: true });
+      });
+    }
+
+    function closeDrawer() {
+      const triggerKey = state.drawerTriggerKey;
+      state.selectedId = null;
+      hideDrawerDom();
+      if (triggerKey) {
+        const el = document.querySelector('[data-focus-key="' + (window.CSS && CSS.escape ? CSS.escape(triggerKey) : triggerKey) + '"]');
+        if (el) el.focus({ preventScroll: true });
+      }
+    }
+
+    /* ---------------- Wizard ---------------- */
+    function wizardCommand() {
+      const w = state.wizard;
+      const group = w.group.trim() || 'General';
+      const sh = (value) => '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$').replace(/`/g, '\\`') + '"';
+      return 'BLACKBOX_GROUP=' + sh(group) + ' BLACKBOX_MACHINE_TYPE=' + sh(w.type) + ' BLACKBOX_HUB_URL=' + sh(w.url.trim()) + ' BLACKBOX_HUB_TOKEN="TU_TOKEN" blackboxd';
+    }
+
+    function wizardStepHtml() {
+      const w = state.wizard;
+      if (w.step === 1) {
+        const opt = (type, title, desc, iconName) => '<button type="button" class="type-option" data-type="' + type + '" aria-pressed="' + (w.type === type ? 'true' : 'false') + '" onclick="selectWizardType(\'' + type + '\')">' + icon(iconName) + '<span class="type-copy"><strong>' + title + '</strong><span>' + desc + '</span></span></button>';
+        return '<div class="wizard-body">' +
+          '<h3>¿Qué vas a conectar?</h3><p>El tipo de equipo ajusta cómo el hub interpreta su capacidad y sus métricas.</p>' +
+          '<div class="type-options" role="group" aria-label="Tipo de equipo">' +
+            opt('vps', 'VPS / Cloud', 'Hetzner, AWS, KVM', 'server') +
+            opt('desktop', 'Escritorio', 'PC fija o workstation', 'monitor') +
+            opt('laptop', 'Laptop', 'Portátil con batería', 'laptop') +
+          '</div>' +
+          '<div class="modal-actions"><button type="button" class="btn btn-quiet" onclick="closeWizard()">Cancelar</button><span class="right"><button type="button" class="btn btn-primary" onclick="wizardNext()">Continuar ' + icon('arrow-right') + '</button></span></div>' +
+        '</div>';
+      }
+      if (w.step === 2) {
+        const localUrl = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(w.url.trim());
+        return '<div class="wizard-body">' +
+          '<h3>Ubicá el equipo</h3><p>Usá el grupo para ordenar la flota por cliente, producto o servicio. La URL es la dirección de ingesta de este hub.</p>' +
+          '<div class="field">' +
+            '<label for="wizGroup">Grupo</label>' +
+            '<input class="input" id="wizGroup" type="text" maxlength="60" autocomplete="off" placeholder="Ej: Mis Laptops" value="' + esc(w.group) + '" oninput="wizardInput(\'group\', this.value)" aria-invalid="' + (w.errors.group ? 'true' : 'false') + '" aria-describedby="wizGroupHint' + (w.errors.group ? ' wizGroupError' : '') + '" />' +
+            '<p class="hint" id="wizGroupHint">Se usa como etiqueta y filtro en la vista principal. Si lo dejás vacío, va a “General”.</p>' +
+            (w.errors.group ? '<p class="field-error" id="wizGroupError" role="alert">' + esc(w.errors.group) + '</p>' : '') +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="wizUrl">URL de ingesta del hub</label>' +
+            '<input class="input mono' + (w.errors.url ? ' invalid' : '') + '" id="wizUrl" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="http://192.168.1.20:47822/ingest" value="' + esc(w.url) + '" oninput="wizardInput(\'url\', this.value)" aria-invalid="' + (w.errors.url ? 'true' : 'false') + '" aria-describedby="wizUrlHint' + (w.errors.url ? ' wizUrlError' : '') + '" />' +
+            '<p class="hint" id="wizUrlHint">El servidor remoto tiene que poder llegar a esta dirección.</p>' +
+            (localUrl ? '<p class="field-warning">' + icon('alert') + '<span>Estás usando localhost. Un servidor remoto no puede llegar a esa dirección: reemplazala por la IP o hostname de este equipo en la red (por ejemplo <span class="num">http://192.168.x.x:47822/ingest</span>).</span></p>' : '') +
+            (w.errors.url ? '<p class="field-error" id="wizUrlError" role="alert">' + esc(w.errors.url) + '</p>' : '') +
+          '</div>' +
+          '<div class="modal-actions"><button type="button" class="btn btn-quiet" onclick="wizardBack()">' + icon('arrow-left') + ' Atrás</button><span class="right"><button type="button" class="btn btn-primary" onclick="wizardNext()">Generar comando ' + icon('arrow-right') + '</button></span></div>' +
+        '</div>';
+      }
+      const newMachine = w.newMachine;
+      const radar = newMachine
+        ? '<div class="radar connected" id="wizRadar"><span class="pulse" aria-hidden="true"></span><span>Nodo conectado: <strong>' + esc(newMachine.hostname) + '</strong>. Ya podés verlo en la vista principal.</span></div>'
+        : '<div class="radar" id="wizRadar"><span class="pulse" aria-hidden="true"></span><span>Esperando el primer latido de tu servidor…</span></div>';
+      return '<div class="wizard-body">' +
+        '<h3>Ejecutá este comando en el servidor</h3><p>Pegalo en la terminal SSH del equipo remoto. El token no se muestra acá por seguridad: reemplazá <span class="num">TU_TOKEN</span> por el mismo secreto con el que corre este hub.</p>' +
+        '<div class="cmd-wrap"><div class="cmd-bar"><span>Comando para el servidor</span><button type="button" class="btn btn-small" id="copyBtn" onclick="copyCommand()">' + icon('copy') + '<span id="copyLabel">Copiar comando</span></button></div><pre class="cmd-box" id="wizCmd" tabindex="0">' + esc(wizardCommand()) + '</pre></div>' +
+        '<ul class="cmd-notes"><li>' + icon('check') + '<span>Necesitás <span class="num">blackboxd</span> instalado en el servidor remoto.</span></li><li>' + icon('check') + '<span>El comando no guarda llaves SSH ni secretos en este navegador.</span></li></ul>' +
+        radar +
+        '<div class="modal-actions"><button type="button" class="btn btn-quiet" onclick="wizardBack()">' + icon('arrow-left') + ' Atrás</button><span class="right"><button type="button" class="btn btn-primary" onclick="closeWizard()">Finalizar</button></span></div>' +
+      '</div>';
+    }
+
+    function renderWizard() {
+      const content = $('wizardContent');
+      const bg = $('wizardBg');
+      if (!content || !bg) return;
+      const w = state.wizard;
+      const stepLabel = (n, label) => '<span class="wstep ' + (w.step === n ? 'active' : w.step > n ? 'done' : '') + '"' + (w.step === n ? ' aria-current="step"' : '') + '><span class="wstep-num">' + (w.step > n ? icon('check') : n) + '</span><span>' + label + '</span></span>';
+      content.innerHTML = '<div class="modal-top"><div><h2 id="wizardTitle">Agregar servidor</h2><p>Conectá otro equipo al hub en tres pasos.</p></div><button type="button" class="icon-btn" aria-label="Cerrar asistente" onclick="closeWizard()">' + icon('x') + '</button></div>' +
+        '<div class="wizard-steps" aria-label="Progreso del asistente">' +
+          stepLabel(1, 'Equipo') + '<span class="wstep-line ' + (w.step > 1 ? 'done' : '') + '"></span>' +
+          stepLabel(2, 'Ubicación') + '<span class="wstep-line ' + (w.step > 2 ? 'done' : '') + '"></span>' +
+          stepLabel(3, 'Comando') +
+        '</div>' + wizardStepHtml();
+      bg.hidden = false;
+      document.body.classList.add('no-scroll');
+      updateAges();
+    }
+
+    function openWizard() {
+      if (state.tour.open) endTour();
+      if (state.selectedId) closeDrawer();
+      const machines = (state.data && state.data.machines) || [];
+      state.wizard = {
+        open: true,
+        step: 1,
+        type: 'vps',
+        group: state.activeGroup !== 'Todos' ? state.activeGroup : '',
+        url: window.location.origin + '/ingest',
+        errors: {},
+        baselineIds: new Set(machines.map((m) => m.machineId)),
+        newMachine: null,
+        openedAt: Date.now()
+      };
+      renderWizard();
+      requestAnimationFrame(() => {
+        const first = document.querySelector('#wizard .type-option[data-type="vps"]');
+        if (first) first.focus({ preventScroll: true });
+        else { const w = $('wizard'); if (w) w.focus({ preventScroll: true }); }
+      });
+    }
+
+    function closeWizard() {
+      state.wizard.open = false;
+      const bg = $('wizardBg');
+      if (bg) bg.hidden = true;
+      if (!state.selectedId) document.body.classList.remove('no-scroll');
+      const btn = $('btnAddServer');
+      if (btn) btn.focus({ preventScroll: true });
+    }
+
+    function selectWizardType(type) {
+      state.wizard.type = type;
+      document.querySelectorAll('#wizard .type-option').forEach((btn) => btn.setAttribute('aria-pressed', btn.dataset.type === type ? 'true' : 'false'));
+    }
+
+    function wizardInput(key, value) {
+      state.wizard[key] = value;
+      const urlField = $('wizUrl');
+      if (key === 'url' && urlField) {
+        const localUrl = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(value.trim());
+        const hint = $('wizUrlHint');
+        const existing = urlField.parentElement.querySelector('.field-warning');
+        if (localUrl && !existing) {
+          const p = document.createElement('p');
+          p.className = 'field-warning';
+          p.innerHTML = icon('alert') + '<span>Estás usando localhost. Un servidor remoto no puede llegar a esa dirección: reemplazala por la IP o hostname de este equipo en la red (por ejemplo <span class="num">http://192.168.x.x:47822/ingest</span>).</span>';
+          if (hint) hint.insertAdjacentElement('afterend', p);
+        } else if (!localUrl && existing) {
+          existing.remove();
+        }
+      }
+    }
+
+    function wizardValidateStep2() {
+      const errors = {};
+      const group = state.wizard.group.trim();
+      if (group.length > 60) errors.group = 'Usá un nombre de grupo de hasta 60 caracteres.';
+      const url = state.wizard.url.trim();
+      let validUrl = false;
+      try {
+        const parsed = new URL(url);
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) validUrl = true;
+      } catch (_) {}
+      if (!url) errors.url = 'Ingresá la URL de ingesta del hub.';
+      else if (!validUrl) errors.url = 'Usá una URL válida que empiece con http:// o https://.';
+      state.wizard.errors = errors;
+      return Object.keys(errors).length === 0;
+    }
+
+    function wizardNext() {
+      const w = state.wizard;
+      if (w.step === 1) {
+        w.step = 2;
+        w.errors = {};
+        renderWizard();
+        requestAnimationFrame(() => { const input = $('wizGroup'); if (input) input.focus({ preventScroll: true }); });
+        return;
+      }
+      if (w.step === 2) {
+        if (!wizardValidateStep2()) { renderWizard(); focusWizardError(); return; }
+        w.step = 3;
+        w.newMachine = null;
+        renderWizard();
+        requestAnimationFrame(() => { const cmd = $('wizCmd'); if (cmd) { cmd.focus({ preventScroll: true }); } });
+        checkWizardConnection();
+        return;
+      }
+      closeWizard();
+    }
+
+    function focusWizardError() {
+      const target = state.wizard.errors.group ? $('wizGroup') : state.wizard.errors.url ? $('wizUrl') : null;
+      if (target) requestAnimationFrame(() => target.focus({ preventScroll: true }));
+    }
+
+    function wizardBack() {
+      const w = state.wizard;
+      if (w.step > 1) {
+        w.step -= 1;
+        w.errors = {};
+        renderWizard();
+        requestAnimationFrame(() => {
+          const target = w.step === 1 ? document.querySelector('#wizard .type-option[aria-pressed="true"]') : $('wizGroup');
+          if (target) target.focus({ preventScroll: true });
+        });
+      }
+    }
+
+    function checkWizardConnection() {
+      const w = state.wizard;
+      if (!w.open || w.step !== 3 || !state.data) return;
+      const machines = state.data.machines || [];
+      const fresh = machines.find((m) => !w.baselineIds.has(m.machineId));
+      const radar = $('wizRadar');
+      if (!radar) return;
+      if (fresh) {
+        if (!w.newMachine) { w.newMachine = fresh; }
+        radar.classList.add('connected');
+        radar.innerHTML = '<span class="pulse" aria-hidden="true"></span><span>Nodo conectado: <strong>' + esc(fresh.hostname) + '</strong>. Ya podés verlo en la vista principal.</span>';
+      } else if (!w.newMachine) {
+        radar.classList.remove('connected');
+        radar.innerHTML = '<span class="pulse" aria-hidden="true"></span><span>Esperando el primer latido de tu servidor…</span>';
+      }
+    }
+
+    async function copyCommand() {
+      const el = $('wizCmd');
+      if (!el) return;
+      const text = el.textContent || '';
+      let copied = false;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
+      } catch (_) {}
+      if (!copied) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          copied = document.execCommand('copy');
+        } catch (_) {
+          copied = false;
+        }
+      }
+      if (copied) {
+        const label = $('copyLabel');
+        const btn = $('copyBtn');
+        if (label) label.textContent = 'Copiado';
+        if (btn) btn.classList.add('btn-primary');
+        showToast('Comando copiado al portapapeles.');
+        setTimeout(() => {
+          if (label) label.textContent = 'Copiar comando';
+          if (btn) btn.classList.remove('btn-primary');
+        }, 1800);
+      } else {
+        showToast('No se pudo copiar solo. El texto quedó seleccionado.');
+      }
+    }
+
+    /* ---------------- Tour ---------------- */
+    function clearTourHighlight() {
+      document.querySelectorAll('.tour-highlight').forEach((el) => el.classList.remove('tour-highlight'));
+    }
+    function syncTourHighlight() {
+      clearTourHighlight();
+      if (!state.tour.open) return;
+      const step = TOUR_STEPS[state.tour.index];
+      if (!step) return;
+      const el = $(step.el);
+      if (el) el.classList.add('tour-highlight');
+    }
+    function startTour() {
+      if (state.wizard.open) closeWizard();
+      if (state.selectedId) closeDrawer();
+      state.tour = { open: true, index: 0 };
+      renderTour();
+    }
+    function endTour() {
+      state.tour.open = false;
+      clearTourHighlight();
+      const bar = $('tourBar');
+      if (bar) { bar.hidden = true; bar.innerHTML = ''; }
+    }
+    function tourNext() {
+      if (state.tour.index >= TOUR_STEPS.length - 1) { endTour(); return; }
+      state.tour.index += 1;
+      renderTour();
+    }
+    function tourPrev() {
+      if (state.tour.index > 0) { state.tour.index -= 1; renderTour(); }
+    }
+    function renderTour() {
+      if (!state.tour.open) return;
+      const step = TOUR_STEPS[state.tour.index];
+      const bar = $('tourBar');
+      if (!step || !bar) return;
+      clearTourHighlight();
+      const el = $(step.el);
+      if (el) {
+        el.classList.add('tour-highlight');
+        try { el.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' }); } catch (_) {}
+      }
+      const dots = TOUR_STEPS.map((_, i) => '<span class="tour-dot' + (i === state.tour.index ? ' on' : '') + '"></span>').join('');
+      bar.innerHTML =
+        '<div class="tour-head">' + icon(step.icon) + '<span class="tour-step">' + (state.tour.index + 1) + ' / ' + TOUR_STEPS.length + '</span><button type="button" class="icon-btn icon-btn-small" aria-label="Cerrar tour" onclick="endTour()">' + icon('x') + '</button></div>' +
+        '<h3 id="tourTitle">' + esc(step.title) + '</h3><p>' + esc(step.text) + '</p>' +
+        '<div class="tour-foot"><div class="tour-dots" aria-hidden="true">' + dots + '</div><div class="tour-btns">' +
+          '<button type="button" class="btn btn-quiet btn-small" onclick="endTour()">Saltar</button>' +
+          (state.tour.index > 0 ? '<button type="button" class="btn btn-small" onclick="tourPrev()" aria-label="Paso anterior">' + icon('arrow-left') + '</button>' : '') +
+          '<button type="button" class="btn btn-primary btn-small" onclick="tourNext()">' + (state.tour.index === TOUR_STEPS.length - 1 ? 'Listo' : 'Siguiente ' + icon('arrow-right')) + '</button>' +
+        '</div></div>';
+      bar.hidden = false;
+    }
+
+    /* ---------------- Toast / loading / keyboard / refresh ---------------- */
+    let toastTimer = null;
+    function showToast(message) {
+      const el = $('toast');
+      if (!el) return;
+      el.textContent = message;
+      el.hidden = false;
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+    }
+
+    function setRefreshSpin(spin) {
+      const btn = $('btnRefresh');
+      if (btn) btn.classList.toggle('spinning', !!spin);
+    }
+
+    function isFocusableVisible(el) {
+      if (!el || el.disabled || el.hidden) return false;
+      const style = window.getComputedStyle(el);
+      if (style.visibility === 'hidden' || style.display === 'none') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 || rect.height > 0;
+    }
+
+    function trapFocus(event, container) {
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(isFocusableVisible);
+      if (!focusable.length) { event.preventDefault(); container.focus(); return; }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === container)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        if (state.wizard.open) { closeWizard(); event.preventDefault(); return; }
+        if (state.selectedId) { closeDrawer(); event.preventDefault(); return; }
+        if (state.tour.open) { endTour(); event.preventDefault(); return; }
+      }
+      if (state.wizard.open) {
+        const wizard = $('wizard');
+        if (wizard) trapFocus(event, wizard);
+      } else if (state.selectedId) {
+        const drawer = $('drawer');
+        if (drawer) trapFocus(event, drawer);
+      }
+    });
+
+    function focusKeyFromEvent(event) {
+      const el = event.target && event.target.closest ? event.target.closest('[data-focus-key]') : null;
+      return el ? el.dataset.focusKey : null;
+    }
+
+    async function refresh(manual) {
+      if (state.refreshBusy) return;
+      state.refreshBusy = true;
+      if (manual) { setRefreshSpin(true); state.focusKey = focusKeyFromEvent({ target: document.activeElement }); }
+      try {
+        const res = await fetch('/api/fleet', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        state.data = data;
+        state.loading = false;
+        state.error = null;
+        state.lastFetchAt = Date.now();
+        if (state.selectedId && !(data.machines || []).some((m) => m.machineId === state.selectedId)) state.selectedId = null;
+        const signature = JSON.stringify({ machines: data.machines || [], anomalies: data.anomalies || [], localMachineId: data.localMachineId || null });
+        if (signature !== state.signature) {
+          state.signature = signature;
+          renderAll({ skipFocusCapture: !manual });
+        } else {
+          renderErrorBanner();
+          checkWizardConnection();
+          renderOverview();
+          if (state.selectedId) renderDrawer();
+          updateAges();
+        }
+      } catch (err) {
+        state.loading = false;
+        const raw = err && err.message ? err.message : 'Error de conexión';
+        state.error = /failed to fetch|networkerror|load failed/i.test(raw) ? 'No se pudo conectar con el hub' : raw;
+        renderErrorBanner();
+        renderLiveChip();
+        if (!state.data) { renderOverview(); renderLoadFailure(); }
+      } finally {
+        state.refreshBusy = false;
+        if (manual) { setRefreshSpin(false); restoreFocusKey(); }
+      }
+    }
+
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { drawTopologyLines(); }, 80);
+    });
+    window.addEventListener('load', () => {
+      requestAnimationFrame(drawTopologyLines);
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => requestAnimationFrame(drawTopologyLines));
+    });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(false); });
+    document.addEventListener('focusin', (event) => {
+      const el = event.target && event.target.closest ? event.target.closest('[data-focus-key]') : null;
+      if (el) state.focusKey = el.dataset.focusKey;
+    });
+    document.addEventListener('click', (event) => {
+      const card = event.target && event.target.closest ? event.target.closest('[data-focus-key]') : null;
+      if (card) state.focusKey = card.dataset.focusKey;
+    });
+
+    // Initial paint + live loop.
+    renderLiveChip();
+    renderErrorBanner();
+    updateAges();
+    refresh(false);
+    setInterval(() => refresh(false), 2000);
+    setInterval(updateAges, 1000);
+  </script>
+</body>
+</html>

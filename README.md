@@ -62,7 +62,7 @@ Task Manager tells you what is happening *now*. BlackBox tells you what happened
 | **Hermes Agent + Telegram** | On new anomalies or post-mortems BlackBox sends a signed loopback webhook to Hermes Agent, which investigates with the MCP tools, answers on Telegram, and records what is normal. |
 | **Visual Forensic Reports** | One-click printable HTML/PDF forensic report with the BlackBox logo, KPI sensor cards, inline SVG Top-8 CPU process bar chart, anomaly log, and SHA-256 integrity seal. |
 | **Widget HUD & OBS Overlay** | Draggable floating micro-HUD with click-through pin mode for gaming/desktop, plus a transparent OBS Browser Source (`http://127.0.0.1:47821/overlay`) for streamers. |
-| **Linux / VPS Guard (`blackboxd`)** | Standalone headless daemon (~5 MB RAM, zero GUI/Tokio) with OOM Killer detection, SSH brute-force detection, crypto-mining guard, terminal `--status` / `--report` commands, and built-in `--hub` Fleet Dashboard. |
+| **Linux / VPS Guard (`blackboxd`)** | Standalone headless daemon (~5 MB RAM, zero GUI/Tokio) with OOM Killer detection, SSH brute-force detection, crypto-mining guard, terminal `--status` / `--report` commands, and a built-in `--hub` Fleet Dashboard (fleet map, node drawer, scaling advisor, guided tour, and automatic local Windows node). |
 | **1-Minute Alerts & AI MCP** | Universal `BLACKBOX_WEBHOOK_URL` (ntfy.sh, Discord, Telegram) plus a loopback MCP server (`127.0.0.1:47821/mcp`) compatible with Hermes, Claude Code, Cursor, Codex, Gemini CLI, and OpenCode. |
 | **Tiny footprint** | Release build minimized to tray, measured on Windows 11 x64 over 10 minutes: **0.34 % avg CPU**, **8.66 MB avg / 10.33 MB peak working set**, **0 WebView2 processes** while closed. |
 | **Bilingual UI** | Interface in **English** or **Spanish**, switched instantly from Settings, remembered on the device; the tray menu follows the selected language. |
@@ -124,6 +124,7 @@ cargo build --release
   ```bash
   BLACKBOX_HUB_URL=http://<HUB-IP>:47822/ingest BLACKBOX_HUB_TOKEN=my-secret blackboxd
   ```
+  The Fleet Hub dashboard is self-contained (bundled fonts, works offline on your LAN): fleet map, node drawer with hourly CPU/storage hotspots, priorities, activity feed, 3-step add-server wizard, and guided tour. When `blackboxd --hub` runs on Windows next to the BlackBox desktop app, the local laptop/desktop is added automatically from its read-only SQLite database (`BLACKBOX_HUB_LOCAL_GROUP`, `BLACKBOX_HUB_LOCAL_TYPE`, optional `BLACKBOX_HUB_LOCAL_DB`); remote nodes keep pushing to `/ingest`. Use `BLACKBOX_HUB_BIND=0.0.0.0` for LAN access and keep `BLACKBOX_HUB_TOKEN` secret.
 
 ### Phone & Chat Alerts in 1 Minute (Zero Setup)
 

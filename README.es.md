@@ -131,6 +131,8 @@ Desde WSL2, `127.0.0.1` solo llega a Windows con redes en modo espejo (`networki
 
 Despliega tu propio panel de flota privado y PWA instalable en Cloudflare Workers + D1 (nivel gratuito) y envía latidos desde uno o más daemons de VPS. Consulta [`hub/README.md`](hub/README.md) para el despliegue en 3 pasos (`wrangler d1 create` → `schema.sql` → `wrangler deploy`), la API de ingesta y el endpoint MCP de flota.
 
+También podés autoalojar el hub local con `blackboxd --hub` (`http://127.0.0.1:47822`, o `BLACKBOX_HUB_BIND=0.0.0.0` para la LAN) con dashboard autocontenido, mapa de flota, drawer de métricas, prioridades, actividad reciente, asistente de 3 pasos y tour guiado. En Windows, si `--hub` corre junto a la app BlackBox, la laptop local aparece automáticamente leyendo su SQLite en modo lectura (`BLACKBOX_HUB_LOCAL_GROUP`, `BLACKBOX_HUB_LOCAL_TYPE`, `BLACKBOX_HUB_LOCAL_DB` opcionales); los nodos remotos siguen enviando a `/ingest`.
+
 ## Servidor MCP y agentes de IA
 
 La app de Windows expone 11 herramientas MCP por HTTP (`127.0.0.1:47821/mcp`). Nueve son de solo lectura (`readOnlyHint: true`); dos escriben únicamente en tablas locales de aprendizaje/análisis y nunca tocan la telemetría ni el sistema operativo.
