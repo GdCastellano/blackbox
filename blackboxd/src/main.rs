@@ -12,6 +12,7 @@
 
 mod collector;
 mod domain;
+mod fleet_alerts;
 mod fleet_hub;
 mod http;
 mod hub;

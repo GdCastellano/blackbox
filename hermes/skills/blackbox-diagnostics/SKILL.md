@@ -39,7 +39,7 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 
 - La URL es solo loopback (`127.0.0.1:47821`). Si Hermes corre en WSL2, hace falta networking espejado de WSL (`networkingMode=mirrored`) o la IP del host; nunca sugieras exponer el puerto en `0.0.0.0`.
 - Hermes expone las herramientas con el prefijo `mcp__blackbox__`. Nueve son de solo lectura y anuncian `readOnlyHint: true`; `mcp__blackbox__record_alert_feedback` es la única de escritura (`readOnlyHint: false`, `destructiveHint: false`) y solo escribe la tabla local `learned_alert_rules`.
-- **Alertas automáticas** (opcional): BlackBox puede enviar un webhook HMAC firmado a `http://127.0.0.1:8644/webhooks/blackbox` (ruta `blackbox` del adaptador webhook de Hermes, configurada en `~/.hermes/config.yaml` con `deliver: telegram` y `mirror_to_session: true`) cuando aparece una anomalía nueva o un incidente post-mortem. El evento llega como JSON con `event_type` (`blackbox.anomaly`, `blackbox.incident` o `blackbox.test`) y el id correspondiente.
+- **Alertas automáticas** (opcional): BlackBox puede enviar un webhook HMAC firmado a `http://127.0.0.1:8644/webhooks/blackbox` (ruta `blackbox` del adaptador webhook de Hermes, configurada en `~/.hermes/config.yaml` con `deliver: telegram` y `mirror_to_session: true`) cuando aparece una anomalía nueva o un incidente post-mortem. El evento llega como JSON con `event_type` (`blackbox.anomaly`, `blackbox.incident`, `blackbox.test` o `blackbox.fleet_anomaly` desde el Fleet Hub) y el id/evidencia correspondiente. Los `blackbox.fleet_anomaly` son de otra máquina: se analizan solo con el JSON del evento, sin herramientas MCP locales.
 
 ## Quick Reference
 
@@ -77,7 +77,7 @@ No lo uses para tareas ajenas a la salud de esta laptop (por ejemplo, el rendimi
 
 Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__raw__}`. Seguí este flujo antes de escribir la respuesta:
 
-1. **Mirá `event_type`.** Si es `blackbox.test`, confirmá en 2-3 líneas con onda y emojis que la conexión de alertas BlackBox -> Hermes -> Telegram funciona; no investigues procesos ni registres feedback. Si es `blackbox.anomaly`, seguí con el id de `anomaly.id`; si es `blackbox.incident`, con `incident.id`.
+1. **Mirá `event_type`.** Si es `blackbox.test`, confirmá en 2-3 líneas con onda y emojis que la conexión de alertas BlackBox -> Hermes -> Telegram funciona; no investigues procesos ni registres feedback. Si es `blackbox.anomaly`, seguí con el id de `anomaly.id`; si es `blackbox.incident`, con `incident.id`. Si es `blackbox.fleet_anomaly`, es una anomalía de **otra máquina** reportada al Fleet Hub: NO llames a ninguna herramienta `mcp__blackbox__*` (son de esta laptop), no registres feedback ni análisis; analizá solo el JSON del evento con `anomaly.hostname`, `anomaly.group`, `anomaly.kind`, `anomaly.severity`, `anomaly.message`, `anomaly.value`, `anomaly.origin`, `anomaly.machine` (CPU/RAM/disco/temperatura/topProcess/status/storage_hotspots) y `anomaly.scaling` (recomendación del hub), y respondé adaptando el formato al equipo remoto. Si faltan datos, no los inventes.
 2. **Anomalía.** Llamá `mcp__blackbox__get_anomaly_detail` con `anomalyId` (mirá también `learnedRule`/`suppression` si vienen). Después inspeccioná el proceso top del payload/contexto con `mcp__blackbox__inspect_process` (`pid` o nombre exacto) y `mcp__blackbox__get_process_activity` (24 h). Si hace falta contexto, sumá `mcp__blackbox__get_current_health` y `mcp__blackbox__get_today_anomalies`.
 3. **Incidente.** Llamá `mcp__blackbox__get_latest_postmortem` y `mcp__blackbox__get_current_health`; revisá el proceso top del último latido y los errores críticos correlacionados del Event Log. Los incidentes no tienen anomalía puntual: no llames a `record_alert_feedback`.
 4. **Aprendizaje (solo anomalías).** Después de tu veredicto, llamá `mcp__blackbox__record_alert_feedback` con:
@@ -103,7 +103,8 @@ Cuando Hermes recibe un evento de BlackBox, el prompt ya trae el JSON como `{__r
      - `👉 **Qué hacer:**` 1-3 acciones concretas; si es normal: "Nada por ahora 🙂".
    - Si es normal/esperado, tranquilizá y explicá en una frase por qué; si es sospechoso, decí qué te hizo ruido sin alarmar de más. No afirmes "malicioso" sin sustento.
    - Para `blackbox.incident` adaptá el titular y el veredicto a qué pasó con la app/laptop (💥/🛟) y usá "Qué encontré" para el proceso top y errores clave.
-8. **Límites.** Desde una alerta no ejecutes acciones sobre el sistema, no mates procesos ni escribas archivos; si el usuario decide actuar, lo hace él (o lo autoriza explícitamente en el chat). La única escritura permitida es `record_alert_feedback` sobre la tabla local de aprendizaje.
+   - Para `blackbox.fleet_anomaly` adaptá el titular y el veredicto a la máquina remota (por ejemplo "Disco casi lleno en GABO-IDEAPAD1") y usá "Qué pasó" / "Qué encontré" para `anomaly.message`, las métricas clave de `anomaly.machine` y `anomaly.scaling`.
+8. **Límites.** Desde una alerta no ejecutes acciones sobre el sistema, no mates procesos ni escribas archivos; si el usuario decide actuar, lo hace él (o lo autoriza explícitamente en el chat). La única escritura permitida es `record_alert_feedback` sobre la tabla local de aprendizaje, y en `blackbox.fleet_anomaly` no hay ninguna escritura permitida: solo analizás el payload y respondés.
 
 ## Aprendizaje de falsas alarmas
 

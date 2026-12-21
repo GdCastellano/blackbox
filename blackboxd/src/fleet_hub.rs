@@ -9,7 +9,7 @@
 //! - Interactive SVG Topology Map, Animated 3-Step Add-Server Wizard & Guided Tour
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -42,7 +42,7 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestPayload {
     pub machine_id: String,
@@ -262,6 +262,10 @@ pub struct FleetAnomaly {
     pub kind: String,
     pub severity: String,
     pub message: String,
+    pub value: Option<f64>,
+    pub threshold: Option<f64>,
+    /// `reported` for an explicit anomaly sent by a node, `threshold` for hub-derived advice.
+    pub origin: String,
 }
 
 #[derive(Default)]
@@ -269,14 +273,35 @@ pub struct FleetStore {
     pub machines: HashMap<String, MachineState>,
     stats: HashMap<String, MachineStats>,
     pub anomalies: VecDeque<FleetAnomaly>,
+    /// Current threshold severity rank per `machine\0kind` (1 warning, 2 critical).
+    pressure_state: HashMap<String, u8>,
     /// Hostname/machine id of the local desktop BlackBox feeding this hub.
     pub local_machine_id: Option<String>,
 }
 
 impl FleetStore {
+    fn push_anomaly(&mut self, anomaly: FleetAnomaly) {
+        self.anomalies.push_front(anomaly);
+        while self.anomalies.len() > MAX_RECENT_ANOMALIES {
+            self.anomalies.pop_back();
+        }
+    }
+
     pub fn ingest(&mut self, payload: IngestPayload, now: i64) -> bool {
+        self.ingest_detailed(payload, now).0
+    }
+
+    /// Ingests one heartbeat and returns `(accepted, new_outbound_anomalies)`.
+    /// Outbound anomalies exclude the local desktop node (its own BlackBox
+    /// outbox already alerts Hermes) and fire on threshold crossing,
+    /// escalation, or a new breach after recovery, never on every heartbeat.
+    pub fn ingest_detailed(
+        &mut self,
+        payload: IngestPayload,
+        now: i64,
+    ) -> (bool, Vec<FleetAnomaly>) {
         if !self.machines.contains_key(&payload.machine_id) && self.machines.len() >= MAX_MACHINES {
-            return false;
+            return (false, Vec::new());
         }
         let cpu = payload.cpu_pct.unwrap_or(0.0);
         let ram = payload.ram_pct.unwrap_or(0.0);
@@ -371,6 +396,8 @@ impl FleetStore {
             },
         );
 
+        let mut emitted = Vec::new();
+        let explicit = payload.anomaly.is_some();
         if let Some(anom) = payload.anomaly {
             let kind = anom
                 .get("kind")
@@ -387,20 +414,82 @@ impl FleetStore {
                 .and_then(Value::as_str)
                 .unwrap_or("Anomaly detected")
                 .to_string();
-            self.anomalies.push_front(FleetAnomaly {
+            let value = anom.get("value").and_then(Value::as_f64);
+            let threshold = anom.get("threshold").and_then(Value::as_f64);
+            let entry = FleetAnomaly {
                 ts: now,
-                machine_id: payload.machine_id,
-                hostname: payload.hostname,
-                group,
+                machine_id: payload.machine_id.clone(),
+                hostname: payload.hostname.clone(),
+                group: group.clone(),
                 kind,
                 severity,
                 message,
-            });
-            while self.anomalies.len() > MAX_RECENT_ANOMALIES {
-                self.anomalies.pop_back();
+                value,
+                threshold,
+                origin: "reported".to_string(),
+            };
+            self.push_anomaly(entry.clone());
+            if self.local_machine_id.as_deref() != Some(payload.machine_id.as_str()) {
+                emitted.push(entry);
             }
         }
-        true
+
+        let is_local = self.local_machine_id.as_deref() == Some(payload.machine_id.as_str());
+        if !explicit && !is_local {
+            let rules: [(&str, Option<f64>, f64, f64, &str, &str); 4] = [
+                ("disk_pressure", disk_used, 85.0, 92.0, "Disco raíz", "%"),
+                ("cpu_pressure", Some(cpu), 85.0, 95.0, "CPU", "%"),
+                ("ram_pressure", Some(ram), 85.0, 95.0, "RAM", "%"),
+                ("thermal_pressure", temp, 85.0, 95.0, "Temperatura CPU", " °C"),
+            ];
+            for (kind, value, warn, crit, label, unit) in rules {
+                let key = format!("{}\u{0}{kind}", payload.machine_id);
+                match value {
+                    Some(v) if v >= warn => {
+                        let rank = if v >= crit { 2u8 } else { 1u8 };
+                        let should_emit = match self.pressure_state.get(&key).copied() {
+                            Some(prev) if rank <= prev => {
+                                if rank < prev {
+                                    // Still above warning but improved: keep the
+                                    // lower rank so a later re-escalation alerts.
+                                    self.pressure_state.insert(key.clone(), rank);
+                                }
+                                false
+                            }
+                            Some(_) | None => true,
+                        };
+                        if should_emit {
+                            let severity = if rank == 2 { "critical" } else { "warning" };
+                            let level = if rank == 2 { "crítico" } else { "de atención" };
+                            let shown = if unit == " °C" {
+                                format!("{v:.1}")
+                            } else {
+                                format!("{v:.0}")
+                            };
+                            let entry = FleetAnomaly {
+                                ts: now,
+                                machine_id: payload.machine_id.clone(),
+                                hostname: payload.hostname.clone(),
+                                group: group.clone(),
+                                kind: kind.to_string(),
+                                severity: severity.to_string(),
+                                message: format!("{label}: {shown}{unit} — nivel {level}"),
+                                value: Some(v),
+                                threshold: Some(if rank == 2 { crit } else { warn }),
+                                origin: "threshold".to_string(),
+                            };
+                            self.push_anomaly(entry.clone());
+                            emitted.push(entry);
+                            self.pressure_state.insert(key, rank);
+                        }
+                    }
+                    _ => {
+                        self.pressure_state.remove(&key);
+                    }
+                }
+            }
+        }
+        (true, emitted)
     }
 
     pub fn snapshot(&self, now: i64) -> Value {
@@ -713,6 +802,7 @@ fn handle_hub_client(
     mut stream: TcpStream,
     store: &Arc<Mutex<FleetStore>>,
     expected_token: &Option<String>,
+    forwarder: Option<&std::sync::mpsc::SyncSender<Value>>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let raw = match crate::http::read_http_request(&mut stream) {
@@ -787,10 +877,17 @@ fn handle_hub_client(
             write_http_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid JSON");
             return;
         };
-        let accepted = store
+        let now = now_ms();
+        let (accepted, anomalies, machine) = store
             .lock()
-            .map(|mut s| s.ingest(payload, now_ms()))
-            .unwrap_or(false);
+            .map(|mut s| {
+                let (accepted, anomalies) = s.ingest_detailed(payload, now);
+                let machine = anomalies
+                    .first()
+                    .and_then(|anomaly| s.machines.get(&anomaly.machine_id).cloned());
+                (accepted, anomalies, machine)
+            })
+            .unwrap_or((false, Vec::new(), None));
         if !accepted {
             write_http_response(
                 &mut stream,
@@ -799,6 +896,17 @@ fn handle_hub_client(
                 b"{\"error\":\"machine limit reached\"}",
             );
             return;
+        }
+        if let (Some(tx), Some(machine)) = (forwarder, machine.as_ref()) {
+            for anomaly in &anomalies {
+                let event = crate::fleet_alerts::build_fleet_anomaly_payload(anomaly, machine, now);
+                if let Err(std::sync::mpsc::TrySendError::Full(_)) = tx.try_send(event) {
+                    eprintln!(
+                        "blackboxd hub: cola de alertas Hermes llena; se descarta {}/{}",
+                        anomaly.hostname, anomaly.kind
+                    );
+                }
+            }
         }
         write_http_response(&mut stream, "202 Accepted", "application/json", b"{\"ok\":true}");
         return;
@@ -836,10 +944,14 @@ pub fn run_hub_server(port: u16, token: Option<String>) -> std::io::Result<()> {
             machine_type,
         );
     }
+    let forwarder = crate::fleet_alerts::start_from_env();
     for stream in listener.incoming().flatten() {
         let store = Arc::clone(&store);
         let token = token.clone();
-        thread::spawn(move || handle_hub_client(stream, &store, &token));
+        let forwarder = forwarder.clone();
+        thread::spawn(move || {
+            handle_hub_client(stream, &store, &token, forwarder.as_ref());
+        });
     }
     Ok(())
 }
@@ -1101,6 +1213,100 @@ mod tests {
         assert_eq!(snap["machines"][0]["sampleCount"], 1);
     }
 
+    fn payload_for(machine_id: &str, disk_pct: Option<f64>) -> IngestPayload {
+        IngestPayload {
+            machine_id: machine_id.into(),
+            hostname: machine_id.to_uppercase(),
+            group: Some("Mis Laptops".into()),
+            machine_type: Some("laptop".into()),
+            os: Some("windows".into()),
+            cpu_pct: Some(20.0),
+            ram_pct: Some(50.0),
+            disk_used_pct: disk_pct,
+            top_process: Some("node".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn remote_threshold_anomalies_emit_on_transition_escalation_and_skip_local() {
+        let mut store = FleetStore {
+            local_machine_id: Some("ANABELLA".into()),
+            ..Default::default()
+        };
+        let (accepted, emitted) = store.ingest_detailed(payload_for("gabo", Some(97.0)), 1_000);
+        assert!(accepted);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].kind, "disk_pressure");
+        assert_eq!(emitted[0].severity, "critical");
+        assert_eq!(emitted[0].origin, "threshold");
+        assert_eq!(emitted[0].value, Some(97.0));
+        assert_eq!(emitted[0].threshold, Some(92.0));
+        assert_eq!(store.anomalies.len(), 1);
+
+        let (_, emitted) = store.ingest_detailed(payload_for("gabo", Some(97.0)), 2_000);
+        assert!(emitted.is_empty(), "same severity must not re-alert");
+        assert_eq!(store.anomalies.len(), 1);
+        let (_, emitted) =
+            store.ingest_detailed(payload_for("gabo", Some(97.0)), 1_000_000_000);
+        assert!(emitted.is_empty(), "ongoing pressure never repeats over time");
+
+        let (_, emitted) = store.ingest_detailed(payload_for("vps-1", Some(86.0)), 1_000);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].severity, "warning");
+        assert_eq!(emitted[0].threshold, Some(85.0));
+        let (_, emitted) = store.ingest_detailed(payload_for("vps-1", Some(97.0)), 1_500);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].severity, "critical");
+        let (_, emitted) = store.ingest_detailed(payload_for("vps-1", Some(97.0)), 2_000);
+        assert!(emitted.is_empty());
+
+        let (_, emitted) = store.ingest_detailed(payload_for("vps-1", Some(86.0)), 2_100);
+        assert!(emitted.is_empty(), "downgrade within warning range stays quiet");
+        let (_, emitted) = store.ingest_detailed(payload_for("vps-1", Some(97.0)), 2_200);
+        assert_eq!(emitted.len(), 1, "re-escalation after downgrade alerts");
+        assert_eq!(emitted[0].severity, "critical");
+
+        let (_, emitted) = store.ingest_detailed(payload_for("vps-1", Some(40.0)), 2_300);
+        assert!(emitted.is_empty());
+        let (_, emitted) = store.ingest_detailed(payload_for("vps-1", Some(86.0)), 2_400);
+        assert_eq!(emitted.len(), 1, "normalized condition resets the threshold");
+        assert_eq!(emitted[0].severity, "warning");
+
+        let (_, emitted) = store.ingest_detailed(payload_for("ANABELLA", Some(99.0)), 5_000);
+        assert!(emitted.is_empty(), "local desktop node is handled by its own outbox");
+        assert!(store.anomalies.iter().all(|a| a.machine_id != "ANABELLA"));
+
+        let snap = store.snapshot(5_100);
+        let anomalies = snap["anomalies"].as_array().unwrap();
+        assert!(anomalies.iter().all(|a| a.get("origin").is_some()));
+        assert!(anomalies.iter().any(|a| a["kind"] == "disk_pressure"));
+    }
+
+    #[test]
+    fn reported_anomaly_keeps_value_threshold_and_emits_outbound() {
+        let mut store = FleetStore::default();
+        let mut payload = payload_for("gabo", Some(50.0));
+        payload.cpu_pct = Some(90.0);
+        payload.anomaly = Some(json!({
+            "kind": "crypto_mining",
+            "severity": "critical",
+            "value": 88.5,
+            "threshold": 75.0,
+            "message": "CPU minera sostenida"
+        }));
+        let (accepted, emitted) = store.ingest_detailed(payload, 9_000);
+        assert!(accepted);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].origin, "reported");
+        assert_eq!(emitted[0].kind, "crypto_mining");
+        assert_eq!(emitted[0].value, Some(88.5));
+        assert_eq!(emitted[0].threshold, Some(75.0));
+        let snap = store.snapshot(9_100);
+        assert_eq!(snap["anomalies"][0]["origin"], "reported");
+        assert_eq!(snap["anomalies"][0]["value"], 88.5);
+    }
+
     #[test]
     fn hub_ingest_reads_body_split_across_tcp_writes() {
         use std::io::{Read, Write};
@@ -1110,7 +1316,7 @@ mod tests {
         let store_server = Arc::clone(&store);
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            handle_hub_client(stream, &store_server, &None);
+            handle_hub_client(stream, &store_server, &None, None);
         });
         let mut client = TcpStream::connect(addr).unwrap();
         let body = r#"{"machineId":"split-1","hostname":"split-1","group":"Pagos","machineType":"vps","os":"linux","cpuPct":25.0,"ramPct":40.0,"diskUsedPct":30.0,"topProcess":"nginx"}"#;
