@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use crate::collector::StorageHotspot;
 use crate::domain::{Sample, HUB_QUEUE_CAPACITY};
+use crate::net::NetSnapshot;
 use crate::RateLimitedLog;
 
 pub struct HubJob {
@@ -18,6 +19,7 @@ pub struct HubJob {
     pub top_process: Option<String>,
     pub disk_used_pct: Option<f64>,
     pub storage_hotspots: Vec<StorageHotspot>,
+    pub network: NetSnapshot,
 }
 
 static HUB_FULL_LOG: RateLimitedLog = RateLimitedLog::new(Duration::from_secs(60));
@@ -62,6 +64,11 @@ pub fn build_hub_payload_full(
         "storageHotspots": job.storage_hotspots,
         "cpuTempC": job.cpu_temp_c,
         "topProcess": job.top_process,
+        "netRxMbps": job.network.rx_mbps,
+        "netTxMbps": job.network.tx_mbps,
+        "netLatencyMs": job.network.latency_ms,
+        "netJitterMs": job.network.jitter_ms,
+        "netLossPct": job.network.loss_pct,
     });
     if let Some(obj) = payload.as_object_mut() {
         if let Some(g) = group.map(str::trim).filter(|g| !g.is_empty()) {
@@ -282,5 +289,59 @@ mod tests {
             "CPU 95%",
         );
         assert!(generic.body.contains("\"hostname\":\"vps-01\""));
+    }
+
+    #[test]
+    fn hub_payload_serializes_network_metrics_matching_fleet_hub_schema() {
+        let job_with = |network: NetSnapshot, anomaly: Option<Value>| HubJob {
+            sample: Sample::default(),
+            anomaly,
+            cpu_temp_c: None,
+            top_process: None,
+            disk_used_pct: None,
+            storage_hotspots: Vec::new(),
+            network,
+        };
+        let network = NetSnapshot {
+            rx_mbps: Some(12.5),
+            tx_mbps: Some(3.25),
+            latency_ms: Some(41.0),
+            jitter_ms: Some(2.5),
+            loss_pct: Some(5.0),
+        };
+        let payload = build_hub_payload("vps-1", &job_with(network, None));
+        assert_eq!(payload["netRxMbps"], 12.5);
+        assert_eq!(payload["netTxMbps"], 3.25);
+        assert_eq!(payload["netLatencyMs"], 41.0);
+        assert_eq!(payload["netJitterMs"], 2.5);
+        assert_eq!(payload["netLossPct"], 5.0);
+
+        let parsed: crate::fleet_hub::IngestPayload =
+            serde_json::from_value(payload.clone()).expect("fleet hub accepts hub payload shape");
+        assert_eq!(parsed.net_rx_mbps, Some(12.5));
+        assert_eq!(parsed.net_tx_mbps, Some(3.25));
+        assert_eq!(parsed.net_latency_ms, Some(41.0));
+        assert_eq!(parsed.net_jitter_ms, Some(2.5));
+        assert_eq!(parsed.net_loss_pct, Some(5.0));
+        assert_eq!(parsed.speed_down_mbps, None);
+
+        let alert_payload = build_hub_payload(
+            "vps-1",
+            &job_with(network, Some(serde_json::json!({ "kind": "cpu_spike" }))),
+        );
+        assert_eq!(alert_payload["netRxMbps"], 12.5);
+        assert_eq!(alert_payload["anomaly"]["kind"], "cpu_spike");
+
+        let empty = build_hub_payload("vps-1", &job_with(NetSnapshot::default(), None));
+        for key in [
+            "netRxMbps",
+            "netTxMbps",
+            "netLatencyMs",
+            "netJitterMs",
+            "netLossPct",
+        ] {
+            assert!(empty.get(key).is_some(), "missing key {key}");
+            assert!(empty[key].is_null(), "expected null for {key}");
+        }
     }
 }

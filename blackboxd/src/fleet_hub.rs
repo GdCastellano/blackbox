@@ -29,7 +29,16 @@ const OFFLINE_AFTER_MS: i64 = 30_000;
 /// Local desktop samples older than this are not ingested: the machine is
 /// shown offline if BlackBox stops sampling.
 const LOCAL_SAMPLE_MAX_AGE_MS: i64 = 10_000;
+/// Speed tests are user-triggered and infrequent; the local bridge keeps
+/// exposing the latest one for up to 30 days before treating it as stale.
+const LOCAL_SPEED_TEST_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const LOCAL_POLL_MS: u64 = 2_000;
+/// Conservative remote latency/loss thresholds. They stay well above normal
+/// household jitter so only clearly degraded links open anomalies.
+const NET_LATENCY_WARN_MS: f64 = 200.0;
+const NET_LATENCY_CRIT_MS: f64 = 600.0;
+const NET_LOSS_WARN_PCT: f64 = 10.0;
+const NET_LOSS_CRIT_PCT: f64 = 30.0;
 
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -63,6 +72,22 @@ pub struct IngestPayload {
     pub cpu_temp_c: Option<f64>,
     pub top_process: Option<String>,
     pub anomaly: Option<Value>,
+    #[serde(default)]
+    pub net_rx_mbps: Option<f64>,
+    #[serde(default)]
+    pub net_tx_mbps: Option<f64>,
+    #[serde(default)]
+    pub net_latency_ms: Option<f64>,
+    #[serde(default)]
+    pub net_jitter_ms: Option<f64>,
+    #[serde(default)]
+    pub net_loss_pct: Option<f64>,
+    #[serde(default)]
+    pub speed_down_mbps: Option<f64>,
+    #[serde(default)]
+    pub speed_up_mbps: Option<f64>,
+    #[serde(default)]
+    pub speed_test_ts: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,6 +123,14 @@ pub struct MachineState {
     pub peak_hour_utc: Option<u8>,
     pub hourly_avg_cpu: Vec<f64>,
     pub scaling: ScalingAdvice,
+    pub net_rx_mbps: Option<f64>,
+    pub net_tx_mbps: Option<f64>,
+    pub net_latency_ms: Option<f64>,
+    pub net_jitter_ms: Option<f64>,
+    pub net_loss_pct: Option<f64>,
+    pub speed_down_mbps: Option<f64>,
+    pub speed_up_mbps: Option<f64>,
+    pub speed_test_ts: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -344,6 +377,8 @@ impl FleetStore {
         let ram = payload.ram_pct.unwrap_or(0.0);
         let temp = payload.cpu_temp_c;
         let disk_used = payload.disk_used_pct;
+        let net_latency = payload.net_latency_ms;
+        let net_loss = payload.net_loss_pct;
         let anom_kind = payload
             .anomaly
             .as_ref()
@@ -363,6 +398,8 @@ impl FleetStore {
             || ram >= 95.0
             || disk_used.is_some_and(|d| d >= 92.0)
             || temp.is_some_and(|t| t >= 95.0)
+            || net_latency.is_some_and(|v| v >= NET_LATENCY_CRIT_MS)
+            || net_loss.is_some_and(|v| v >= NET_LOSS_CRIT_PCT)
         {
             "critical"
         } else if payload.anomaly.is_some()
@@ -370,6 +407,8 @@ impl FleetStore {
             || ram >= 85.0
             || disk_used.is_some_and(|d| d >= 85.0)
             || temp.is_some_and(|t| t >= 85.0)
+            || net_latency.is_some_and(|v| v >= NET_LATENCY_WARN_MS)
+            || net_loss.is_some_and(|v| v >= NET_LOSS_WARN_PCT)
         {
             "warning"
         } else {
@@ -430,6 +469,14 @@ impl FleetStore {
                 peak_hour_utc,
                 hourly_avg_cpu,
                 scaling,
+                net_rx_mbps: payload.net_rx_mbps,
+                net_tx_mbps: payload.net_tx_mbps,
+                net_latency_ms: payload.net_latency_ms,
+                net_jitter_ms: payload.net_jitter_ms,
+                net_loss_pct: payload.net_loss_pct,
+                speed_down_mbps: payload.speed_down_mbps,
+                speed_up_mbps: payload.speed_up_mbps,
+                speed_test_ts: payload.speed_test_ts,
             },
         );
 
@@ -473,11 +520,27 @@ impl FleetStore {
 
         let is_local = self.local_machine_id.as_deref() == Some(payload.machine_id.as_str());
         if !explicit && !is_local {
-            let rules: [(&str, Option<f64>, f64, f64, &str, &str); 4] = [
+            let rules: [(&str, Option<f64>, f64, f64, &str, &str); 6] = [
                 ("disk_pressure", disk_used, 85.0, 92.0, "Disco raíz", "%"),
                 ("cpu_pressure", Some(cpu), 85.0, 95.0, "CPU", "%"),
                 ("ram_pressure", Some(ram), 85.0, 95.0, "RAM", "%"),
                 ("thermal_pressure", temp, 85.0, 95.0, "Temperatura CPU", " °C"),
+                (
+                    "net_latency_pressure",
+                    net_latency,
+                    NET_LATENCY_WARN_MS,
+                    NET_LATENCY_CRIT_MS,
+                    "Latencia de red",
+                    " ms",
+                ),
+                (
+                    "net_loss_pressure",
+                    net_loss,
+                    NET_LOSS_WARN_PCT,
+                    NET_LOSS_CRIT_PCT,
+                    "Pérdida de paquetes",
+                    "%",
+                ),
             ];
             for (kind, value, warn, crit, label, unit) in rules {
                 let key = format!("{}\u{0}{kind}", payload.machine_id);
@@ -690,6 +753,89 @@ fn root_disk_used_pct() -> Option<f64> {
     None
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct LocalNetworkSnapshot {
+    net_rx_mbps: Option<f64>,
+    net_tx_mbps: Option<f64>,
+    net_latency_ms: Option<f64>,
+    net_jitter_ms: Option<f64>,
+    net_loss_pct: Option<f64>,
+    speed_down_mbps: Option<f64>,
+    speed_up_mbps: Option<f64>,
+    speed_test_ts: Option<i64>,
+}
+
+/// Accepts timestamps up to 2 s ahead of the hub clock, mirroring the sample
+/// freshness rule, and rejects anything older than `max_age_ms`.
+fn local_ts_is_fresh(ts: i64, now: i64, max_age_ms: i64) -> bool {
+    ts <= now.saturating_add(2_000) && now.saturating_sub(ts) <= max_age_ms
+}
+
+/// Reads optional network metrics from the desktop database. Missing tables
+/// (older schema), stale rows or query failures degrade to `None` so the core
+/// sample fields keep bridging.
+fn read_local_network(conn: &rusqlite::Connection, now: i64) -> LocalNetworkSnapshot {
+    let mut snapshot = LocalNetworkSnapshot::default();
+    let network_row: Option<(
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    )> = conn
+        .query_row(
+            "SELECT ts, rx_mbps, tx_mbps, latency_ms, jitter_ms, loss_pct
+             FROM network_samples
+             ORDER BY ts DESC, id DESC
+             LIMIT 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if let Some((ts, rx, tx, latency, jitter, loss)) = network_row {
+        if local_ts_is_fresh(ts, now, LOCAL_SAMPLE_MAX_AGE_MS) {
+            snapshot.net_rx_mbps = rx;
+            snapshot.net_tx_mbps = tx;
+            snapshot.net_latency_ms = latency;
+            snapshot.net_jitter_ms = jitter;
+            snapshot.net_loss_pct = loss;
+        }
+    }
+    let speed_row: Option<(i64, Option<f64>, Option<f64>)> = conn
+        .query_row(
+            "SELECT ts, down_mbps, up_mbps
+             FROM speed_tests
+             ORDER BY ts DESC, id DESC
+             LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if let Some((ts, down, up)) = speed_row {
+        if local_ts_is_fresh(ts, now, LOCAL_SPEED_TEST_MAX_AGE_MS) && (down.is_some() || up.is_some())
+        {
+            snapshot.speed_down_mbps = down;
+            snapshot.speed_up_mbps = up;
+            snapshot.speed_test_ts = Some(ts);
+        }
+    }
+    snapshot
+}
+
 /// Reads the latest fresh sample from a local BlackBox desktop SQLite database
 /// (read-only). Returns `None` when the database is missing/locked or the
 /// desktop app is not sampling.
@@ -743,7 +889,7 @@ fn read_local_payload(
         .optional()
         .ok()??;
 
-    if ts > now.saturating_add(2_000) || now.saturating_sub(ts) > LOCAL_SAMPLE_MAX_AGE_MS {
+    if !local_ts_is_fresh(ts, now, LOCAL_SAMPLE_MAX_AGE_MS) {
         return None;
     }
 
@@ -760,6 +906,7 @@ fn read_local_payload(
         .ok()
         .flatten();
 
+    let network = read_local_network(&conn, now);
     let payload = IngestPayload {
         machine_id: hostname.to_string(),
         hostname: hostname.to_string(),
@@ -779,6 +926,14 @@ fn read_local_payload(
         cpu_temp_c,
         top_process,
         anomaly: None,
+        net_rx_mbps: network.net_rx_mbps,
+        net_tx_mbps: network.net_tx_mbps,
+        net_latency_ms: network.net_latency_ms,
+        net_jitter_ms: network.net_jitter_ms,
+        net_loss_pct: network.net_loss_pct,
+        speed_down_mbps: network.speed_down_mbps,
+        speed_up_mbps: network.speed_up_mbps,
+        speed_test_ts: network.speed_test_ts,
     };
     Some((ts, payload))
 }
@@ -1078,6 +1233,14 @@ mod tests {
                 cpu_temp_c: None,
                 top_process: Some("nginx".into()),
                 anomaly: None,
+                net_rx_mbps: None,
+                net_tx_mbps: None,
+                net_latency_ms: None,
+                net_jitter_ms: None,
+                net_loss_pct: None,
+                speed_down_mbps: None,
+                speed_up_mbps: None,
+                speed_test_ts: None,
             },
             14 * 3600 * 1000,
         ));
@@ -1143,6 +1306,14 @@ mod tests {
                 cpu_temp_c: None,
                 top_process: Some("dockerd".into()),
                 anomaly: None,
+                net_rx_mbps: None,
+                net_tx_mbps: None,
+                net_latency_ms: None,
+                net_jitter_ms: None,
+                net_loss_pct: None,
+                speed_down_mbps: None,
+                speed_up_mbps: None,
+                speed_test_ts: None,
             },
             1_000,
         );
@@ -1166,6 +1337,14 @@ mod tests {
                 cpu_temp_c: None,
                 top_process: Some("postgres".into()),
                 anomaly: None,
+                net_rx_mbps: None,
+                net_tx_mbps: None,
+                net_latency_ms: None,
+                net_jitter_ms: None,
+                net_loss_pct: None,
+                speed_down_mbps: None,
+                speed_up_mbps: None,
+                speed_test_ts: None,
             },
             1_000,
         );
@@ -1189,6 +1368,14 @@ mod tests {
                 cpu_temp_c: None,
                 top_process: Some("node".into()),
                 anomaly: None,
+                net_rx_mbps: None,
+                net_tx_mbps: None,
+                net_latency_ms: None,
+                net_jitter_ms: None,
+                net_loss_pct: None,
+                speed_down_mbps: None,
+                speed_up_mbps: None,
+                speed_test_ts: None,
             },
             1_000,
         );
@@ -1213,6 +1400,14 @@ mod tests {
                     cpu_temp_c: None,
                     top_process: Some("caddy".into()),
                     anomaly: None,
+                    net_rx_mbps: None,
+                    net_tx_mbps: None,
+                    net_latency_ms: None,
+                    net_jitter_ms: None,
+                    net_loss_pct: None,
+                    speed_down_mbps: None,
+                    speed_up_mbps: None,
+                    speed_test_ts: None,
                 },
                 1_000 + i * 1000,
             );
@@ -1272,6 +1467,14 @@ mod tests {
         assert_eq!(payload.disk_write_mb_s, Some(0.5));
         assert_eq!(payload.disk_used_pct, Some(84.2));
         assert_eq!(payload.top_process.as_deref(), Some("worker.exe"));
+        assert_eq!(payload.net_rx_mbps, None);
+        assert_eq!(payload.net_tx_mbps, None);
+        assert_eq!(payload.net_latency_ms, None);
+        assert_eq!(payload.net_jitter_ms, None);
+        assert_eq!(payload.net_loss_pct, None);
+        assert_eq!(payload.speed_down_mbps, None);
+        assert_eq!(payload.speed_up_mbps, None);
+        assert_eq!(payload.speed_test_ts, None);
 
         assert!(
             read_local_payload(
@@ -1317,6 +1520,14 @@ mod tests {
                 cpu_temp_c: None,
                 top_process: Some("worker.exe".into()),
                 anomaly: None,
+                net_rx_mbps: None,
+                net_tx_mbps: None,
+                net_latency_ms: None,
+                net_jitter_ms: None,
+                net_loss_pct: None,
+                speed_down_mbps: None,
+                speed_up_mbps: None,
+                speed_test_ts: None,
             },
             2_000,
         );
@@ -1512,5 +1723,475 @@ mod tests {
             assert!(response.contains("image/png"), "{path} content type");
             assert!(response.len() >= min_len, "{path} too small: {}", response.len());
         }
+    }
+
+    const T0_MS: i64 = 1_700_000_000_000;
+
+    const CORE_SCHEMA: &str = "CREATE TABLE sessions (id INTEGER PRIMARY KEY, status TEXT, ram_total_gb REAL);
+         CREATE TABLE samples (id INTEGER PRIMARY KEY, session_id INTEGER, ts INTEGER, cpu_pct REAL, ram_used_gb REAL, ram_pct REAL, cpu_temp_c REAL, disk_read_mb_s REAL, disk_write_mb_s REAL);
+         CREATE TABLE top_processes (id INTEGER PRIMARY KEY, sample_id INTEGER, pid INTEGER, name TEXT, cpu_pct REAL, rank_cpu INTEGER);
+         INSERT INTO sessions VALUES (1, 'ACTIVE', 16.0);
+         INSERT INTO samples VALUES (1, 1, 1700000000000, 12.5, 8.0, 50.0, 61.5, 1.5, 0.5);
+         INSERT INTO top_processes VALUES (1, 1, 42, 'worker.exe', 12.5, 1);";
+
+    const NETWORK_SCHEMA: &str = "CREATE TABLE network_samples (id INTEGER PRIMARY KEY, session_id INTEGER, ts INTEGER, rx_mbps REAL, tx_mbps REAL, latency_ms REAL, jitter_ms REAL, loss_pct REAL);
+         CREATE TABLE speed_tests (id INTEGER PRIMARY KEY, ts INTEGER, down_mbps REAL, up_mbps REAL, latency_ms REAL, jitter_ms REAL, loss_pct REAL);";
+
+    struct TempDbDir(PathBuf);
+
+    impl TempDbDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "blackbox-hub-net-test-{}-{}-{}",
+                std::process::id(),
+                tag,
+                now_ms()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn db_path(&self) -> PathBuf {
+            self.0.join("blackbox.db")
+        }
+    }
+
+    impl Drop for TempDbDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn network_payload(machine_id: &str) -> IngestPayload {
+        IngestPayload {
+            machine_id: machine_id.into(),
+            hostname: machine_id.to_uppercase(),
+            group: Some("Mis Laptops".into()),
+            machine_type: Some("vps".into()),
+            os: Some("linux".into()),
+            cpu_pct: Some(20.0),
+            ram_pct: Some(50.0),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ingest_payload_deserializes_optional_network_and_speed_fields() {
+        let legacy: IngestPayload = serde_json::from_str(
+            r#"{"machineId":"legacy-1","hostname":"legacy-1","cpuPct":12.0,"ramPct":30.0}"#,
+        )
+        .expect("payload without network fields still deserializes");
+        assert_eq!(legacy.machine_id, "legacy-1");
+        assert_eq!(legacy.net_rx_mbps, None);
+        assert_eq!(legacy.net_tx_mbps, None);
+        assert_eq!(legacy.net_latency_ms, None);
+        assert_eq!(legacy.net_jitter_ms, None);
+        assert_eq!(legacy.net_loss_pct, None);
+        assert_eq!(legacy.speed_down_mbps, None);
+        assert_eq!(legacy.speed_up_mbps, None);
+        assert_eq!(legacy.speed_test_ts, None);
+
+        let full: IngestPayload = serde_json::from_str(
+            r#"{
+                "machineId":"net-1","hostname":"net-1",
+                "netRxMbps": 42.5, "netTxMbps": 8.25,
+                "netLatencyMs": 23.4, "netJitterMs": 1.8, "netLossPct": 0.0,
+                "speedDownMbps": 480.5, "speedUpMbps": 52.3, "speedTestTs": 1766300000000
+            }"#,
+        )
+        .expect("payload with network fields deserializes");
+        assert_eq!(full.net_rx_mbps, Some(42.5));
+        assert_eq!(full.net_tx_mbps, Some(8.25));
+        assert_eq!(full.net_latency_ms, Some(23.4));
+        assert_eq!(full.net_jitter_ms, Some(1.8));
+        assert_eq!(full.net_loss_pct, Some(0.0));
+        assert_eq!(full.speed_down_mbps, Some(480.5));
+        assert_eq!(full.speed_up_mbps, Some(52.3));
+        assert_eq!(full.speed_test_ts, Some(1_766_300_000_000));
+
+        let with_nulls: IngestPayload = serde_json::from_str(
+            r#"{"machineId":"null-1","hostname":"null-1","netRxMbps":null,"netLossPct":null,"speedTestTs":null}"#,
+        )
+        .unwrap();
+        assert_eq!(with_nulls.net_rx_mbps, None);
+        assert_eq!(with_nulls.net_loss_pct, None);
+        assert_eq!(with_nulls.speed_test_ts, None);
+    }
+
+    #[test]
+    fn snapshot_exposes_network_fields_and_keeps_nulls_explicit() {
+        let mut store = FleetStore::default();
+        let mut with_data = payload_for("net-1", Some(40.0));
+        with_data.net_rx_mbps = Some(42.5);
+        with_data.net_tx_mbps = Some(8.25);
+        with_data.net_latency_ms = Some(23.4);
+        with_data.net_jitter_ms = Some(1.8);
+        with_data.net_loss_pct = Some(0.0);
+        with_data.speed_down_mbps = Some(480.5);
+        with_data.speed_up_mbps = Some(52.3);
+        with_data.speed_test_ts = Some(T0_MS);
+        assert!(store.ingest(with_data, 1_000));
+        assert!(store.ingest(payload_for("plain-1", Some(40.0)), 1_000));
+
+        let snap = store.snapshot(2_000);
+        let machines = snap["machines"].as_array().unwrap();
+        let find = |id: &str| machines.iter().find(|m| m["machineId"] == id).unwrap();
+        let net = find("net-1");
+        assert_eq!(net["netRxMbps"], 42.5);
+        assert_eq!(net["netTxMbps"], 8.25);
+        assert_eq!(net["netLatencyMs"], 23.4);
+        assert_eq!(net["netJitterMs"], 1.8);
+        assert_eq!(net["netLossPct"], 0.0);
+        assert_eq!(net["speedDownMbps"], 480.5);
+        assert_eq!(net["speedUpMbps"], 52.3);
+        assert_eq!(net["speedTestTs"], T0_MS);
+
+        let plain = find("plain-1");
+        for key in [
+            "netRxMbps",
+            "netTxMbps",
+            "netLatencyMs",
+            "netJitterMs",
+            "netLossPct",
+            "speedDownMbps",
+            "speedUpMbps",
+            "speedTestTs",
+        ] {
+            assert!(plain.get(key).is_some(), "missing key {key}");
+            assert!(plain[key].is_null(), "expected null for {key}, got {}", plain[key]);
+        }
+    }
+
+    #[test]
+    fn hub_ingest_accepts_network_fields_and_fleet_api_exposes_them() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let store = Arc::new(Mutex::new(FleetStore::default()));
+        let store_server = Arc::clone(&store);
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                handle_hub_client(stream, &store_server, &None, None);
+            }
+        });
+        let body = r#"{"machineId":"net-1","hostname":"net-1","group":"Pagos","machineType":"vps","os":"linux","cpuPct":22.0,"ramPct":35.0,"netRxMbps":42.5,"netTxMbps":8.25,"netLatencyMs":23.4,"netJitterMs":1.8,"netLossPct":0.0,"speedDownMbps":480.5,"speedUpMbps":52.3,"speedTestTs":1766300000000}"#;
+        let post = format!(
+            "POST /ingest HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.write_all(post.as_bytes()).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 202 Accepted"),
+            "unexpected response: {response}"
+        );
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        let request = "GET /api/fleet HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        client.write_all(request.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        client.read_to_end(&mut raw).unwrap();
+        server.join().unwrap();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let (_, json_body) = text.split_once("\r\n\r\n").expect("http body");
+        let fleet: Value = serde_json::from_str(json_body).unwrap();
+        let machine = &fleet["machines"][0];
+        assert_eq!(machine["machineId"], "net-1");
+        assert_eq!(machine["netRxMbps"], 42.5);
+        assert_eq!(machine["netTxMbps"], 8.25);
+        assert_eq!(machine["netLatencyMs"], 23.4);
+        assert_eq!(machine["netJitterMs"], 1.8);
+        assert_eq!(machine["netLossPct"], 0.0);
+        assert_eq!(machine["speedDownMbps"], 480.5);
+        assert_eq!(machine["speedUpMbps"], 52.3);
+        assert_eq!(machine["speedTestTs"], 1_766_300_000_000i64);
+    }
+
+    #[test]
+    fn local_desktop_db_bridge_reads_latest_fresh_network_and_speed_test_rows() {
+        let dir = TempDbDir::new("net-current");
+        let path = dir.db_path();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(&format!(
+                "{CORE_SCHEMA}\n{NETWORK_SCHEMA}
+                 INSERT INTO network_samples VALUES (1, 1, 1699999995000, 99.0, 99.0, 900.0, 50.0, 50.0);
+                 INSERT INTO network_samples VALUES (2, 1, 1700000001000, 42.25, 8.5, 18.0, 2.0, 2.5);
+                 INSERT INTO speed_tests VALUES (1, 1700000000000, 300.0, 30.0, 20.0, 2.0, 0.0);
+                 INSERT INTO speed_tests VALUES (2, 1700000003000, 480.5, 52.3, 18.0, 1.5, 0.0);"
+            ))
+            .unwrap();
+        }
+        let (ts, payload) = read_local_payload(
+            &path,
+            T0_MS + 4_000,
+            "Anabella",
+            "Mis Laptops",
+            "laptop",
+            Some(70.0),
+        )
+        .expect("fresh local payload");
+        assert_eq!(ts, T0_MS);
+        assert_eq!(payload.cpu_pct, Some(12.5));
+        assert_eq!(payload.top_process.as_deref(), Some("worker.exe"));
+        assert_eq!(payload.net_rx_mbps, Some(42.25));
+        assert_eq!(payload.net_tx_mbps, Some(8.5));
+        assert_eq!(payload.net_latency_ms, Some(18.0));
+        assert_eq!(payload.net_jitter_ms, Some(2.0));
+        assert_eq!(payload.net_loss_pct, Some(2.5));
+        assert_eq!(payload.speed_down_mbps, Some(480.5));
+        assert_eq!(payload.speed_up_mbps, Some(52.3));
+        assert_eq!(payload.speed_test_ts, Some(T0_MS + 3_000));
+    }
+
+    #[test]
+    fn local_desktop_db_bridge_degrades_when_network_tables_or_rows_are_absent_or_stale() {
+        let now = T0_MS + 4_000;
+
+        // Older schema without network tables: core fields keep bridging.
+        let old = TempDbDir::new("net-old-schema");
+        {
+            let conn = rusqlite::Connection::open(old.db_path()).unwrap();
+            conn.execute_batch(CORE_SCHEMA).unwrap();
+        }
+        let (_, payload) = read_local_payload(
+            &old.db_path(),
+            now,
+            "node",
+            "Local",
+            "laptop",
+            None,
+        )
+        .expect("core sample still bridges without network tables");
+        assert_eq!(payload.cpu_pct, Some(12.5));
+        assert_eq!(payload.top_process.as_deref(), Some("worker.exe"));
+        assert_eq!(payload.net_rx_mbps, None);
+        assert_eq!(payload.net_tx_mbps, None);
+        assert_eq!(payload.net_latency_ms, None);
+        assert_eq!(payload.net_jitter_ms, None);
+        assert_eq!(payload.net_loss_pct, None);
+        assert_eq!(payload.speed_down_mbps, None);
+        assert_eq!(payload.speed_up_mbps, None);
+        assert_eq!(payload.speed_test_ts, None);
+
+        // Fresh network row with nullable probe columns; stale speed test.
+        let nullable = TempDbDir::new("net-nullable");
+        {
+            let conn = rusqlite::Connection::open(nullable.db_path()).unwrap();
+            let stale_speed_ts = now - LOCAL_SPEED_TEST_MAX_AGE_MS - 1;
+            conn.execute_batch(&format!(
+                "{CORE_SCHEMA}\n{NETWORK_SCHEMA}
+                 INSERT INTO network_samples VALUES (1, 1, {T0_MS}, 4.0, 1.0, NULL, NULL, NULL);
+                 INSERT INTO speed_tests VALUES (1, {stale_speed_ts}, 480.5, 52.3, 18.0, 1.5, 0.0);"
+            ))
+            .unwrap();
+        }
+        let (_, payload) = read_local_payload(
+            &nullable.db_path(),
+            now,
+            "node",
+            "Local",
+            "laptop",
+            None,
+        )
+        .expect("fresh core sample");
+        assert_eq!(payload.net_rx_mbps, Some(4.0));
+        assert_eq!(payload.net_tx_mbps, Some(1.0));
+        assert_eq!(payload.net_latency_ms, None);
+        assert_eq!(payload.net_jitter_ms, None);
+        assert_eq!(payload.net_loss_pct, None);
+        assert_eq!(payload.speed_down_mbps, None, "speed test older than threshold");
+        assert_eq!(payload.speed_up_mbps, None);
+        assert_eq!(payload.speed_test_ts, None);
+
+        // Stale network row is dropped while a speed test at the exact boundary stays.
+        let stale_net = TempDbDir::new("net-stale");
+        {
+            let conn = rusqlite::Connection::open(stale_net.db_path()).unwrap();
+            let stale_net_ts = now - LOCAL_SAMPLE_MAX_AGE_MS - 1;
+            let boundary_speed_ts = now - LOCAL_SPEED_TEST_MAX_AGE_MS;
+            conn.execute_batch(&format!(
+                "{CORE_SCHEMA}\n{NETWORK_SCHEMA}
+                 INSERT INTO network_samples VALUES (1, 1, {stale_net_ts}, 42.25, 8.5, 18.0, 2.0, 2.5);
+                 INSERT INTO speed_tests VALUES (1, {boundary_speed_ts}, 480.5, 52.3, 18.0, 1.5, 0.0);"
+            ))
+            .unwrap();
+        }
+        let (_, payload) = read_local_payload(
+            &stale_net.db_path(),
+            now,
+            "node",
+            "Local",
+            "laptop",
+            None,
+        )
+        .expect("fresh core sample");
+        assert_eq!(payload.net_rx_mbps, None, "stale network row is rejected");
+        assert_eq!(payload.net_tx_mbps, None);
+        assert_eq!(payload.net_latency_ms, None);
+        assert_eq!(payload.net_jitter_ms, None);
+        assert_eq!(payload.net_loss_pct, None);
+        assert_eq!(payload.speed_down_mbps, Some(480.5));
+        assert_eq!(payload.speed_up_mbps, Some(52.3));
+        assert_eq!(payload.speed_test_ts, Some(now - LOCAL_SPEED_TEST_MAX_AGE_MS));
+
+        // Rows dated more than 2 s in the future are not trusted either.
+        let future = TempDbDir::new("net-future");
+        {
+            let conn = rusqlite::Connection::open(future.db_path()).unwrap();
+            let future_ts = now + 2_001;
+            conn.execute_batch(&format!(
+                "{CORE_SCHEMA}\n{NETWORK_SCHEMA}
+                 INSERT INTO network_samples VALUES (1, 1, {future_ts}, 42.25, 8.5, 18.0, 2.0, 2.5);
+                 INSERT INTO speed_tests VALUES (1, {future_ts}, 480.5, 52.3, 18.0, 1.5, 0.0);"
+            ))
+            .unwrap();
+        }
+        let (_, payload) = read_local_payload(
+            &future.db_path(),
+            now,
+            "node",
+            "Local",
+            "laptop",
+            None,
+        )
+        .expect("fresh core sample");
+        assert_eq!(payload.net_rx_mbps, None);
+        assert_eq!(payload.net_latency_ms, None);
+        assert_eq!(payload.speed_down_mbps, None);
+        assert_eq!(payload.speed_test_ts, None);
+    }
+
+    #[test]
+    fn network_threshold_anomalies_emit_on_crossing_escalation_and_reset_but_skip_local() {
+        let mut store = FleetStore {
+            local_machine_id: Some("LOCAL-NODE".into()),
+            ..Default::default()
+        };
+
+        // Below warning thresholds: healthy, no anomaly.
+        let mut quiet = network_payload("vps-net");
+        quiet.net_latency_ms = Some(199.9);
+        quiet.net_loss_pct = Some(9.9);
+        let (accepted, emitted) = store.ingest_detailed(quiet, 1_000);
+        assert!(accepted);
+        assert!(emitted.is_empty());
+        assert_eq!(store.snapshot(1_100)["machines"][0]["status"], "healthy");
+
+        // Exact warning boundaries: latency 200 ms and loss 10 % both warn.
+        let mut warn = network_payload("vps-net");
+        warn.net_latency_ms = Some(200.0);
+        warn.net_loss_pct = Some(10.0);
+        let (_, emitted) = store.ingest_detailed(warn, 1_100);
+        assert_eq!(emitted.len(), 2);
+        let latency = emitted
+            .iter()
+            .find(|a| a.kind == "net_latency_pressure")
+            .expect("latency warning");
+        assert_eq!(latency.severity, "warning");
+        assert_eq!(latency.message, "Latencia de red: 200 ms — nivel de atención");
+        assert_eq!(latency.value, Some(200.0));
+        assert_eq!(latency.threshold, Some(200.0));
+        assert_eq!(latency.origin, "threshold");
+        let loss = emitted
+            .iter()
+            .find(|a| a.kind == "net_loss_pressure")
+            .expect("loss warning");
+        assert_eq!(loss.severity, "warning");
+        assert_eq!(loss.message, "Pérdida de paquetes: 10% — nivel de atención");
+        assert_eq!(loss.value, Some(10.0));
+        assert_eq!(loss.threshold, Some(10.0));
+        assert_eq!(loss.origin, "threshold");
+        assert_eq!(store.snapshot(1_200)["machines"][0]["status"], "warning");
+
+        // Steady breach: never re-emits on later heartbeats.
+        let mut steady = network_payload("vps-net");
+        steady.net_latency_ms = Some(250.0);
+        steady.net_loss_pct = Some(12.0);
+        let (_, emitted) = store.ingest_detailed(steady.clone(), 1_300);
+        assert!(emitted.is_empty(), "steady warning breach must stay quiet");
+        assert_eq!(store.anomalies.len(), 2);
+
+        // Escalation to critical emits once with the critical threshold.
+        let mut crit = network_payload("vps-net");
+        crit.net_latency_ms = Some(600.0);
+        crit.net_loss_pct = Some(30.0);
+        let (_, emitted) = store.ingest_detailed(crit.clone(), 1_400);
+        assert_eq!(emitted.len(), 2);
+        let latency = emitted
+            .iter()
+            .find(|a| a.kind == "net_latency_pressure")
+            .expect("latency critical");
+        assert_eq!(latency.severity, "critical");
+        assert_eq!(latency.message, "Latencia de red: 600 ms — nivel crítico");
+        assert_eq!(latency.value, Some(600.0));
+        assert_eq!(latency.threshold, Some(600.0));
+        assert_eq!(latency.origin, "threshold");
+        let loss = emitted
+            .iter()
+            .find(|a| a.kind == "net_loss_pressure")
+            .expect("loss critical");
+        assert_eq!(loss.severity, "critical");
+        assert_eq!(loss.message, "Pérdida de paquetes: 30% — nivel crítico");
+        assert_eq!(loss.value, Some(30.0));
+        assert_eq!(loss.threshold, Some(30.0));
+        assert_eq!(loss.origin, "threshold");
+        assert_eq!(store.snapshot(1_500)["machines"][0]["status"], "critical");
+
+        let (_, emitted) = store.ingest_detailed(crit, 1_600);
+        assert!(emitted.is_empty(), "steady critical breach must stay quiet");
+
+        // Downgrade within warning range stays quiet, then re-escalation alerts.
+        let (_, emitted) = store.ingest_detailed(steady, 1_700);
+        assert!(emitted.is_empty(), "downgrade within warning range stays quiet");
+        let mut re_escalated = network_payload("vps-net");
+        re_escalated.net_latency_ms = Some(700.0);
+        re_escalated.net_loss_pct = Some(35.0);
+        let (_, emitted) = store.ingest_detailed(re_escalated, 1_800);
+        assert_eq!(emitted.len(), 2, "re-escalation after downgrade alerts");
+        assert!(emitted.iter().all(|a| a.severity == "critical"));
+
+        // Recovery resets state; the next breach warns again.
+        let healthy = network_payload("vps-net");
+        let (_, emitted) = store.ingest_detailed(healthy, 1_900);
+        assert!(emitted.is_empty());
+        assert_eq!(store.snapshot(1_950)["machines"][0]["status"], "healthy");
+        let mut again = network_payload("vps-net");
+        again.net_latency_ms = Some(210.0);
+        again.net_loss_pct = Some(11.0);
+        let (_, emitted) = store.ingest_detailed(again, 2_000);
+        assert_eq!(emitted.len(), 2, "normalized condition resets the threshold");
+        assert!(emitted.iter().all(|a| a.severity == "warning"));
+
+        // Latency and loss each drive status on their own.
+        let mut latency_only = network_payload("latency-only");
+        latency_only.net_latency_ms = Some(650.0);
+        let (_, emitted) = store.ingest_detailed(latency_only, 2_100);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].kind, "net_latency_pressure");
+        let mut loss_only = network_payload("loss-only");
+        loss_only.net_loss_pct = Some(31.0);
+        let (_, emitted) = store.ingest_detailed(loss_only, 2_100);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].kind, "net_loss_pressure");
+
+        // Local desktop node: status reflects thresholds, but its own outbox alerts Hermes.
+        let mut local = network_payload("LOCAL-NODE");
+        local.net_latency_ms = Some(900.0);
+        local.net_loss_pct = Some(50.0);
+        let (_, emitted) = store.ingest_detailed(local, 2_200);
+        assert!(emitted.is_empty(), "local desktop node is handled by its own outbox");
+        assert!(store.anomalies.iter().all(|a| a.machine_id != "LOCAL-NODE"));
+        let snap = store.snapshot(2_300);
+        let machines = snap["machines"].as_array().unwrap();
+        let local_state = machines
+            .iter()
+            .find(|m| m["machineId"] == "LOCAL-NODE")
+            .expect("local machine stored");
+        assert_eq!(local_state["status"], "critical");
     }
 }

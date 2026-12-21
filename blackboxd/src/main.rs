@@ -17,6 +17,7 @@ mod fleet_hub;
 mod http;
 mod hub;
 mod mcp;
+mod net;
 mod storage;
 
 use std::path::{Path, PathBuf};
@@ -319,6 +320,15 @@ pub(crate) fn sleep_interruptible(duration: Duration) {
     }
 }
 
+fn current_network(
+    state: &Option<Arc<Mutex<crate::net::NetSnapshot>>>,
+) -> crate::net::NetSnapshot {
+    state
+        .as_ref()
+        .and_then(|shared| shared.lock().ok().map(|guard| *guard))
+        .unwrap_or_default()
+}
+
 fn run_daemon() {
     install_signal_handlers();
     let port: u16 = std::env::var("BLACKBOX_MCP_PORT")
@@ -371,6 +381,13 @@ fn run_daemon() {
             machine_type,
         )),
         _ => None,
+    };
+    // Hub jobs carry live network telemetry; the background sampler never blocks
+    // the collector loop and only runs when a hub is configured.
+    let net_state = if hub_tx.is_some() {
+        Some(crate::net::start_sampler())
+    } else {
+        None
     };
 
     let collector_state = Arc::clone(&state);
@@ -475,6 +492,7 @@ fn run_daemon() {
                                     top_process: top_processes.first().map(|p| p.name.clone()),
                                     disk_used_pct: read_root_disk_used_pct(),
                                     storage_hotspots: storage_hotspots.clone(),
+                                    network: current_network(&net_state),
                                 },
                             );
                         }
@@ -576,6 +594,7 @@ fn run_daemon() {
                             top_process: Some(miner_name),
                             disk_used_pct: read_root_disk_used_pct(),
                             storage_hotspots: storage_hotspots.clone(),
+                            network: current_network(&net_state),
                         },
                     );
                 }
@@ -592,6 +611,7 @@ fn run_daemon() {
                             top_process: top_processes.first().map(|p| p.name.clone()),
                             disk_used_pct: read_root_disk_used_pct(),
                             storage_hotspots: storage_hotspots.clone(),
+                            network: current_network(&net_state),
                         },
                     );
                 }
@@ -1631,6 +1651,7 @@ mod tests {
             top_process: Some("xmrig".into()),
             disk_used_pct: Some(42.0),
             storage_hotspots: Vec::new(),
+            network: crate::net::NetSnapshot::default(),
         };
         let payload = build_hub_payload("vps-1", &job);
         assert_eq!(payload["machineId"], "vps-1");
@@ -1647,6 +1668,39 @@ mod tests {
         let alert_payload = build_hub_payload("vps-1", &job);
         assert_eq!(alert_payload["cpuTempC"], Value::Null);
         assert_eq!(alert_payload["topProcess"], Value::Null);
+        assert_eq!(alert_payload["anomaly"]["kind"], "cpu_spike");
+    }
+
+    #[test]
+    fn hub_payload_includes_network_fields_in_heartbeat_and_anomaly_jobs() {
+        let network = crate::net::NetSnapshot {
+            rx_mbps: Some(42.5),
+            tx_mbps: Some(8.25),
+            latency_ms: Some(23.4),
+            jitter_ms: Some(1.8),
+            loss_pct: Some(0.0),
+        };
+        let mut job = HubJob {
+            sample: sample_at(1000),
+            anomaly: None,
+            cpu_temp_c: None,
+            top_process: None,
+            disk_used_pct: None,
+            storage_hotspots: Vec::new(),
+            network,
+        };
+        let payload = build_hub_payload("vps-1", &job);
+        assert_eq!(payload["netRxMbps"], 42.5);
+        assert_eq!(payload["netTxMbps"], 8.25);
+        assert_eq!(payload["netLatencyMs"], 23.4);
+        assert_eq!(payload["netJitterMs"], 1.8);
+        assert_eq!(payload["netLossPct"], 0.0);
+        assert!(payload.get("anomaly").is_none());
+
+        job.anomaly = Some(json!({ "kind": "cpu_spike", "value": 95.0 }));
+        let alert_payload = build_hub_payload("vps-1", &job);
+        assert_eq!(alert_payload["netRxMbps"], 42.5);
+        assert_eq!(alert_payload["netLossPct"], 0.0);
         assert_eq!(alert_payload["anomaly"]["kind"], "cpu_spike");
     }
 

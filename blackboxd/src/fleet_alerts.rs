@@ -282,6 +282,14 @@ pub fn build_fleet_anomaly_payload(
                 "last_seen_ms": machine.last_seen_ms,
                 "sample_count": machine.sample_count,
                 "storage_hotspots": hotspots,
+                "net_rx_mbps": machine.net_rx_mbps,
+                "net_tx_mbps": machine.net_tx_mbps,
+                "net_latency_ms": machine.net_latency_ms,
+                "net_jitter_ms": machine.net_jitter_ms,
+                "net_loss_pct": machine.net_loss_pct,
+                "speed_down_mbps": machine.speed_down_mbps,
+                "speed_up_mbps": machine.speed_up_mbps,
+                "speed_test_ts": machine.speed_test_ts,
             },
             "scaling": {
                 "action": machine.scaling.action.clone(),
@@ -484,6 +492,14 @@ mod tests {
                 title: "Ampliar almacenamiento / limpiar disco".into(),
                 reason: "Disco raíz al 97%.".into(),
             },
+            net_rx_mbps: Some(42.5),
+            net_tx_mbps: Some(8.25),
+            net_latency_ms: Some(23.4),
+            net_jitter_ms: Some(1.8),
+            net_loss_pct: Some(0.0),
+            speed_down_mbps: Some(480.5),
+            speed_up_mbps: Some(52.3),
+            speed_test_ts: Some(9_000),
         }
     }
 
@@ -516,6 +532,47 @@ mod tests {
         assert_eq!(payload["anomaly"]["machine"]["disk_used_pct"], 97.2);
         assert_eq!(payload["anomaly"]["machine"]["top_process"], "robocopy.exe");
         assert_eq!(payload["anomaly"]["scaling"]["action"], "storage");
+    }
+
+    #[test]
+    fn fleet_payload_includes_network_and_speed_test_snapshot() {
+        let payload = build_fleet_anomaly_payload(&anomaly(), &machine(), 20_000);
+        let snapshot = &payload["anomaly"]["machine"];
+        assert_eq!(snapshot["net_rx_mbps"], 42.5);
+        assert_eq!(snapshot["net_tx_mbps"], 8.25);
+        assert_eq!(snapshot["net_latency_ms"], 23.4);
+        assert_eq!(snapshot["net_jitter_ms"], 1.8);
+        assert_eq!(snapshot["net_loss_pct"], 0.0);
+        assert_eq!(snapshot["speed_down_mbps"], 480.5);
+        assert_eq!(snapshot["speed_up_mbps"], 52.3);
+        assert_eq!(snapshot["speed_test_ts"], 9_000);
+
+        let mut bare = machine();
+        bare.net_rx_mbps = None;
+        bare.net_tx_mbps = None;
+        bare.net_latency_ms = None;
+        bare.net_jitter_ms = None;
+        bare.net_loss_pct = None;
+        bare.speed_down_mbps = None;
+        bare.speed_up_mbps = None;
+        bare.speed_test_ts = None;
+        let bare_payload = build_fleet_anomaly_payload(&anomaly(), &bare, 20_000);
+        for key in [
+            "net_rx_mbps",
+            "net_tx_mbps",
+            "net_latency_ms",
+            "net_jitter_ms",
+            "net_loss_pct",
+            "speed_down_mbps",
+            "speed_up_mbps",
+            "speed_test_ts",
+        ] {
+            assert!(bare_payload["anomaly"]["machine"].get(key).is_some(), "missing {key}");
+            assert!(
+                bare_payload["anomaly"]["machine"][key].is_null(),
+                "expected null for {key}"
+            );
+        }
     }
 
     #[test]

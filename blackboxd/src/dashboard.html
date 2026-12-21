@@ -358,6 +358,15 @@
     .metric.tone-critical { --tone: var(--critical); }
     .metric.tone-neutral { --tone: var(--faint-2); }
 
+    .net-section { display: flex; flex-direction: column; gap: 5px; }
+    .net-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 10px; flex-wrap: wrap; }
+    .net-title { font-size: 11px; font-weight: 450; color: var(--muted); }
+    .net-flow { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink); white-space: nowrap; }
+    .net-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+    .net-test { font-size: 10.5px; line-height: 1.4; color: var(--faint); overflow-wrap: anywhere; }
+    .net-metric.tone-warning { color: var(--warning); }
+    .net-metric.tone-critical { color: var(--critical); }
+
     .card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--muted); }
     .card-process { display: inline-flex; align-items: center; gap: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .card-foot .lastseen { white-space: nowrap; font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); }
@@ -984,6 +993,8 @@
         cpu_sustained: 'CPU',
         ram_pressure: 'RAM',
         thermal: 'Térmica',
+        net_latency_pressure: 'Latencia',
+        net_loss_pressure: 'Pérdida',
         disk_latency: 'Disco',
         anomaly: 'Anomalía'
       };
@@ -1024,6 +1035,58 @@
       if (value >= 92) return 'critical';
       if (value >= 85) return 'warning';
       return 'healthy';
+    }
+
+    function finiteNumber(value) {
+      return typeof value === 'number' && isFinite(value);
+    }
+
+    function netLatencyTone(value) {
+      if (!finiteNumber(value)) return 'neutral';
+      if (value >= 600) return 'critical';
+      if (value >= 200) return 'warning';
+      return 'healthy';
+    }
+
+    function netLossTone(value) {
+      if (!finiteNumber(value)) return 'neutral';
+      if (value >= 30) return 'critical';
+      if (value >= 10) return 'warning';
+      return 'healthy';
+    }
+
+    function hasNetworkMetrics(m) {
+      return !!m && ['netRxMbps', 'netTxMbps', 'netLatencyMs', 'netJitterMs', 'netLossPct'].some((key) => finiteNumber(m[key]));
+    }
+
+    function hasSpeedTest(m) {
+      return !!m && (finiteNumber(m.speedDownMbps) || finiteNumber(m.speedUpMbps));
+    }
+
+    function hasRedData(m) {
+      return hasNetworkMetrics(m) || hasSpeedTest(m);
+    }
+
+    function fmtMbps(value) {
+      if (!finiteNumber(value)) return '—';
+      const abs = Math.abs(value);
+      if (abs >= 1000) return value.toFixed(0);
+      if (abs >= 10) return value.toFixed(1);
+      return value.toFixed(2);
+    }
+
+    function fmtNetMs(value) {
+      if (!finiteNumber(value)) return '—';
+      const abs = Math.abs(value);
+      return abs >= 100 ? value.toFixed(0) : value.toFixed(1);
+    }
+
+    function netToneClass(tone) {
+      return tone === 'warning' || tone === 'critical' ? ' tone-' + tone : '';
+    }
+
+    function speedTestValue(m) {
+      return '↓ ' + fmtMbps(m.speedDownMbps) + ' Mbps · ↑ ' + fmtMbps(m.speedUpMbps) + ' Mbps';
     }
 
     function plural(count, singular, pluralForm) {
@@ -1359,6 +1422,31 @@
       return { label: 'Disco', value: '—', unit: '', pct: null, tone: 'neutral' };
     }
 
+    function networkSectionHtml(m) {
+      if (!hasRedData(m)) return '';
+      const live = hasNetworkMetrics(m);
+      const flow = live
+        ? '<span class="net-flow">↓ ' + fmtMbps(m.netRxMbps) + ' Mbps · ↑ ' + fmtMbps(m.netTxMbps) + ' Mbps</span>'
+        : '';
+      const detail = live
+        ? '<span class="net-meta">' +
+            '<span class="net-metric' + netToneClass(netLatencyTone(m.netLatencyMs)) + '">Latencia ' + fmtNetMs(m.netLatencyMs) + ' ms</span>' +
+            '<span class="net-metric">Jitter ' + fmtNetMs(m.netJitterMs) + ' ms</span>' +
+            '<span class="net-metric' + netToneClass(netLossTone(m.netLossPct)) + '">Pérdida ' + fmtPct(m.netLossPct) + ' %</span>' +
+          '</span>'
+        : '<span class="net-meta">Sin mediciones</span>';
+      let speed = '';
+      if (hasSpeedTest(m)) {
+        const ts = Number(m.speedTestTs || 0);
+        speed = '<span class="net-test">Prueba de velocidad · ' + speedTestValue(m) +
+          (ts ? ' · <span data-seen="' + ts + '">—</span>' : '') + '</span>';
+      }
+      return '<span class="net-section">' +
+        '<span class="net-head"><span class="net-title">Red</span>' + flow + '</span>' +
+        detail + speed +
+      '</span>';
+    }
+
     function machineCard(m) {
       const sm = statusMeta(m.status);
       const tm = typeMeta(m.machineType);
@@ -1377,6 +1465,7 @@
           metricHtml('RAM', fmtPct(m.ramPct), m.ramPct, loadTone(m.ramPct), '%') +
           metricHtml(third.label, third.value, third.pct, third.tone, third.unit) +
         '</span>' +
+        networkSectionHtml(m) +
         '<span class="card-foot"><span class="card-process">' + esc(m.topProcess || 'sin proceso dominante') + '</span><span class="lastseen" data-seen="' + Number(m.lastSeenMs || 0) + '">—</span></span>' +
         '</button>';
     }
@@ -1543,6 +1632,30 @@
         (sub ? '<span class="tile-sub">' + esc(sub) + '</span>' : '') + '</div>';
     }
 
+    function drawerRedSection(m) {
+      const live = hasNetworkMetrics(m);
+      const tiles = [];
+      if (live) {
+        tiles.push(drawerMetricTile('Latencia', fmtNetMs(m.netLatencyMs) + ' ms', 'Conexión TCP', null, netLatencyTone(m.netLatencyMs)));
+        tiles.push(drawerMetricTile('Jitter', fmtNetMs(m.netJitterMs) + ' ms', 'Variación entre sondeos', null, 'neutral'));
+        tiles.push(drawerMetricTile('Pérdida', fmtPct(m.netLossPct) + ' %', 'Paquetes sin respuesta', null, netLossTone(m.netLossPct)));
+        tiles.push('<div class="tile wide"><span class="tile-label">Tráfico</span><span class="tile-value text">↓ ' + fmtMbps(m.netRxMbps) + ' Mbps de bajada · ↑ ' + fmtMbps(m.netTxMbps) + ' Mbps de subida</span></div>');
+      }
+      if (hasSpeedTest(m)) {
+        const ts = Number(m.speedTestTs || 0);
+        tiles.push(
+          '<div class="tile wide"><span class="tile-label">Prueba de velocidad</span>' +
+          '<span class="tile-value text">' + speedTestValue(m) + '</span>' +
+          (ts ? '<span class="tile-sub" data-seen="' + ts + '" data-prefix="Última prueba: "></span>' : '<span class="tile-sub">Sin fecha registrada</span>') +
+          '</div>'
+        );
+      }
+      const body = tiles.length
+        ? '<div class="drawer-metrics">' + tiles.join('') + '</div>'
+        : '<div class="empty-inline">Sin mediciones</div>';
+      return '<section class="drawer-section"><h3 class="section-label">Red</h3>' + body + '</section>';
+    }
+
     function drawerHtml(m) {
       const sm = statusMeta(m.status);
       const tm = typeMeta(m.machineType);
@@ -1606,6 +1719,7 @@
         '<div class="drawer-body">' +
           '<div class="advice-card ' + esc(action) + '">' + icon(ACTION_ICON[action] || 'info') + '<div><span class="kicker">Recomendación</span><strong>' + esc(title) + '</strong><p>' + esc(reason) + '</p></div></div>' +
           '<section class="drawer-section"><h3 class="section-label">Métricas ahora</h3><div class="drawer-metrics">' + metrics.join('') + '</div></section>' +
+          drawerRedSection(m) +
           '<section class="drawer-section">' + hourlyChartHtml(m) + '</section>' +
           hotspotsHtml +
           '<section class="drawer-section"><h3 class="section-label">Anomalías de este nodo (' + anomalies.length + ')</h3>' + anomaliesHtml + '</section>' +
