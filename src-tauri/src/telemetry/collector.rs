@@ -131,7 +131,9 @@ impl Sampler {
 /// blocking round-trip to the main thread (Quit joins this thread from the
 /// main thread, so that round-trip would deadlock).
 fn emit_if_visible<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: &S) {
-    if app.get_webview_window(crate::MAIN_WINDOW).is_none() {
+    let has_target = app.get_webview_window(crate::MAIN_WINDOW).is_some()
+        || app.get_webview_window(crate::WIDGET_WINDOW).is_some();
+    if !has_target {
         return;
     }
     if let Err(err) = app.emit(event, payload.clone()) {

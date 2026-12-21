@@ -83,7 +83,7 @@ export const api = {
   openMainWindow: () => invoke<void>("open_main_window"),
 };
 
-/** Live 1 Hz tick (only emitted while the main window is visible). */
+/** Live 1 Hz tick (only emitted while the main or widget window exists). */
 export function onTick(handler: (payload: TickPayload) => void): Promise<UnlistenFn> {
   return listen<TickPayload>(EVENT_TICK, (event) => handler(event.payload));
 }

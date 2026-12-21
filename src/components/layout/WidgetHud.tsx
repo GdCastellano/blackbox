@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Maximize2, Pin, X } from "lucide-react";
 
 import { api, onTick } from "../../lib/ipc";
@@ -43,16 +44,21 @@ export function WidgetHud() {
   }, []);
 
   const sample = live?.latest?.sample ?? null;
-  const cpu = sample ? `${sample.cpuPct.toFixed(0)}%` : "—";
-  const ram = sample ? `${sample.ramPct.toFixed(0)}%` : "—";
+  const cpu = sample ? `${sample.cpuPct.toFixed(0)}%` : "--";
+  const ram = sample ? `${sample.ramPct.toFixed(0)}%` : "--";
   const temp = sample?.cpuTempC != null ? `${sample.cpuTempC.toFixed(0)}°` : null;
-  const ssd = sample?.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(0)}ms` : "—";
+  const ssd = sample?.diskLatencyMs != null ? `${sample.diskLatencyMs.toFixed(0)}ms` : "--";
   const ssdHot = (sample?.diskLatencyMs ?? 0) >= 200;
   const cpuHot = (sample?.cpuPct ?? 0) >= 90;
 
   return (
     <div
       data-tauri-drag-region
+      onMouseDown={(e) => {
+        if (e.button === 0 && !(e.target as HTMLElement).closest("button")) {
+          void getCurrentWindow().startDragging();
+        }
+      }}
       className="flex h-full w-full cursor-move items-center justify-between gap-2 rounded-xl border border-line/90 bg-[#09090b]/92 px-3 text-[11.5px] text-ink shadow-xl select-none backdrop-blur-md"
     >
       <div data-tauri-drag-region className="flex items-center gap-2">
@@ -87,7 +93,7 @@ export function WidgetHud() {
         <button
           type="button"
           onClick={() => void api.setWidgetClickThrough(true)}
-          title="Fijar (deja pasar clics; cerralo desde la bandeja)"
+          title="Fijar (deja pasar clics; ciérralo desde la bandeja)"
           aria-label="Fijar widget"
           className="inline-flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-white/[0.08] hover:text-healthy"
         >
