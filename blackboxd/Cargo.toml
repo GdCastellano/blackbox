@@ -1,6 +1,6 @@
 [package]
 name = "blackboxd"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "Ultra-lightweight headless BlackBox flight recorder and MCP server for Linux VPS/VMs"
 
