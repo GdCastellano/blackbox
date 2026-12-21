@@ -64,6 +64,8 @@ El Administrador de tareas te dice qué está pasando *ahora*. BlackBox te dice 
 | **Interfaz bilingüe** | Interfaz en **español** o **inglés**, con cambio instantáneo desde Ajustes y persistencia en el equipo; el menú de la bandeja sigue el idioma elegido. |
 | **Listo para flota** | Un daemon headless `blackboxd` para VPS/VMs Linux y un Fleet Hub + PWA instalable, autoalojado en Cloudflare Workers + D1 (nivel gratuito). |
 | **Vigilancia de minería** | Marca procesos vivos que coinciden con señales de minero (`miner_binary`, `stratum_url`, `pool_host`, `miner_flags`) y además sostienen la CPU del proceso por encima del mínimo configurado durante la duración configurada; registra una advertencia plegada `crypto_mining` con evidencia y alerta a Hermes. |
+| **Monitor de red y test de velocidad** | Velocidad de bajada/subida, latencia, jitter y pérdida de paquetes en vivo en el Live Monitor, test de velocidad bajo demanda contra Cloudflare guardado localmente, y umbrales/alertas de red en el Fleet Hub (incluido el muestreo remoto de `blackboxd` en Linux). |
+| **Observatorio de sensores** | Vista `Sensores` en el sidebar con hero de temperatura (estado, termómetro con umbrales, tendencia, mín/prom/máx) y tarjetas con historial para cada sensor curado, más bloques del Live Monitor, tarjetas extra y métricas del HUD configurables desde Ajustes → Interfaz. |
 
 ## Capturas
 
