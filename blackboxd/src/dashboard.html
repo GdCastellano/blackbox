@@ -7,6 +7,11 @@
   <meta name="description" content="BlackBox Fleet Hub: estado en vivo de tus equipos y servidores en tu red." />
   <title>BlackBox Fleet Hub</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icon-180.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="BlackBox Fleet" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/assets/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />
   <style>
@@ -2124,6 +2129,12 @@
     refresh(false);
     setInterval(() => refresh(false), 2000);
     setInterval(updateAges, 1000);
+
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      });
+    }
   </script>
 </body>
 </html>

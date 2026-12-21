@@ -842,6 +842,40 @@ fn handle_hub_client(
         return;
     }
 
+    if method == "GET" && path == "/manifest.webmanifest" {
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/manifest+json; charset=utf-8",
+            MANIFEST_WEBMANIFEST.as_bytes(),
+        );
+        return;
+    }
+
+    if method == "GET" && path == "/sw.js" {
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "text/javascript; charset=utf-8",
+            SERVICE_WORKER_JS.as_bytes(),
+        );
+        return;
+    }
+
+    if method == "GET" {
+        let icon: Option<&[u8]> = match path {
+            "/icon-180.png" => Some(ICON_180_PNG),
+            "/icon-192.png" => Some(ICON_192_PNG),
+            "/icon-512.png" => Some(ICON_512_PNG),
+            "/icon-maskable-512.png" => Some(ICON_MASKABLE_512_PNG),
+            _ => None,
+        };
+        if let Some(bytes) = icon {
+            write_http_response(&mut stream, "200 OK", "image/png", bytes);
+            return;
+        }
+    }
+
     if method == "GET" && path == "/assets/inter.woff2" {
         write_http_response(&mut stream, "200 OK", "font/woff2", INTER_WOFF2);
         return;
@@ -957,6 +991,12 @@ pub fn run_hub_server(port: u16, token: Option<String>) -> std::io::Result<()> {
 }
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
+const MANIFEST_WEBMANIFEST: &str = include_str!("assets/manifest.webmanifest");
+const SERVICE_WORKER_JS: &str = include_str!("assets/sw.js");
+const ICON_180_PNG: &[u8] = include_bytes!("assets/icon-180.png");
+const ICON_192_PNG: &[u8] = include_bytes!("assets/icon-192.png");
+const ICON_512_PNG: &[u8] = include_bytes!("assets/icon-512.png");
+const ICON_MASKABLE_512_PNG: &[u8] = include_bytes!("assets/icon-maskable-512.png");
 const INTER_WOFF2: &[u8] = include_bytes!("assets/inter-latin-wght-normal.woff2");
 const JETBRAINS_WOFF2: &[u8] = include_bytes!("assets/jetbrains-mono-latin-wght-normal.woff2");
 const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0b0d11"/><rect x="8" y="8" width="48" height="48" rx="13" fill="none" stroke="#10b981" stroke-width="3"/><path d="M17 33h7l4-10 6 20 4-10h9" fill="none" stroke="#34d399" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
@@ -1343,5 +1383,60 @@ mod tests {
             .expect("machine ingested across TCP writes");
         assert_eq!(machine.group, "Pagos");
         assert_eq!(machine.top_process.as_deref(), Some("nginx"));
+    }
+
+    fn hub_get(path: &str) -> String {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let store = Arc::new(Mutex::new(FleetStore::default()));
+        let store_server = Arc::clone(&store);
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_hub_client(stream, &store_server, &None, None);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        client.write_all(request.as_bytes()).unwrap();
+        client.flush().unwrap();
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).unwrap();
+        server.join().unwrap();
+        String::from_utf8_lossy(&response).into_owned()
+    }
+
+    #[test]
+    fn hub_serves_installable_pwa_assets() {
+        let dashboard = hub_get("/");
+        assert!(dashboard.starts_with("HTTP/1.1 200 OK"));
+        assert!(dashboard.contains("text/html"));
+        assert!(dashboard.contains("rel=\"manifest\" href=\"/manifest.webmanifest\""));
+        assert!(dashboard.contains("serviceWorker.register(\"/sw.js\")"));
+        assert!(dashboard.contains("apple-touch-icon"));
+
+        let manifest = hub_get("/manifest.webmanifest");
+        assert!(manifest.starts_with("HTTP/1.1 200 OK"));
+        assert!(manifest.contains("application/manifest+json"));
+        assert!(manifest.contains("\"display\": \"standalone\""));
+        assert!(manifest.contains("/icon-512.png"));
+        assert!(manifest.contains("maskable"));
+
+        let sw = hub_get("/sw.js");
+        assert!(sw.starts_with("HTTP/1.1 200 OK"));
+        assert!(sw.contains("text/javascript"));
+        assert!(sw.contains("self.addEventListener(\"fetch\""));
+        assert!(sw.contains("/assets/inter.woff2"));
+
+        for (path, min_len) in [
+            ("/icon-180.png", 5_000),
+            ("/icon-192.png", 5_000),
+            ("/icon-512.png", 10_000),
+            ("/icon-maskable-512.png", 10_000),
+        ] {
+            let response = hub_get(path);
+            assert!(response.starts_with("HTTP/1.1 200 OK"), "{path}: {}", &response[..response.len().min(80)]);
+            assert!(response.contains("image/png"), "{path} content type");
+            assert!(response.len() >= min_len, "{path} too small: {}", response.len());
+        }
     }
 }
