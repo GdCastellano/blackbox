@@ -38,14 +38,7 @@ pub fn get_live_snapshot(
         .ok_or_else(|| AppError::NotFound("sesión actual".into()))?;
     let history = repository::fetch_last_samples(&conn, state.session_id, window)?;
     let latest = match history.last() {
-        Some(sample) => {
-            let top_processes = repository::fetch_top_processes(&conn, sample.id)?;
-            Some(TickPayload {
-                sample: sample.clone(),
-                top_processes,
-                disk_used_pct: crate::telemetry::read_root_disk_used_pct(),
-            })
-        }
+        Some(sample) => Some(latest_payload(&conn, sample)?),
         None => None,
     };
     Ok(LiveSnapshot {
@@ -53,6 +46,36 @@ pub fn get_live_snapshot(
         latest,
         history,
     })
+}
+
+/// Persists a speed test measured in the webview. Latency, jitter and loss
+/// are optional and mirrored from the live network sample when available.
+#[tauri::command]
+pub fn record_speed_test(
+    state: State<'_, AppState>,
+    down_mbps: f64,
+    up_mbps: f64,
+    latency_ms: Option<f64>,
+    jitter_ms: Option<f64>,
+    loss_pct: Option<f64>,
+) -> AppResult<SpeedTestResult> {
+    let conn = state.db.lock()?;
+    persist_speed_test(
+        &conn,
+        now_ms(),
+        down_mbps,
+        up_mbps,
+        latency_ms,
+        jitter_ms,
+        loss_pct,
+    )
+}
+
+/// Most recent persisted speed test, if the user has run one.
+#[tauri::command]
+pub fn get_last_speed_test(state: State<'_, AppState>) -> AppResult<Option<SpeedTestResult>> {
+    let conn = state.db.lock()?;
+    repository::latest_speed_test(&conn)
 }
 
 #[tauri::command]
@@ -535,4 +558,197 @@ pub fn set_widget_click_through(app: AppHandle, enabled: bool) -> bool {
 #[tauri::command]
 pub fn open_main_window(app: AppHandle) {
     crate::show_main_window(&app);
+}
+
+/// Builds the latest-tick payload for `get_live_snapshot` from persisted rows,
+/// including the network metrics stored for that tick.
+fn latest_payload(conn: &rusqlite::Connection, sample: &Sample) -> AppResult<TickPayload> {
+    let top_processes = repository::fetch_top_processes(conn, sample.id)?;
+    let network = repository::fetch_network_sample(conn, sample.session_id, sample.ts)?;
+    Ok(TickPayload {
+        sample: sample.clone(),
+        top_processes,
+        disk_used_pct: crate::telemetry::read_root_disk_used_pct(),
+        network,
+    })
+}
+
+/// Rejects non-finite or negative throughput and invalid optional metrics so
+/// the SQLite NOT NULL / range invariants on `speed_tests` never fail late.
+fn validate_speed_test(
+    down_mbps: f64,
+    up_mbps: f64,
+    latency_ms: Option<f64>,
+    jitter_ms: Option<f64>,
+    loss_pct: Option<f64>,
+) -> AppResult<()> {
+    if !down_mbps.is_finite() || down_mbps < 0.0 {
+        return Err(AppError::InvalidInput(
+            "la velocidad de descarga debe ser un número finito y no negativo".into(),
+        ));
+    }
+    if !up_mbps.is_finite() || up_mbps < 0.0 {
+        return Err(AppError::InvalidInput(
+            "la velocidad de subida debe ser un número finito y no negativo".into(),
+        ));
+    }
+    if latency_ms.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        return Err(AppError::InvalidInput(
+            "la latencia debe ser un número finito y no negativo".into(),
+        ));
+    }
+    if jitter_ms.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        return Err(AppError::InvalidInput(
+            "el jitter debe ser un número finito y no negativo".into(),
+        ));
+    }
+    if loss_pct.is_some_and(|value| !value.is_finite() || !(0.0..=100.0).contains(&value)) {
+        return Err(AppError::InvalidInput(
+            "la pérdida debe estar entre 0 y 100 %".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn persist_speed_test(
+    conn: &rusqlite::Connection,
+    ts: i64,
+    down_mbps: f64,
+    up_mbps: f64,
+    latency_ms: Option<f64>,
+    jitter_ms: Option<f64>,
+    loss_pct: Option<f64>,
+) -> AppResult<SpeedTestResult> {
+    validate_speed_test(down_mbps, up_mbps, latency_ms, jitter_ms, loss_pct)?;
+    repository::insert_speed_test(
+        conn,
+        ts,
+        down_mbps,
+        up_mbps,
+        latency_ms,
+        jitter_ms,
+        loss_pct,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::migrations::test_connection;
+
+    #[test]
+    fn latest_payload_exposes_persisted_network_stats_and_keeps_existing_fields() {
+        let mut conn = test_connection();
+        let session_id =
+            repository::create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let process = ProcessUsage {
+            pid: 42,
+            name: "worker.exe".into(),
+            cpu_pct: 12.0,
+            ram_mb: 64.0,
+            ..ProcessUsage::default()
+        };
+        let sample = Sample {
+            session_id,
+            ts: 2_000,
+            cpu_pct: 25.0,
+            ram_used_gb: 8.0,
+            ram_pct: 50.0,
+            ..Sample::default()
+        };
+        let sample_id = repository::insert_sample_tx(&mut conn, session_id, &sample, &[process])
+            .unwrap();
+        let stats = NetworkStats {
+            rx_mbps: Some(20.5),
+            tx_mbps: Some(4.25),
+            latency_ms: Some(31.0),
+            jitter_ms: Some(2.0),
+            loss_pct: Some(0.0),
+        };
+        repository::insert_network_sample(&conn, session_id, 2_000, &stats).unwrap();
+
+        let stored = repository::fetch_latest_sample(&conn).unwrap().unwrap();
+        let payload = latest_payload(&conn, &stored).unwrap();
+        assert_eq!(payload.sample.id, sample_id);
+        assert_eq!(payload.sample.session_id, session_id);
+        assert_eq!(payload.sample.cpu_pct, 25.0);
+        assert_eq!(payload.top_processes.len(), 1);
+        assert_eq!(payload.top_processes[0].name, "worker.exe");
+        assert_eq!(payload.network, Some(stats));
+
+        // A persisted tick without a network row must still be readable.
+        let newer = Sample {
+            session_id,
+            ts: 3_000,
+            ..Sample::default()
+        };
+        repository::insert_sample_tx(&mut conn, session_id, &newer, &[]).unwrap();
+        let stored = repository::fetch_latest_sample(&conn).unwrap().unwrap();
+        let payload = latest_payload(&conn, &stored).unwrap();
+        assert_eq!(payload.sample.ts, 3_000);
+        assert_eq!(payload.network, None);
+    }
+
+    #[test]
+    fn speed_test_validation_rejects_invalid_measurements() {
+        assert!(validate_speed_test(50.0, 10.0, Some(20.0), Some(1.0), Some(0.0)).is_ok());
+        assert!(validate_speed_test(0.0, 0.0, None, None, None).is_ok());
+        assert!(
+            validate_speed_test(1.0, 1.0, None, None, Some(100.0)).is_ok(),
+            "100% loss is a valid measurement"
+        );
+        for (down, up) in [
+            (-1.0, 1.0),
+            (1.0, -1.0),
+            (f64::NAN, 1.0),
+            (1.0, f64::INFINITY),
+        ] {
+            let err = validate_speed_test(down, up, None, None, None).unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)));
+        }
+        for (latency, jitter, loss) in [
+            (Some(f64::NAN), None, None),
+            (None, Some(-0.5), None),
+            (None, None, Some(100.1)),
+            (None, None, Some(-0.1)),
+            (None, None, Some(f64::NAN)),
+        ] {
+            let err = validate_speed_test(1.0, 1.0, latency, jitter, loss).unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)));
+        }
+    }
+
+    #[test]
+    fn persist_speed_test_records_row_and_rejects_invalid_without_writing() {
+        let conn = test_connection();
+        assert_eq!(repository::latest_speed_test(&conn).unwrap(), None);
+
+        let saved =
+            persist_speed_test(&conn, 9_000, 88.5, 14.25, Some(22.0), Some(1.5), Some(0.0))
+                .unwrap();
+        assert!(saved.id > 0);
+        assert_eq!(saved.ts, 9_000);
+        assert_eq!(saved.down_mbps, 88.5);
+        assert_eq!(saved.up_mbps, 14.25);
+        assert_eq!(saved.latency_ms, Some(22.0));
+        assert_eq!(saved.jitter_ms, Some(1.5));
+        assert_eq!(saved.loss_pct, Some(0.0));
+        assert_eq!(repository::latest_speed_test(&conn).unwrap(), Some(saved));
+
+        let no_metrics = persist_speed_test(&conn, 10_000, 30.0, 5.0, None, None, None).unwrap();
+        assert_eq!(no_metrics.latency_ms, None);
+        assert_eq!(no_metrics.jitter_ms, None);
+        assert_eq!(no_metrics.loss_pct, None);
+
+        assert!(persist_speed_test(&conn, 11_000, -1.0, 5.0, None, None, None).is_err());
+        assert_eq!(
+            repository::latest_speed_test(&conn).unwrap(),
+            Some(no_metrics),
+            "rejected input leaves stored rows unchanged"
+        );
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM speed_tests", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
 }

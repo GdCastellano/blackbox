@@ -11,6 +11,7 @@ pub struct RetentionReport {
     pub anomalies_deleted: usize,
     pub incidents_deleted: usize,
     pub sensor_samples_deleted: usize,
+    pub network_samples_deleted: usize,
 }
 
 const TELEMETRY_BATCH: i64 = 2_000;
@@ -23,6 +24,11 @@ const TELEMETRY_BATCH: i64 = 2_000;
 /// * `sensor_samples` follow telemetry retention but are kept at least 48 h so
 ///   the hourly rollup recompute (last two complete hours) never reads partial
 ///   raw data; `sensor_hourly` rollups are kept for one year.
+/// * `network_samples` follow telemetry retention in bounded batches like
+///   `samples`.
+/// * `speed_tests` are manual on-demand snapshots kept indefinitely: volume is
+///   bounded by user clicks and the UI shows the last test regardless of the
+///   telemetry window.
 /// * `anomalies` older than `retention.anomalies_days` are removed (0 = keep).
 /// * `incidents` older than `retention.incidents_days` are removed (0 = never).
 pub fn run(conn: &mut Connection, settings: &Settings, now_ms: i64) -> AppResult<RetentionReport> {
@@ -35,6 +41,17 @@ pub fn run(conn: &mut Connection, settings: &Settings, now_ms: i64) -> AppResult
             params![telemetry_cutoff, TELEMETRY_BATCH],
         )?;
         report.samples_deleted += deleted;
+        if deleted == 0 {
+            break;
+        }
+    }
+    loop {
+        let deleted = conn.execute(
+            "DELETE FROM network_samples WHERE id IN
+                (SELECT id FROM network_samples WHERE ts < ?1 LIMIT ?2)",
+            params![telemetry_cutoff, TELEMETRY_BATCH],
+        )?;
+        report.network_samples_deleted += deleted;
         if deleted == 0 {
             break;
         }
@@ -70,6 +87,7 @@ pub fn run(conn: &mut Connection, settings: &Settings, now_ms: i64) -> AppResult
         || report.anomalies_deleted > 0
         || report.incidents_deleted > 0
         || report.sensor_samples_deleted > 0
+        || report.network_samples_deleted > 0
     {
         // Best effort: reclaim free pages incrementally and checkpoint the WAL
         // without ever failing the retention pass.
@@ -197,5 +215,59 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM anomalies", [], |r| r.get(0))
             .unwrap();
         assert_eq!(anomalies_left, 1);
+    }
+
+    #[test]
+    fn retention_prunes_old_network_samples_and_keeps_speed_tests() {
+        let mut conn = test_connection();
+        let now = 100_000_000i64;
+        let session_id =
+            repo::create_session(&conn, now - 50 * 3_600_000, "0.1.0", 8, 16.0, Some(1)).unwrap();
+        let old_ts = now - 26 * 3_600_000;
+        let new_ts = now - 3_600_000;
+        let stats = crate::models::NetworkStats {
+            rx_mbps: Some(10.0),
+            tx_mbps: Some(2.0),
+            latency_ms: Some(25.0),
+            jitter_ms: Some(1.5),
+            loss_pct: Some(0.0),
+        };
+        repo::insert_network_sample(&conn, session_id, old_ts, &stats).unwrap();
+        repo::insert_network_sample(&conn, session_id, new_ts, &stats).unwrap();
+
+        let old_speed = repo::insert_speed_test(
+            &conn,
+            now - 400 * 86_400_000,
+            50.0,
+            10.0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let fresh_speed =
+            repo::insert_speed_test(&conn, new_ts, 80.0, 12.0, Some(12.0), None, None).unwrap();
+
+        let report = run(&mut conn, &Settings::default(), now).unwrap();
+        assert_eq!(report.samples_deleted, 0);
+        assert_eq!(report.network_samples_deleted, 1);
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM network_samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1, "old network sample pruned, fresh tick kept");
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM network_samples WHERE ts = ?1",
+                [old_ts],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+        let speed_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM speed_tests", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(speed_left, 2, "speed-tests are kept outside telemetry retention");
+        assert_eq!(repo::latest_speed_test(&conn).unwrap(), Some(fresh_speed));
+        assert!(repo::latest_speed_test(&conn).unwrap().unwrap().id > old_speed.id);
     }
 }

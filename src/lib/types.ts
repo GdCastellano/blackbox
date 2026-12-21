@@ -34,10 +34,29 @@ export interface ProcessUsage {
   rankIo: number | null;
 }
 
+export interface NetworkStats {
+  rxMbps: number | null;
+  txMbps: number | null;
+  latencyMs: number | null;
+  jitterMs: number | null;
+  lossPct: number | null;
+}
+
+export interface SpeedTestResult {
+  id: number;
+  ts: number;
+  downMbps: number;
+  upMbps: number;
+  latencyMs: number | null;
+  jitterMs: number | null;
+  lossPct: number | null;
+}
+
 export interface TickPayload {
   sample: Sample;
   topProcesses: ProcessUsage[];
   diskUsedPct: number | null;
+  network: NetworkStats | null;
 }
 
 export type SessionStatus = "ACTIVE" | "CLEAN_SHUTDOWN" | "POSTMORTEM" | string;

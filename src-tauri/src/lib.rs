@@ -436,6 +436,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_runtime_info,
             commands::get_live_snapshot,
+            commands::record_speed_test,
+            commands::get_last_speed_test,
             commands::list_anomalies,
             commands::list_incidents,
             commands::get_incident_detail,

@@ -83,6 +83,33 @@ pub struct TickPayload {
     /// Used storage percentage of the system drive, sampled live (0-100).
     #[serde(default)]
     pub disk_used_pct: Option<f64>,
+    /// Lightweight internet metrics sampled live at 1 Hz.
+    #[serde(default)]
+    pub network: Option<NetworkStats>,
+}
+
+/// Lightweight network metrics sampled once per tick.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStats {
+    pub rx_mbps: Option<f64>,
+    pub tx_mbps: Option<f64>,
+    pub latency_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
+    pub loss_pct: Option<f64>,
+}
+
+/// Persisted on-demand speed test result.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedTestResult {
+    pub id: i64,
+    pub ts: i64,
+    pub down_mbps: f64,
+    pub up_mbps: f64,
+    pub latency_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
+    pub loss_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -978,5 +1005,56 @@ mod tests {
         assert_eq!(sample.max_temperature(), Some((72.0, "CPU")));
         sample.cpu_temp_c = None;
         assert_eq!(sample.max_temperature(), None);
+    }
+
+    #[test]
+    fn network_stats_and_speed_test_serialize_camel_case() {
+        let stats = NetworkStats {
+            rx_mbps: Some(12.5),
+            tx_mbps: Some(1.25),
+            latency_ms: Some(25.0),
+            jitter_ms: Some(2.5),
+            loss_pct: Some(0.0),
+        };
+        assert_eq!(
+            serde_json::to_value(&stats).unwrap(),
+            serde_json::json!({
+                "rxMbps": 12.5,
+                "txMbps": 1.25,
+                "latencyMs": 25.0,
+                "jitterMs": 2.5,
+                "lossPct": 0.0
+            })
+        );
+        let result = SpeedTestResult {
+            id: 3,
+            ts: 1_000,
+            down_mbps: 80.5,
+            up_mbps: 12.0,
+            latency_ms: None,
+            jitter_ms: Some(1.0),
+            loss_pct: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({
+                "id": 3,
+                "ts": 1_000,
+                "downMbps": 80.5,
+                "upMbps": 12.0,
+                "latencyMs": null,
+                "jitterMs": 1.0,
+                "lossPct": null
+            })
+        );
+        // Payloads emitted before the network field existed still deserialize.
+        let payload: TickPayload = serde_json::from_value(serde_json::json!({
+            "sample": Sample::default(),
+            "topProcesses": [],
+            "diskUsedPct": null
+        }))
+        .unwrap();
+        assert_eq!(payload.network, None);
+        assert_eq!(payload.disk_used_pct, None);
     }
 }

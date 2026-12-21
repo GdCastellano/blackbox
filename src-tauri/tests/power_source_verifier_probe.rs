@@ -93,13 +93,13 @@ fn file_db_v10_to_v11_via_db_open_roundtrips_and_freezes() {
         .unwrap();
     }
 
-    let db = Db::open(&path).expect("Db::open migrates v10 to v11");
+    let db = Db::open(&path).expect("Db::open migrates v10 to the current schema");
     {
         let conn = db.lock().unwrap();
         let ver: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 11);
+        assert_eq!(ver, blackbox_lib::storage::migrations::SCHEMA_VERSION);
         for table in ["samples", "incident_samples"] {
             let mut stmt = conn
                 .prepare(&format!("PRAGMA table_info({table})"))

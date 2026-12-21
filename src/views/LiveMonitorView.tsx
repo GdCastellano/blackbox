@@ -15,6 +15,7 @@ import type { LucideIcon } from "lucide-react";
 import { Sparkline } from "../components/charts/Sparkline";
 import { DvrBar, type DvrSelection } from "../components/dvr/DvrBar";
 import { ViewHeader } from "../components/layout/ViewHeader";
+import { InternetPanel } from "../components/live/InternetPanel";
 import { clock, fmtInt, fmtNum } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { api } from "../lib/ipc";
@@ -497,6 +498,8 @@ export function LiveMonitorView({
           tone={storageState}
         />
       </div>
+
+      <InternetPanel network={latest?.network ?? null} />
 
       <SensorsBar latest={latest} extras={extras} fallbackMessage={fallbackMessage} />
 

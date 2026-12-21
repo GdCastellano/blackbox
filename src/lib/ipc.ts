@@ -22,6 +22,7 @@ import type {
   SensorHelperStatus,
   SensorSnapshot,
   Settings,
+  SpeedTestResult,
   TelemetryRange,
   TickPayload,
 } from "./types";
@@ -34,6 +35,21 @@ export const api = {
   runtimeInfo: () => invoke<RuntimeInfo>("get_runtime_info"),
   liveSnapshot: (windowSecs = 120) =>
     invoke<LiveSnapshot>("get_live_snapshot", { windowSecs }),
+  recordSpeedTest: (result: {
+    downMbps: number;
+    upMbps: number;
+    latencyMs?: number | null;
+    jitterMs?: number | null;
+    lossPct?: number | null;
+  }) =>
+    invoke<SpeedTestResult>("record_speed_test", {
+      downMbps: result.downMbps,
+      upMbps: result.upMbps,
+      latencyMs: result.latencyMs ?? null,
+      jitterMs: result.jitterMs ?? null,
+      lossPct: result.lossPct ?? null,
+    }),
+  getLastSpeedTest: () => invoke<SpeedTestResult | null>("get_last_speed_test"),
   listAnomalies: (filter?: AnomalyFilter) =>
     invoke<Anomaly[]>("list_anomalies", { filter: filter ?? null }),
   listIncidents: () => invoke<Incident[]>("list_incidents"),

@@ -50,4 +50,29 @@ export const liveEn: Record<string, string> = {
   // Process section header
   "Top procesos": "Top processes",
   "clic para inspeccionar": "click to inspect",
+
+  // Internet panel and speed test
+  Internet: "Internet",
+  "En tiempo real": "Real time",
+  "Sin datos": "No data",
+  Descarga: "Download",
+  Subida: "Upload",
+  Latencia: "Latency",
+  Jitter: "Jitter",
+  Pérdida: "Loss",
+  "Tráfico entrante": "Incoming traffic",
+  "Tráfico saliente": "Outgoing traffic",
+  "Sondeo TCP cada segundo": "TCP probe every second",
+  "Variación entre sondeos": "Variation between probes",
+  "Últimos {n} sondeos": "Last {n} probes",
+  "Test de velocidad": "Speed test",
+  "Midiendo…": "Measuring…",
+  "Midiendo velocidad contra Cloudflare…": "Measuring speed to Cloudflare…",
+  "No se pudo completar el test de velocidad. Revisa tu conexión e inténtalo de nuevo.":
+    "Could not complete the speed test. Check your connection and try again.",
+  "Aún no hay un test de velocidad guardado. Usa el botón Test de velocidad para medir tu conexión.":
+    "No speed test saved yet. Use the Speed test button to measure your connection.",
+  "Último test: {time}": "Last test: {time}",
+  "↓ {down} Mbps · ↑ {up} Mbps · Latencia {latency} ms":
+    "↓ {down} Mbps · ↑ {up} Mbps · Latency {latency} ms",
 };

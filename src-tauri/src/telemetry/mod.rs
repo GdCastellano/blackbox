@@ -2,6 +2,7 @@ pub mod collector;
 pub mod hardware;
 pub mod helper;
 pub mod mining;
+pub mod network;
 pub mod pdh;
 pub mod processes;
 pub mod sensors;

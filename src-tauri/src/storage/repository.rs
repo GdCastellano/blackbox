@@ -27,6 +27,10 @@ const INCIDENT_COLUMNS: &str = "id, session_id, detected_at, last_heartbeat_at, 
 
 const SESSION_COLUMNS: &str = "id, started_at, ended_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb, os_boot_time";
 
+const NETWORK_COLUMNS: &str = "rx_mbps, tx_mbps, latency_ms, jitter_ms, loss_pct";
+
+const SPEED_TEST_COLUMNS: &str = "id, ts, down_mbps, up_mbps, latency_ms, jitter_ms, loss_pct";
+
 // ---------------------------------------------------------------------------
 // Row mappers
 // ---------------------------------------------------------------------------
@@ -119,6 +123,28 @@ fn incident_from_row(row: &Row<'_>) -> rusqlite::Result<Incident> {
         headline: row.get(6)?,
         summary: parse_json_column(row.get::<_, String>(7)?),
         created_at: row.get(8)?,
+    })
+}
+
+fn network_stats_from_row(row: &Row<'_>) -> rusqlite::Result<NetworkStats> {
+    Ok(NetworkStats {
+        rx_mbps: row.get(0)?,
+        tx_mbps: row.get(1)?,
+        latency_ms: row.get(2)?,
+        jitter_ms: row.get(3)?,
+        loss_pct: row.get(4)?,
+    })
+}
+
+fn speed_test_from_row(row: &Row<'_>) -> rusqlite::Result<SpeedTestResult> {
+    Ok(SpeedTestResult {
+        id: row.get(0)?,
+        ts: row.get(1)?,
+        down_mbps: row.get(2)?,
+        up_mbps: row.get(3)?,
+        latency_ms: row.get(4)?,
+        jitter_ms: row.get(5)?,
+        loss_pct: row.get(6)?,
     })
 }
 
@@ -761,6 +787,91 @@ pub fn sync_sensor_hourly(conn: &Connection, now_ms: i64) -> AppResult<usize> {
 }
 
 // ---------------------------------------------------------------------------
+// Network monitor (v12)
+// ---------------------------------------------------------------------------
+
+/// Persists the network metrics of one 1 Hz tick. Individual columns stay
+/// NULL when the corresponding probe/throughput counter was unavailable.
+pub fn insert_network_sample(
+    conn: &Connection,
+    session_id: i64,
+    ts: i64,
+    stats: &NetworkStats,
+) -> AppResult<i64> {
+    conn.execute(
+        "INSERT INTO network_samples (session_id, ts, rx_mbps, tx_mbps, latency_ms, jitter_ms, loss_pct)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            session_id,
+            ts,
+            stats.rx_mbps,
+            stats.tx_mbps,
+            stats.latency_ms,
+            stats.jitter_ms,
+            stats.loss_pct,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Network metrics persisted for one tick of a session, if any.
+pub fn fetch_network_sample(
+    conn: &Connection,
+    session_id: i64,
+    ts: i64,
+) -> AppResult<Option<NetworkStats>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {NETWORK_COLUMNS} FROM network_samples
+                 WHERE session_id = ?1 AND ts = ?2 ORDER BY id DESC LIMIT 1"
+            ),
+            params![session_id, ts],
+            network_stats_from_row,
+        )
+        .optional()?)
+}
+
+/// Persists one on-demand speed test result and returns the stored row.
+pub fn insert_speed_test(
+    conn: &Connection,
+    ts: i64,
+    down_mbps: f64,
+    up_mbps: f64,
+    latency_ms: Option<f64>,
+    jitter_ms: Option<f64>,
+    loss_pct: Option<f64>,
+) -> AppResult<SpeedTestResult> {
+    conn.execute(
+        "INSERT INTO speed_tests (ts, down_mbps, up_mbps, latency_ms, jitter_ms, loss_pct)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![ts, down_mbps, up_mbps, latency_ms, jitter_ms, loss_pct],
+    )?;
+    Ok(SpeedTestResult {
+        id: conn.last_insert_rowid(),
+        ts,
+        down_mbps,
+        up_mbps,
+        latency_ms,
+        jitter_ms,
+        loss_pct,
+    })
+}
+
+/// Most recent persisted speed test (latest timestamp wins; ties use newest id).
+pub fn latest_speed_test(conn: &Connection) -> AppResult<Option<SpeedTestResult>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {SPEED_TEST_COLUMNS} FROM speed_tests ORDER BY ts DESC, id DESC LIMIT 1"
+            ),
+            [],
+            speed_test_from_row,
+        )
+        .optional()?)
+}
+
+// ---------------------------------------------------------------------------
 // Hermes alert outbox
 // ---------------------------------------------------------------------------
 
@@ -1300,5 +1411,96 @@ mod tests {
             None
         );
         assert_eq!(close_stale_open_anomalies(&conn, current).unwrap(), 0, "idempotent");
+    }
+
+    #[test]
+    fn network_samples_roundtrip_nullable_metrics_per_tick() {
+        let conn = test_connection();
+        let session_a = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let session_b = create_session(&conn, 1_000, "0.1.0", 8, 16.0, Some(500)).unwrap();
+        let full = NetworkStats {
+            rx_mbps: Some(12.5),
+            tx_mbps: Some(3.25),
+            latency_ms: Some(42.1),
+            jitter_ms: Some(1.75),
+            loss_pct: Some(5.0),
+        };
+        let offline = NetworkStats::default();
+
+        let first_id = insert_network_sample(&conn, session_a, 2_000, &full).unwrap();
+        let second_id = insert_network_sample(&conn, session_a, 3_000, &offline).unwrap();
+        insert_network_sample(&conn, session_b, 2_000, &offline).unwrap();
+        assert!(first_id > 0 && second_id > first_id);
+
+        assert_eq!(
+            fetch_network_sample(&conn, session_a, 2_000).unwrap(),
+            Some(full)
+        );
+        assert_eq!(
+            fetch_network_sample(&conn, session_a, 3_000).unwrap(),
+            Some(NetworkStats::default()),
+            "NULL metrics roundtrip as None"
+        );
+        assert_eq!(
+            fetch_network_sample(&conn, session_a, 9_999).unwrap(),
+            None,
+            "unknown tick has no row"
+        );
+        assert_eq!(
+            fetch_network_sample(&conn, 9_999, 2_000).unwrap(),
+            None,
+            "other session is isolated"
+        );
+
+        // Deleting the session cascades to its network rows; other sessions stay.
+        conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_a])
+            .unwrap();
+        assert_eq!(
+            fetch_network_sample(&conn, session_a, 2_000).unwrap(),
+            None
+        );
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM network_samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn speed_tests_insert_returns_row_and_latest_orders_by_timestamp() {
+        let conn = test_connection();
+        assert_eq!(latest_speed_test(&conn).unwrap(), None);
+
+        let first = insert_speed_test(
+            &conn,
+            10_000,
+            95.25,
+            12.5,
+            Some(18.0),
+            Some(2.5),
+            Some(0.0),
+        )
+        .unwrap();
+        assert!(first.id > 0);
+        assert_eq!(first.ts, 10_000);
+        assert_eq!(first.down_mbps, 95.25);
+        assert_eq!(first.up_mbps, 12.5);
+        assert_eq!(first.latency_ms, Some(18.0));
+        assert_eq!(first.jitter_ms, Some(2.5));
+        assert_eq!(first.loss_pct, Some(0.0));
+
+        let second = insert_speed_test(&conn, 20_000, 40.0, 8.0, None, None, None).unwrap();
+        assert!(second.id > first.id);
+        assert_eq!(latest_speed_test(&conn).unwrap(), Some(second.clone()));
+
+        // An older timestamp inserted late must not become the "last" test.
+        insert_speed_test(&conn, 15_000, 1.0, 1.0, None, None, None).unwrap();
+        assert_eq!(latest_speed_test(&conn).unwrap(), Some(second));
+
+        let newest = insert_speed_test(&conn, 20_000, 41.0, 9.0, None, None, None).unwrap();
+        assert_eq!(
+            latest_speed_test(&conn).unwrap(),
+            Some(newest),
+            "same timestamp breaks ties by newest id"
+        );
     }
 }

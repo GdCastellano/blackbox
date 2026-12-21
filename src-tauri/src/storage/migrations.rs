@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::{AppError, AppResult};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// v1 DDL, compiled into the binary so runtime migrations never depend on
 /// external files.
@@ -28,6 +28,8 @@ const SCHEMA_V9: &str = include_str!("../../migrations/009_hermes_analyses.sql")
 const SCHEMA_V10: &str = include_str!("../../migrations/010_crypto_mining.sql");
 /// v11: 1 Hz AC power source (`ac_online`) on samples and incident copies.
 const SCHEMA_V11: &str = include_str!("../../migrations/011_power_source.sql");
+/// v12: lightweight 1 Hz network samples + on-demand speed test results.
+const SCHEMA_V12: &str = include_str!("../../migrations/012_network_monitor.sql");
 
 /// Applies pending migrations inside a transaction. The SQL files themselves
 /// set `PRAGMA user_version`.
@@ -109,6 +111,11 @@ pub fn apply(conn: &mut Connection) -> AppResult<()> {
         tx.execute_batch(SCHEMA_V11)?;
         tx.commit()?;
     }
+    if version < 12 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V12)?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -139,6 +146,8 @@ mod tests {
             "learned_rule_corroborations",
             "sensor_samples",
             "sensor_hourly",
+            "network_samples",
+            "speed_tests",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -685,7 +694,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         for table in ["samples", "incident_samples"] {
             let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).unwrap();
             let columns: Vec<String> = stmt
@@ -704,5 +713,91 @@ mod tests {
             })
             .unwrap();
         assert_eq!(existing, None, "pre-migration samples keep ac_online NULL");
+    }
+
+    #[test]
+    fn v11_database_upgrades_to_v12_adding_network_tables_and_preserving_samples() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for schema in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+            SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
+        ] {
+            conn.execute_batch(schema).unwrap();
+        }
+        let before: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, 11);
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, last_heartbeat_at, status, app_version, cpu_cores, ram_total_gb)
+             VALUES (1, 1000, 1000, 'ACTIVE', '0.1.0', 8, 16.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO samples (id, session_id, ts, cpu_pct, ram_used_gb, ram_pct, ac_online)
+             VALUES (7, 1, 5000, 10.0, 8.0, 50.0, 1)",
+            [],
+        )
+        .unwrap();
+
+        apply(&mut conn).unwrap();
+        let after: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, SCHEMA_VERSION);
+        assert_eq!(after, 12);
+        let preserved: (i64, f64, Option<bool>) = conn
+            .query_row(
+                "SELECT id, cpu_pct, ac_online FROM samples WHERE id = 7",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(preserved, (7, 10.0, Some(true)));
+        for table in ["network_samples", "speed_tests"] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing table {table}");
+        }
+        for index in [
+            "idx_network_samples_session_ts",
+            "idx_network_samples_ts",
+            "idx_speed_tests_ts",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
+        conn.execute(
+            "INSERT INTO network_samples (session_id, ts, rx_mbps, tx_mbps, latency_ms, jitter_ms, loss_pct)
+             VALUES (1, 6000, 12.0, 2.0, 25.0, 1.5, 0.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO speed_tests (ts, down_mbps, up_mbps) VALUES (7000, 90.0, 12.0)",
+            [],
+        )
+        .unwrap();
+        let counts: (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM network_samples), (SELECT COUNT(*) FROM speed_tests)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1));
     }
 }
