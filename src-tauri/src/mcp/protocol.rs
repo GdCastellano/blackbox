@@ -196,7 +196,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_RECORD_FEEDBACK,
-            "description": "Registra el aprendizaje de una alerta investigada (solo escribe la tabla local de reglas aprendidas; nunca modifica telemetría ni el sistema). Tras investigar una anomalía, usala para que BlackBox deje de alertar por falsos positivos recurrentes: verdict benign/expected con signatureValid=true y 2 corroboraciones de Hermes de anomalías distintas (o 3 si la firma no es válida o no se pudo verificar) activa la supresión automática; el usuario confirmándolo (userConfirmed=true) la activa de inmediato. verdict suspicious/malicious anula una regla benigna previa y nunca suprime. Las anomalías críticas y las que empeoran más de 2x el máximo benigno siempre alertan.",
+            "description": "Registra el aprendizaje de una alerta investigada (solo escribe la tabla local de reglas aprendidas; nunca modifica telemetría ni el sistema). Tras investigar una anomalía, ?sala para que BlackBox deje de alertar por falsos positivos recurrentes: verdict benign/expected con signatureValid=true y 2 corroboraciones de Hermes de anomalías distintas (o 3 si la firma no es válida o no se pudo verificar) activa la supresión automática; el usuario confirmándolo (userConfirmed=true) la activa de inmediato. verdict suspicious/malicious anula una regla benigna previa y nunca suprime. Las anomalías críticas y las que empeoran más de 2x el máximo benigno siempre alertan.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -354,7 +354,7 @@ pub fn initialize_result(requested_protocol: Option<&str>) -> Value {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
         },
-        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usá get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia), get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado, get_sensor_history para sensores extra y get_battery_thermal_report para salud de batería, térmica, throttling y drenaje en suspensión. Después de investigar una anomalía, guardá tu diagnóstico para la app con record_anomaly_analysis y registrá tu veredicto de aprendizaje con record_alert_feedback."
+        "instructions": "BlackBox expone telemetría de esta laptop Windows (colector 1 Hz en SQLite). Usa get_current_health para el estado actual, get_today_anomalies para el resumen del día (incluye episodios fan_load: carga sostenida de CPU como proxy del ventilador, con el proceso dominante), get_anomaly_detail para investigar una anomalía por id, get_top_offenders y get_process_activity para procesos reincidentes, inspect_process para evidencia forense de un proceso (ruta, firma, hash, red, prevalencia), get_latest_postmortem para diagnosticar un congelamiento o cierre inesperado, get_sensor_history para sensores extra y get_battery_thermal_report para salud de batería, térmica, throttling y drenaje en suspensión. Después de investigar una anomalía, guarda tu diagnóstico para la app con record_anomaly_analysis y registra tu veredicto de aprendizaje con record_alert_feedback."
     })
 }
 

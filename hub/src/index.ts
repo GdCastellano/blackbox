@@ -108,7 +108,7 @@ const PWA_HTML = `<!doctype html>
     <header>
       <div>
         <h1>BlackBox Fleet</h1>
-        <div class="sub" id="status">Ingresá tu HUB_SECRET para ver tus máquinas</div>
+        <div class="sub" id="status">Ingresa tu HUB_SECRET para ver tus máquinas</div>
       </div>
       <div class="row">
         <input id="token" type="password" placeholder="HUB_SECRET" autocomplete="off" />
@@ -144,7 +144,7 @@ const PWA_HTML = `<!doctype html>
     async function load() {
       const token = localStorage.getItem('bb_hub_token') || '';
       if (!token) {
-        machinesEl.innerHTML = '<div class="empty">Tu Hub es 100% privado. Pegá tu secreto arriba (se guarda solo en este navegador).</div>';
+        machinesEl.innerHTML = '<div class="empty">Tu Hub es 100% privado. Pega tu secreto arriba (se guarda solo en este navegador).</div>';
         anomaliesEl.innerHTML = '';
         return;
       }

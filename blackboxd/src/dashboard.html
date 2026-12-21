@@ -785,7 +785,7 @@
       <div class="error-banner" id="errorBanner" role="alert" hidden>
         <div class="msg">
           <svg class="ico" aria-hidden="true"><use href="#i-alert"></use></svg>
-          <span><strong>No pudimos actualizar la flota.</strong><span id="errorText">Revisá la conexión con el hub.</span></span>
+          <span><strong>No pudimos actualizar la flota.</strong><span id="errorText">Revisa la conexión con el hub.</span></span>
         </div>
         <button class="btn btn-small" type="button" onclick="refresh(true)">Reintentar</button>
       </div>
@@ -911,9 +911,9 @@
     };
     const TOUR_STEPS = [
       { el: 'statStrip', title: 'Resumen en vivo', text: 'Los números clave de la flota: nodos en línea, carga media y cuántos equipos piden atención.', icon: 'activity' },
-      { el: 'topoBox', title: 'Mapa de la flota', text: 'Cada grupo y nodo conectado al hub. Tocá un nodo para abrir su detalle, su historial y recomendaciones.', icon: 'radio' },
-      { el: 'filters', title: 'Filtrá por grupo', text: 'Separá tus equipos por cliente, producto o servicio y mirá solo ese grupo.', icon: 'filter' },
-      { el: 'btnAddServer', title: 'Sumá un servidor', text: 'El asistente arma el comando de conexión en tres pasos, sin guardar llaves SSH en el hub.', icon: 'plus' }
+      { el: 'topoBox', title: 'Mapa de la flota', text: 'Cada grupo y nodo conectado al hub. Toca un nodo para abrir su detalle, su historial y recomendaciones.', icon: 'radio' },
+      { el: 'filters', title: 'Filtrá por grupo', text: 'Separá tus equipos por cliente, producto o servicio y mira solo ese grupo.', icon: 'filter' },
+      { el: 'btnAddServer', title: 'Agrega un servidor', text: 'El asistente arma el comando de conexión en tres pasos, sin guardar llaves SSH en el hub.', icon: 'plus' }
     ];
 
     const state = {
@@ -1126,7 +1126,7 @@
       if (text) {
         text.textContent = state.data
           ? 'Detalle: ' + detail + '. Seguimos mostrando el último estado conocido.'
-          : detail + '. Revisá que el hub siga corriendo y probá de nuevo.';
+          : detail + '. Revisa que el hub siga corriendo y prueba de nuevo.';
       }
     }
 
@@ -1137,12 +1137,12 @@
       }
       const grid = $('grid');
       if (grid) {
-        grid.innerHTML = '<div class="empty-block">' + icon('radio') + '<strong>Esperando datos del hub</strong><p>No se pudo leer el estado de la flota. Probá de nuevo con Reintentar.</p></div>';
+        grid.innerHTML = '<div class="empty-block">' + icon('radio') + '<strong>Esperando datos del hub</strong><p>No se pudo leer el estado de la flota. Prueba de nuevo con Reintentar.</p></div>';
       }
       const priorities = $('priorities');
-      if (priorities) priorities.innerHTML = '<div class="side-empty">' + icon('alert') + '<strong>Sin datos por ahora</strong><p>Reintentá cuando el hub esté disponible.</p></div>';
+      if (priorities) priorities.innerHTML = '<div class="side-empty">' + icon('alert') + '<strong>Sin datos por ahora</strong><p>Reintenta cuando el hub esté disponible.</p></div>';
       const anomalies = $('anomalies');
-      if (anomalies) anomalies.innerHTML = '<div class="side-empty">' + icon('alert') + '<strong>Sin datos por ahora</strong><p>Reintentá cuando el hub esté disponible.</p></div>';
+      if (anomalies) anomalies.innerHTML = '<div class="side-empty">' + icon('alert') + '<strong>Sin datos por ahora</strong><p>Reintenta cuando el hub esté disponible.</p></div>';
       const filters = $('filters');
       if (filters) filters.innerHTML = '';
       const count = $('machineCount');
@@ -1170,7 +1170,7 @@
 
       if (!state.data) {
         title.textContent = state.error ? 'No pudimos leer la flota' : 'Conectando al hub…';
-        sub.textContent = state.error ? 'El hub no respondió. Reintentá en unos segundos.' : 'Cargando el estado de tus equipos.';
+        sub.textContent = state.error ? 'El hub no respondió. Reintenta en unos segundos.' : 'Cargando el estado de tus equipos.';
         setBox('statOnlineBox', 'statOnline', 'statOnlineSub', '—', '—');
         setBox('statCpuBox', 'statCpu', 'statCpuSub', '—', '—');
         setBox('statRamBox', 'statRam', 'statRamSub', '—', '—');
@@ -1208,7 +1208,7 @@
         sub.textContent = total + ' ' + plural(total, 'equipo en línea', 'equipos en línea') + ' · actualizado en tiempo real';
       } else {
         title.textContent = offline + ' ' + plural(offline, 'nodo sin conexión', 'nodos sin conexión');
-        sub.textContent = online + ' de ' + total + ' en línea · revisá los equipos apagados';
+        sub.textContent = online + ' de ' + total + ' en línea · revisa los equipos apagados';
       }
 
       setBox(
@@ -1261,8 +1261,8 @@
         const all = state.data.machines || [];
         const title = all.length ? 'Este grupo no tiene nodos' : 'Todavía no hay nodos conectados';
         const text = all.length
-          ? 'Elegí otro filtro para ver el resto de la flota.'
-          : 'Conectá tu primer servidor o abrí BlackBox en esta laptop para verla aparecer acá.';
+          ? 'Elige otro filtro para ver el resto de la flota.'
+          : 'Conecta tu primer servidor o abre BlackBox en esta laptop para verla aparecer acá.';
         stage.innerHTML = '<div class="topo-empty"><span class="hub-mark" aria-hidden="true">' + icon('radio') + '</span><strong>' + title + '</strong><p>' + text + '</p>' + (all.length ? '' : '<button class="btn btn-primary btn-small" type="button" onclick="openWizard()">' + icon('plus') + 'Agregar servidor</button>') + '</div>';
         return;
       }
@@ -1393,8 +1393,8 @@
       if (!machines.length) {
         const all = state.data.machines || [];
         const empty = !all.length
-          ? '<div class="empty-block">' + icon('server') + '<strong>Tu flota empieza con un nodo</strong><p>Agregá un servidor con el asistente o abrí BlackBox en esta laptop para verla acá.</p><button class="btn btn-primary btn-small" type="button" onclick="openWizard()">' + icon('plus') + 'Agregar servidor</button></div>'
-          : '<div class="empty-block">' + icon('filter') + '<strong>Sin nodos en este grupo</strong><p>Probá con otro filtro o volvé a “Todos”.</p><button class="btn btn-small" type="button" onclick="setGroup(\'Todos\')">Ver todos</button></div>';
+          ? '<div class="empty-block">' + icon('server') + '<strong>Tu flota empieza con un nodo</strong><p>Agrega un servidor con el asistente o abre BlackBox en esta laptop para verla acá.</p><button class="btn btn-primary btn-small" type="button" onclick="openWizard()">' + icon('plus') + 'Agregar servidor</button></div>'
+          : '<div class="empty-block">' + icon('filter') + '<strong>Sin nodos en este grupo</strong><p>Prueba con otro filtro o vuelve a “Todos”.</p><button class="btn btn-small" type="button" onclick="setGroup(\'Todos\')">Ver todos</button></div>';
         grid.innerHTML = empty;
         return;
       }
@@ -1431,7 +1431,7 @@
         const sm = statusMeta(m.status);
         return '<button type="button" class="priority-item action-' + esc(action) + '" data-mid="' + esc(m.machineId) + '" data-focus-key="priority-' + esc(m.machineId) + '" onclick="openMachine(this.dataset.mid)">' +
           '<span class="sr-only">Ver detalle de </span>' +
-          '<span class="priority-copy"><span class="priority-title">' + esc(scaling.title || sm.label) + '</span><span class="priority-meta"><strong>' + esc(m.hostname) + '</strong> · ' + esc(sm.label) + '</span><p class="priority-reason">' + esc(scaling.reason || 'Revisá el estado de este nodo en su detalle.') + '</p></span>' +
+          '<span class="priority-copy"><span class="priority-title">' + esc(scaling.title || sm.label) + '</span><span class="priority-meta"><strong>' + esc(m.hostname) + '</strong> · ' + esc(sm.label) + '</span><p class="priority-reason">' + esc(scaling.reason || 'Revisa el estado de este nodo en su detalle.') + '</p></span>' +
           '</button>';
       }).join('');
     }
@@ -1692,18 +1692,18 @@
       if (w.step === 2) {
         const localUrl = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(w.url.trim());
         return '<div class="wizard-body">' +
-          '<h3>Ubicá el equipo</h3><p>Usá el grupo para ordenar la flota por cliente, producto o servicio. La URL es la dirección de ingesta de este hub.</p>' +
+          '<h3>Ubicá el equipo</h3><p>Usa el grupo para ordenar la flota por cliente, producto o servicio. La URL es la dirección de ingesta de este hub.</p>' +
           '<div class="field">' +
             '<label for="wizGroup">Grupo</label>' +
             '<input class="input" id="wizGroup" type="text" maxlength="60" autocomplete="off" placeholder="Ej: Mis Laptops" value="' + esc(w.group) + '" oninput="wizardInput(\'group\', this.value)" aria-invalid="' + (w.errors.group ? 'true' : 'false') + '" aria-describedby="wizGroupHint' + (w.errors.group ? ' wizGroupError' : '') + '" />' +
-            '<p class="hint" id="wizGroupHint">Se usa como etiqueta y filtro en la vista principal. Si lo dejás vacío, va a “General”.</p>' +
+            '<p class="hint" id="wizGroupHint">Se usa como etiqueta y filtro en la vista principal. Si lo dejas vacío, va a “General”.</p>' +
             (w.errors.group ? '<p class="field-error" id="wizGroupError" role="alert">' + esc(w.errors.group) + '</p>' : '') +
           '</div>' +
           '<div class="field">' +
             '<label for="wizUrl">URL de ingesta del hub</label>' +
             '<input class="input mono' + (w.errors.url ? ' invalid' : '') + '" id="wizUrl" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="http://192.168.1.20:47822/ingest" value="' + esc(w.url) + '" oninput="wizardInput(\'url\', this.value)" aria-invalid="' + (w.errors.url ? 'true' : 'false') + '" aria-describedby="wizUrlHint' + (w.errors.url ? ' wizUrlError' : '') + '" />' +
             '<p class="hint" id="wizUrlHint">El servidor remoto tiene que poder llegar a esta dirección.</p>' +
-            (localUrl ? '<p class="field-warning">' + icon('alert') + '<span>Estás usando localhost. Un servidor remoto no puede llegar a esa dirección: reemplazala por la IP o hostname de este equipo en la red (por ejemplo <span class="num">http://192.168.x.x:47822/ingest</span>).</span></p>' : '') +
+            (localUrl ? '<p class="field-warning">' + icon('alert') + '<span>Estás usando localhost. Un servidor remoto no puede llegar a esa dirección: reemplázala por la IP o hostname de este equipo en la red (por ejemplo <span class="num">http://192.168.x.x:47822/ingest</span>).</span></p>' : '') +
             (w.errors.url ? '<p class="field-error" id="wizUrlError" role="alert">' + esc(w.errors.url) + '</p>' : '') +
           '</div>' +
           '<div class="modal-actions"><button type="button" class="btn btn-quiet" onclick="wizardBack()">' + icon('arrow-left') + ' Atrás</button><span class="right"><button type="button" class="btn btn-primary" onclick="wizardNext()">Generar comando ' + icon('arrow-right') + '</button></span></div>' +
@@ -1711,7 +1711,7 @@
       }
       const newMachine = w.newMachine;
       const radar = newMachine
-        ? '<div class="radar connected" id="wizRadar"><span class="pulse" aria-hidden="true"></span><span>Nodo conectado: <strong>' + esc(newMachine.hostname) + '</strong>. Ya podés verlo en la vista principal.</span></div>'
+        ? '<div class="radar connected" id="wizRadar"><span class="pulse" aria-hidden="true"></span><span>Nodo conectado: <strong>' + esc(newMachine.hostname) + '</strong>. Ya puedes verlo en la vista principal.</span></div>'
         : '<div class="radar" id="wizRadar"><span class="pulse" aria-hidden="true"></span><span>Esperando el primer latido de tu servidor…</span></div>';
       return '<div class="wizard-body">' +
         '<h3>Ejecutá este comando en el servidor</h3><p>Pegalo en la terminal SSH del equipo remoto. El token no se muestra acá por seguridad: reemplazá <span class="num">TU_TOKEN</span> por el mismo secreto con el que corre este hub.</p>' +
@@ -1728,7 +1728,7 @@
       if (!content || !bg) return;
       const w = state.wizard;
       const stepLabel = (n, label) => '<span class="wstep ' + (w.step === n ? 'active' : w.step > n ? 'done' : '') + '"' + (w.step === n ? ' aria-current="step"' : '') + '><span class="wstep-num">' + (w.step > n ? icon('check') : n) + '</span><span>' + label + '</span></span>';
-      content.innerHTML = '<div class="modal-top"><div><h2 id="wizardTitle">Agregar servidor</h2><p>Conectá otro equipo al hub en tres pasos.</p></div><button type="button" class="icon-btn" aria-label="Cerrar asistente" onclick="closeWizard()">' + icon('x') + '</button></div>' +
+      content.innerHTML = '<div class="modal-top"><div><h2 id="wizardTitle">Agregar servidor</h2><p>Conecta otro equipo al hub en tres pasos.</p></div><button type="button" class="icon-btn" aria-label="Cerrar asistente" onclick="closeWizard()">' + icon('x') + '</button></div>' +
         '<div class="wizard-steps" aria-label="Progreso del asistente">' +
           stepLabel(1, 'Equipo') + '<span class="wstep-line ' + (w.step > 1 ? 'done' : '') + '"></span>' +
           stepLabel(2, 'Ubicación') + '<span class="wstep-line ' + (w.step > 2 ? 'done' : '') + '"></span>' +
@@ -1786,7 +1786,7 @@
         if (localUrl && !existing) {
           const p = document.createElement('p');
           p.className = 'field-warning';
-          p.innerHTML = icon('alert') + '<span>Estás usando localhost. Un servidor remoto no puede llegar a esa dirección: reemplazala por la IP o hostname de este equipo en la red (por ejemplo <span class="num">http://192.168.x.x:47822/ingest</span>).</span>';
+          p.innerHTML = icon('alert') + '<span>Estás usando localhost. Un servidor remoto no puede llegar a esa dirección: reemplázala por la IP o hostname de este equipo en la red (por ejemplo <span class="num">http://192.168.x.x:47822/ingest</span>).</span>';
           if (hint) hint.insertAdjacentElement('afterend', p);
         } else if (!localUrl && existing) {
           existing.remove();
@@ -1797,15 +1797,15 @@
     function wizardValidateStep2() {
       const errors = {};
       const group = state.wizard.group.trim();
-      if (group.length > 60) errors.group = 'Usá un nombre de grupo de hasta 60 caracteres.';
+      if (group.length > 60) errors.group = 'Usa un nombre de grupo de hasta 60 caracteres.';
       const url = state.wizard.url.trim();
       let validUrl = false;
       try {
         const parsed = new URL(url);
         if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) validUrl = true;
       } catch (_) {}
-      if (!url) errors.url = 'Ingresá la URL de ingesta del hub.';
-      else if (!validUrl) errors.url = 'Usá una URL válida que empiece con http:// o https://.';
+      if (!url) errors.url = 'Ingresa la URL de ingesta del hub.';
+      else if (!validUrl) errors.url = 'Usa una URL válida que empiece con http:// o https://.';
       state.wizard.errors = errors;
       return Object.keys(errors).length === 0;
     }
@@ -1859,7 +1859,7 @@
       if (fresh) {
         if (!w.newMachine) { w.newMachine = fresh; }
         radar.classList.add('connected');
-        radar.innerHTML = '<span class="pulse" aria-hidden="true"></span><span>Nodo conectado: <strong>' + esc(fresh.hostname) + '</strong>. Ya podés verlo en la vista principal.</span>';
+        radar.innerHTML = '<span class="pulse" aria-hidden="true"></span><span>Nodo conectado: <strong>' + esc(fresh.hostname) + '</strong>. Ya puedes verlo en la vista principal.</span>';
       } else if (!w.newMachine) {
         radar.classList.remove('connected');
         radar.innerHTML = '<span class="pulse" aria-hidden="true"></span><span>Esperando el primer latido de tu servidor…</span>';

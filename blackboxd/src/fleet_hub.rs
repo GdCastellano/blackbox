@@ -186,7 +186,7 @@ impl MachineStats {
                     (
                         "Ampliar almacenamiento / limpiar disco",
                         format!(
-                            "Disco raíz al {:.0}%. Limpiá logs/Docker o ampliá el volumen antes de llegar al 100%.",
+                            "Disco raíz al {:.0}%. Limpia logs/Docker o amplía el volumen antes de llegar al 100%.",
                             disk
                         ),
                     )
@@ -194,7 +194,7 @@ impl MachineStats {
                     (
                         "Liberar espacio en disco",
                         format!(
-                            "Disco raíz al {:.0}%. Liberá archivos o sumá almacenamiento antes de llegar al 100%.",
+                            "Disco raíz al {:.0}%. Libera archivos o suma almacenamiento antes de llegar al 100%.",
                             disk
                         ),
                     )
@@ -219,12 +219,12 @@ impl MachineStats {
         if self.oom_events > 0 || avg_ram >= 82.0 || self.max_ram >= 92.0 {
             let reason = if machine_type == "vps" {
                 format!(
-                    "RAM promedio {:.0}% (pico {:.0}%, {} OOM). Sumá memoria al nodo antes de perder procesos.",
+                    "RAM promedio {:.0}% (pico {:.0}%, {} OOM). Suma memoria al nodo antes de perder procesos.",
                     avg_ram, self.max_ram, self.oom_events
                 )
             } else {
                 format!(
-                    "RAM promedio {:.0}% (pico {:.0}%). Cerrá procesos pesados o sumá memoria antes de quedarte sin margen.",
+                    "RAM promedio {:.0}% (pico {:.0}%). Cierra procesos pesados o suma memoria antes de quedarte sin margen.",
                     avg_ram, self.max_ram
                 )
             };
@@ -257,7 +257,7 @@ impl MachineStats {
                 (
                     "Picos recurrentes de CPU",
                     format!(
-                        "Se detectaron {} picos de CPU >= 75% (pico {:.0}%). Revisá qué procesos consumen CPU en horas pico.",
+                        "Se detectaron {} picos de CPU >= 75% (pico {:.0}%). Revisa qué procesos consumen CPU en horas pico.",
                         self.high_cpu_ticks, self.max_cpu
                     ),
                 )

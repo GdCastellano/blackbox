@@ -3,7 +3,7 @@
 # Insertá este bloque DENTRO de la sección `mcp_servers:` que ya existe en
 # ~/.hermes/config.yaml (con la misma indentación de 2 espacios que las otras
 # entradas, por ejemplo debajo de `engram:`). Si tu config no tuviera
-# `mcp_servers:`, agregá esa clave y poné este bloque debajo.
+# `mcp_servers:`, agrega esa clave y pon este bloque debajo.
 #
 #   mcp_servers:
 #     ...

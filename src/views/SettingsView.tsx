@@ -41,7 +41,7 @@ function verdictMeta(verdict: string, lang: Lang): { label: string; tone: BadgeT
 
 function sourceLabel(source: string, lang: Lang): string {
   return source === "user"
-    ? translate(lang, "Vos")
+    ? translate(lang, "Tú")
     : source === "hermes"
       ? translate(lang, "Hermes")
       : source;
@@ -746,7 +746,7 @@ export function SettingsView({
                     </>
                   ) : mcpStatus.enabled ? (
                     <>
-                      {t("No iniciado{error}. Guardá para reintentar en 127.0.0.1:{port}.", {
+                      {t("No iniciado{error}. Guarda para reintentar en 127.0.0.1:{port}.", {
                         error: mcpStatus.lastError ? `: ${mcpStatus.lastError}` : "",
                         port: mcpStatus.port,
                       })}
@@ -908,7 +908,7 @@ export function SettingsView({
             {rules.length === 0 ? (
               <div className="py-4 text-[12px] text-faint">
                 {t(
-                  "Todavía no hay reglas aprendidas. Podés marcar anomalías como normales o sospechosas desde la vista Anomalías.",
+                  "Todavía no hay reglas aprendidas. Puedes marcar anomalías como normales o sospechosas desde la vista Anomalías.",
                 )}
               </div>
             ) : (
@@ -1118,7 +1118,7 @@ export function SettingsView({
               {saveError ? (
                 <span className="text-critical">{saveError}</span>
               ) : (
-                <span className="text-warning">{t("Tenés cambios sin guardar")}</span>
+                <span className="text-warning">{t("Tienes cambios sin guardar")}</span>
               )}
             </div>
             <div className="flex shrink-0 items-center gap-2">

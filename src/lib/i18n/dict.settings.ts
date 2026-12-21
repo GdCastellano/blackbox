@@ -35,7 +35,7 @@ export const settingsEn: Record<string, string> = {
   "No se pudo cambiar la regla: {error}": "Could not change the rule: {error}",
   "Regla eliminada: {kind} · {process}": "Rule removed: {kind} · {process}",
   "No se pudo eliminar la regla: {error}": "Could not delete the rule: {error}",
-  "Tenés cambios sin guardar": "You have unsaved changes",
+  "Tienes cambios sin guardar": "You have unsaved changes",
   Descartar: "Discard",
   "Guardar cambios": "Save changes",
 
@@ -80,7 +80,7 @@ export const settingsEn: Record<string, string> = {
   "Puerto loopback": "Loopback port",
   "Consultando estado...": "Checking status...",
   "Activo en": "Active on",
-  "No iniciado{error}. Guardá para reintentar en 127.0.0.1:{port}.":
+  "No iniciado{error}. Guarda para reintentar en 127.0.0.1:{port}.":
     "Not started{error}. Save to retry on 127.0.0.1:{port}.",
   "Desactivado (127.0.0.1:{port}/mcp).": "Disabled (127.0.0.1:{port}/mcp).",
   Hermes: "Hermes",
@@ -131,7 +131,7 @@ export const settingsEn: Record<string, string> = {
   "Reglas aprendidas": "Learned rules",
   "Veredictos que silencian falsas alarmas repetidas. Las alertas críticas siempre avisan.":
     "Verdicts that silence repeated false alarms. Critical alerts always notify.",
-  "Todavía no hay reglas aprendidas. Podés marcar anomalías como normales o sospechosas desde la vista Anomalías.":
+  "Todavía no hay reglas aprendidas. Puedes marcar anomalías como normales o sospechosas desde la vista Anomalías.":
     "No learned rules yet. You can mark anomalies as normal or suspicious from the Anomalies view.",
   Activa: "Active",
   Tipo: "Type",
@@ -147,7 +147,7 @@ export const settingsEn: Record<string, string> = {
   Esperada: "Expected",
   Sospechosa: "Suspicious",
   Maliciosa: "Malicious",
-  Vos: "You",
+  Tú: "You",
   auto: "auto",
   "Eliminar regla": "Delete rule",
   "Eliminar regla de {process}": "Delete rule for {process}",
