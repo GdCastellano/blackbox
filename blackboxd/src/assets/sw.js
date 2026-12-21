@@ -1,14 +1,15 @@
-const CACHE_NAME = "blackbox-fleet-shell-v2";
+const CACHE_NAME = "blackbox-fleet-shell-v3";
 const SHELL_ASSETS = [
   "/",
-  "/favicon.svg",
+  "/favicon.svg?v=2",
   "/manifest.webmanifest",
-  "/icon-180.png",
-  "/icon-192.png",
-  "/icon-512.png",
-  "/icon-maskable-512.png",
-  "/assets/inter.woff2",
-  "/assets/jetbrains-mono.woff2",
+  "/icon-180.png?v=2",
+  "/icon-192.png?v=2",
+  "/icon-512.png?v=2",
+  "/icon-maskable-512.png?v=2",
+  "/assets/ibm-plex-sans.woff2",
+  "/assets/ibm-plex-mono-400.woff2",
+  "/assets/ibm-plex-mono-500.woff2",
 ];
 
 self.addEventListener("install", (event) => {

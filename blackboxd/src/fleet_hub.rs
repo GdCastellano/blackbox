@@ -857,7 +857,8 @@ fn handle_hub_client(
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("");
+    let raw_path = parts.next().unwrap_or("");
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
 
     if method == "GET" && path == "/" {
         write_http_response(
@@ -913,13 +914,18 @@ fn handle_hub_client(
         }
     }
 
-    if method == "GET" && path == "/assets/inter.woff2" {
-        write_http_response(&mut stream, "200 OK", "font/woff2", INTER_WOFF2);
+    if method == "GET" && path == "/assets/ibm-plex-sans.woff2" {
+        write_http_response(&mut stream, "200 OK", "font/woff2", IBM_PLEX_SANS_WOFF2);
         return;
     }
 
-    if method == "GET" && path == "/assets/jetbrains-mono.woff2" {
-        write_http_response(&mut stream, "200 OK", "font/woff2", JETBRAINS_WOFF2);
+    if method == "GET" && path == "/assets/ibm-plex-mono-400.woff2" {
+        write_http_response(&mut stream, "200 OK", "font/woff2", IBM_PLEX_MONO_400_WOFF2);
+        return;
+    }
+
+    if method == "GET" && path == "/assets/ibm-plex-mono-500.woff2" {
+        write_http_response(&mut stream, "200 OK", "font/woff2", IBM_PLEX_MONO_500_WOFF2);
         return;
     }
 
@@ -1034,9 +1040,10 @@ const ICON_180_PNG: &[u8] = include_bytes!("assets/icon-180.png");
 const ICON_192_PNG: &[u8] = include_bytes!("assets/icon-192.png");
 const ICON_512_PNG: &[u8] = include_bytes!("assets/icon-512.png");
 const ICON_MASKABLE_512_PNG: &[u8] = include_bytes!("assets/icon-maskable-512.png");
-const INTER_WOFF2: &[u8] = include_bytes!("assets/inter-latin-wght-normal.woff2");
-const JETBRAINS_WOFF2: &[u8] = include_bytes!("assets/jetbrains-mono-latin-wght-normal.woff2");
-const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0b0d11"/><rect x="8" y="8" width="48" height="48" rx="13" fill="none" stroke="#10b981" stroke-width="3"/><path d="M17 33h7l4-10 6 20 4-10h9" fill="none" stroke="#34d399" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const IBM_PLEX_SANS_WOFF2: &[u8] = include_bytes!("assets/ibm-plex-sans-latin-wght-normal.woff2");
+const IBM_PLEX_MONO_400_WOFF2: &[u8] = include_bytes!("assets/ibm-plex-mono-latin-400-normal.woff2");
+const IBM_PLEX_MONO_500_WOFF2: &[u8] = include_bytes!("assets/ibm-plex-mono-latin-500-normal.woff2");
+const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#08090c"/><path d="M12 33h9l4-12 8 22 4-10h15" fill="none" stroke="#34d399" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
 #[cfg(test)]
 mod tests {
@@ -1491,7 +1498,8 @@ mod tests {
         assert!(sw.starts_with("HTTP/1.1 200 OK"));
         assert!(sw.contains("text/javascript"));
         assert!(sw.contains("self.addEventListener(\"fetch\""));
-        assert!(sw.contains("/assets/inter.woff2"));
+        assert!(sw.contains("/assets/ibm-plex-sans.woff2"));
+        assert!(sw.contains("/assets/ibm-plex-mono-500.woff2"));
 
         for (path, min_len) in [
             ("/icon-180.png", 5_000),

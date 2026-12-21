@@ -6,26 +6,33 @@
   <meta name="theme-color" content="#07080a" />
   <meta name="description" content="BlackBox Fleet Hub: estado en vivo de tus equipos y servidores en tu red." />
   <title>BlackBox Fleet Hub</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="apple-touch-icon" href="/icon-180.png" />
+  <link rel="apple-touch-icon" href="/icon-180.png?v=2" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="BlackBox Fleet" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="preload" href="/assets/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/assets/ibm-plex-sans.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/assets/ibm-plex-mono-400.woff2" as="font" type="font/woff2" crossorigin />
   <style>
     @font-face {
-      font-family: "Inter BB";
-      src: url("/assets/inter.woff2") format("woff2");
-      font-weight: 100 900;
+      font-family: "IBM Plex Sans BB";
+      src: url("/assets/ibm-plex-sans.woff2") format("woff2");
+      font-weight: 100 700;
       font-style: normal;
       font-display: swap;
     }
     @font-face {
-      font-family: "JetBrains Mono BB";
-      src: url("/assets/jetbrains-mono.woff2") format("woff2");
-      font-weight: 100 800;
+      font-family: "IBM Plex Mono BB";
+      src: url("/assets/ibm-plex-mono-400.woff2") format("woff2");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "IBM Plex Mono BB";
+      src: url("/assets/ibm-plex-mono-500.woff2") format("woff2");
+      font-weight: 500;
       font-style: normal;
       font-display: swap;
     }
@@ -56,8 +63,8 @@
       --offline: #758195;
       --offline-soft: rgba(117, 129, 149, 0.12);
       --offline-line: rgba(117, 129, 149, 0.28);
-      --font-sans: "Inter BB", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-      --font-mono: "JetBrains Mono BB", "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --font-sans: "IBM Plex Sans BB", "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono BB", "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
       --radius-xl: 12px;
       --radius-lg: 10px;
       --radius-md: 8px;
@@ -121,9 +128,9 @@
     }
     .brand-mark svg { width: 22px; height: 22px; }
     .brand-copy { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-    .brand-name { font-size: 14.5px; font-weight: 620; letter-spacing: -0.02em; white-space: nowrap; }
+    .brand-name { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; }
     .brand-prod {
-      font-size: 12.5px; font-weight: 450; color: var(--muted); white-space: nowrap;
+      font-size: 13px; font-weight: 400; color: var(--muted); white-space: nowrap;
     }
     .topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
     .live-chip {
@@ -166,10 +173,10 @@
     }
     .overview h1 {
       margin: 0; max-width: 680px;
-      font-size: clamp(22px, 2.5vw, 30px); line-height: 1.12; font-weight: 600;
-      letter-spacing: -0.03em; text-wrap: balance;
+      font-size: clamp(27px, 2.8vw, 36px); line-height: 1.08; font-weight: 600;
+      letter-spacing: -0.035em; color: #f3f6fb; text-wrap: balance;
     }
-    .overview-sub { margin: 8px 0 0; max-width: 60ch; color: var(--muted); font-size: 12.5px; text-wrap: pretty; }
+    .overview-sub { margin: 10px 0 0; max-width: 60ch; color: var(--muted); font-size: 13px; line-height: 1.45; text-wrap: pretty; }
     .stat-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 0; padding: 0; }
     .stat { padding: 0 0 0 14px; border-left: 1px solid var(--line-faint); min-width: 0; }
     .stat:first-child { border-left-color: var(--line); }
@@ -202,7 +209,8 @@
     }
     .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 16px 18px 10px; }
     .panel-head.compact { padding: 14px 18px 6px; align-items: center; }
-    .panel-head h2, .section-head h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.015em; }
+    .panel-head h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.015em; color: #edf2f8; }
+    .section-head h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.025em; color: var(--ink); }
     .legend { display: flex; flex-wrap: wrap; gap: 6px 13px; padding-top: 3px; font-size: 11px; color: var(--faint); }
     .legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; background: var(--faint); flex: 0 0 auto; }
@@ -237,7 +245,7 @@
       color: var(--accent-bright);
     }
     .hub-mark svg { width: 18px; height: 18px; }
-    .topo-hub strong { display: block; font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .topo-hub strong { display: block; font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
     .topo-hub small { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); white-space: nowrap; }
     .topo-tree { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
     .topo-group {
@@ -262,7 +270,7 @@
     .topo-node:hover { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.025); }
     .topo-node .dot { background: var(--tone); }
     .node-copy { min-width: 0; flex: 1; }
-    .node-host { display: block; font-size: 11.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .node-host { display: block; font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .node-meta { display: block; margin-top: 1px; font-size: 10.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .node-metrics { display: none; flex-direction: column; gap: 2px; font-family: var(--font-mono); font-size: 10px; color: var(--muted); text-align: right; white-space: nowrap; }
     @media (min-width: 1280px) { .node-metrics { display: flex; } }
@@ -311,7 +319,7 @@
     .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
     .machine-identity { display: flex; align-items: center; gap: 0; min-width: 0; }
     .machine-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-    .machine-host { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 14px; font-weight: 620; letter-spacing: -0.015em; }
+    .machine-host { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 15px; font-weight: 600; letter-spacing: -0.015em; }
     .machine-host > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
     .local-tag {
       display: inline-flex; align-items: center; font-size: 11px; font-weight: 450;
@@ -342,7 +350,7 @@
       border: 0; border-radius: 0; background: transparent;
     }
     .metric-label { font-size: 11px; font-weight: 450; color: var(--muted); }
-    .metric-value { display: flex; align-items: baseline; gap: 2px; font-family: var(--font-mono); font-size: 19px; line-height: 1.05; font-weight: 500; letter-spacing: -0.04em; color: var(--ink); overflow: hidden; white-space: nowrap; }
+    .metric-value { display: flex; align-items: baseline; gap: 2px; font-family: var(--font-mono); font-size: 20px; line-height: 1.05; font-weight: 500; letter-spacing: -0.03em; color: var(--ink); overflow: hidden; white-space: nowrap; }
     .metric-value small { font-size: 10.5px; font-weight: 500; color: var(--faint); letter-spacing: 0; }
     .meter { display: block; height: 2px; border-radius: 99px; background: rgba(255, 255, 255, 0.09); overflow: hidden; }
     .meter > i { display: block; height: 100%; border-radius: inherit; background: var(--tone, #566173); transition: width 0.4s var(--ease); }
@@ -364,7 +372,7 @@
     .priority-item:first-child, .activity-item:first-child { border-top-color: transparent; }
     .priority-item:hover .priority-title, .activity-item:hover .activity-message { color: var(--ink); }
     .priority-copy { min-width: 0; flex: 1; }
-    .priority-title { display: block; font-size: 12.5px; font-weight: 570; color: #e2e8f0; line-height: 1.35; }
+    .priority-title { display: block; font-size: 13px; font-weight: 600; color: #e8eef6; line-height: 1.35; letter-spacing: -0.008em; }
     .priority-meta { display: block; margin-top: 2px; font-size: 11px; color: var(--faint); }
     .priority-meta strong { color: var(--muted); font-weight: 560; }
     .priority-reason {
@@ -426,7 +434,7 @@
     .drawer-heading { min-width: 0; }
     .drawer-eyebrow { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 11px; color: var(--muted); }
     .drawer-eyebrow .ico { width: 13px; height: 13px; color: var(--muted); }
-    .drawer h2 { margin: 0; font-size: 21px; line-height: 1.15; font-weight: 620; letter-spacing: -0.03em; overflow-wrap: anywhere; }
+    .drawer h2 { margin: 0; font-size: 24px; line-height: 1.1; font-weight: 600; letter-spacing: -0.03em; overflow-wrap: anywhere; }
     .drawer-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 9px; }
     .drawer-sub { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); }
     .drawer-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
@@ -452,7 +460,7 @@
     .tile { padding: 11px 0; border: 0; border-top: 1px solid var(--line-faint); border-radius: 0; background: transparent; min-width: 0; }
     .tile.wide { grid-column: 1 / -1; }
     .tile-label { display: block; font-size: 11px; color: var(--muted); }
-    .tile-value { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 20px; font-weight: 500; line-height: 1.05; letter-spacing: -0.04em; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tile-value { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 20px; font-weight: 500; line-height: 1.05; letter-spacing: -0.03em; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tile-value.text { font-family: var(--font-sans); font-size: 12.5px; font-weight: 520; letter-spacing: -0.01em; }
     .tile-sub { display: block; margin-top: 4px; font-size: 11px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tile .meter { margin-top: 8px; }
