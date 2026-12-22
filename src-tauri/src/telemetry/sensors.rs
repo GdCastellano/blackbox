@@ -801,6 +801,10 @@ pub fn parse_lhm_sensors(sensors: &[LhmSensor]) -> SensorReading {
                 if is_storage_identifier(&sensor.identifier)
                     || contains_any(&name, &["ssd", "nvme", "drive", "disk", "hdd"])
                 {
+                    // LibreHardwareMonitor reports NVMe limits as temperature sensors.
+                    if name == "warning temperature" || name == "critical temperature" {
+                        continue;
+                    }
                     ssd_temps.push(value);
                 } else if contains_any(
                     &name,
@@ -1121,6 +1125,26 @@ mod tests {
         let get = |key: &str| reading.extras.iter().find(|s| s.key == key).expect(key);
         assert_eq!(get("ssd_used_pct").value, 15.6);
         assert_eq!(get("ssd_activity_pct").value, 1.5);
+    }
+
+    #[test]
+    fn nvme_temperature_excludes_limits_but_keeps_hot_readings() {
+        let temperature = |index, name: &str, value| LhmSensor {
+            identifier: format!("/nvme/0/temperature/{index}"),
+            name: name.into(),
+            sensor_type: "Temperature".into(),
+            value,
+        };
+        let sensors = [
+            temperature(0, "Composite Temperature", 47.0),
+            temperature(10, "Warning Temperature", 82.0),
+            temperature(11, "Critical Temperature", 89.0),
+        ];
+        assert_eq!(parse_lhm_sensors(&sensors).ssd_temp_c, Some(47.0));
+        assert_eq!(parse_lhm_sensors(&sensors[1..]).ssd_temp_c, None);
+
+        let hot = [temperature(0, "Composite Temperature", 89.0)];
+        assert_eq!(parse_lhm_sensors(&hot).ssd_temp_c, Some(89.0));
     }
 
     #[test]
