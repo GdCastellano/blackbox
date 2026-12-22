@@ -19,6 +19,7 @@ mod hub;
 mod mcp;
 mod net;
 mod storage;
+mod tui;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,6 +99,7 @@ enum CliAction {
     Run,
     Hub,
     Status,
+    Tui,
     Report,
     Help,
     Version,
@@ -108,7 +110,7 @@ fn usage_text() -> String {
     format!(
         "blackboxd {version}\n\n\
 Usage:\n  blackboxd [OPTIONS]\n\n\
-Options:\n  -h, --help     Print this help and exit\n  -V, --version  Print version and exit\n      --check    Open/init DB, collect one sample, print JSON, exit\n\n\
+Options:\n  -h, --help     Print this help and exit\n  -V, --version  Print version and exit\n      --check    Open/init DB, collect one sample, print JSON, exit\n      --status   Print a one-shot ASCII status summary and exit\n      --tui      Interactive terminal UI reading the SQLite DB (needs a TTY)\n\n\
 Environment variables:\n  BLACKBOX_DB          SQLite database path\n  BLACKBOX_MCP_PORT    Loopback HTTP/MCP port (default {DEFAULT_PORT})\n  BLACKBOX_HUB_URL     BlackBox Hub URL\n  BLACKBOX_HUB_TOKEN   BlackBox Hub token\n",
         version = env!("CARGO_PKG_VERSION"),
         DEFAULT_PORT = DEFAULT_PORT
@@ -132,6 +134,7 @@ where
         "--check" => Ok(CliAction::Check),
         "--hub" => Ok(CliAction::Hub),
         "--status" => Ok(CliAction::Status),
+        "--tui" => Ok(CliAction::Tui),
         "--report" => Ok(CliAction::Report),
         other => Err(format!("unknown argument: {other}")),
     }
@@ -675,6 +678,13 @@ fn main() {
                     eprintln!("blackboxd --status failed: {err}");
                     std::process::exit(1);
                 }
+            }
+        }
+        Ok(CliAction::Tui) => {
+            let db_path = default_db_path();
+            if let Err(err) = tui::run_tui(&db_path) {
+                eprintln!("blackboxd --tui failed: {err}");
+                std::process::exit(1);
             }
         }
         Ok(CliAction::Report) => {
@@ -1519,6 +1529,7 @@ mod tests {
         assert_eq!(parse_cli(args(&["--version"])), Ok(CliAction::Version));
         assert_eq!(parse_cli(args(&["-V"])), Ok(CliAction::Version));
         assert_eq!(parse_cli(args(&["--check"])), Ok(CliAction::Check));
+        assert_eq!(parse_cli(args(&["--tui"])), Ok(CliAction::Tui));
         assert_eq!(parse_cli(args(&[])), Ok(CliAction::Run));
         assert!(parse_cli(args(&["--bogus"])).is_err());
         assert!(parse_cli(args(&["--check", "extra"])).is_err());

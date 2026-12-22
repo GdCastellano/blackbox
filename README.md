@@ -121,7 +121,8 @@ cargo build --release
 ```
 
 **Terminal-only VPS commands (no GUI required):**
-- Live ASCII dashboard in SSH: `blackboxd --status`
+- Interactive terminal UI over SSH (Live, Anomalies and Incident tabs; reads the same SQLite DB live): `blackboxd --tui`
+- One-shot ASCII status summary: `blackboxd --status`
 - Standalone HTML forensic report over SSH: `blackboxd --report > forensic-report.html`
 - Smoke-check health & config: `blackboxd --check`
 - Self-hosted multi-machine Fleet Hub (`http://0.0.0.0:47822`):
